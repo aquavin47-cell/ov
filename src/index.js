@@ -149,6 +149,8 @@ async function pollCandidates() {
       rateLimited: gt.rateLimited - gtStart.rateLimited,
       cooldownSec: Math.ceil(gt.cooldownRemainingMs / 1000),
     };
+    funnel.jupiter = discovery.jupiterMeta || null;
+    funnel.universe = discovery.universe || null;
     state.feed.lastFunnel = funnel;
     log(`[funnel] ${funnelText(funnel)}`);
   };
@@ -161,7 +163,7 @@ async function pollCandidates() {
     const e = enriched.get(mint);
     if (!e || !e.priceUsd) { countReject('tidak_ter_enrich'); continue; }
     funnel.enriched += 1;
-    if (e.enrichmentSource === 'geckoterminal') funnel.enrichmentFallback += 1;
+    if (e.enrichmentSource && e.enrichmentSource !== 'dexscreener') funnel.enrichmentFallback += 1;
     const ageBase = Math.min(
       disc.poolCreatedAt || Infinity,
       e.oldestPairAt || Infinity,
@@ -390,7 +392,7 @@ async function smoke() {
       continue;
     }
     funnel.enriched += 1;
-    if (e.enrichmentSource === 'geckoterminal') funnel.enrichmentFallback += 1;
+    if (e.enrichmentSource && e.enrichmentSource !== 'dexscreener') funnel.enrichmentFallback += 1;
     const ageBase = Math.min(disc.poolCreatedAt || Infinity, e.oldestPairAt || Infinity);
     const candidate = {
       mint, symbol: e.symbol, priceUsd: e.priceUsd, mcUsd: e.mcUsd,
@@ -449,8 +451,8 @@ else if (mode === '--smoke') { await smoke(); }
 else {
   log(`[overlap] PAPER dipaksa, tanpa jalur live. MC $${CONFIG.mcMinUsd}-${CONFIG.mcMaxUsd}, umur <=${CONFIG.maxAgeMin}m, size ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions} posisi, TP +${CONFIG.tpPct}% SL ${CONFIG.slPct}% trailing +${CONFIG.trailingActivatePct}%/${CONFIG.trailingTrailPct}% hold maks ${CONFIG.maxHoldMin}m`);
   log(CONFIG.jupiterQuoteEnabled
-    ? '[jupiter] validasi quote AKTIF (label pembanding fill paper, bukan jalur live/swap)'
-    : '[jupiter] validasi quote mati (JUPITER_API_KEY kosong), bot jalan seperti sebelumnya');
+    ? '[jupiter] trending toptrending/5m AKTIF sebagai sumber utama (label trending_jupiter) + validasi quote label pembanding; universe berubah sejak deploy ini, sinyal sebelum/sesudah tidak dicampur tanpa label'
+    : '[jupiter] JUPITER_API_KEY kosong: trending GeckoTerminal (label trending_gecko), validasi quote mati, bot jalan seperti sebelumnya');
   startFeeClaimStream(onFeeClaim);
   startMiniApp(() => state, resetData);
   // Semua siklus terserialisasi: poll kandidat dan posisi tidak pernah

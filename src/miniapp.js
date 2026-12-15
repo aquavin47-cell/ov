@@ -29,7 +29,10 @@ export function funnelText(f) {
   const gt = f.gt
     ? ` · request GT siklus ini discovery ${f.gt.discovery} + OHLCV label ${f.gt.ohlcv} (cache ${f.gt.ohlcvCacheHits || 0}, dilewati anggaran ${f.gt.skippedBudget || 0}, kadens ${f.gt.skippedCadence || 0}, backoff ${f.gt.skippedBackoff || 0}, label non-lolos ${f.gt.skippedNonPriority || 0}, cache-saja ${f.gt.cachedOnly || 0}${f.gt.rateLimited ? `, kena 429 x${f.gt.rateLimited}` : ''}${f.gt.cooldownSec ? `, backoff GT sisa ${f.gt.cooldownSec}dtk` : ''})`
     : '';
-  return `Corong siklus terakhir: discovery ${f.discovery} (${by}) · ter-enrich ${f.enriched} (cadangan GeckoTerminal ${f.enrichmentFallback || 0}) · dievaluasi ${f.evaluated} · lolos ${f.passed} · dibuka ${f.opened} · tolak terbanyak: ${top}${gt}`;
+  const jup = f.jupiter?.enabled
+    ? ` · request Jupiter trending ${f.jupiter.requests || 0}${f.jupiter.skipped ? ` dilewati ${f.jupiter.skipped}` : ''}${f.jupiter.rateLimited ? ', kena 429' : ''}${f.jupiter.cooldownSec ? `, backoff Jupiter sisa ${f.jupiter.cooldownSec}dtk` : ''}`
+    : '';
+  return `Corong siklus terakhir: discovery ${f.discovery} (${by}) · ter-enrich ${f.enriched} (cadangan GT/Jupiter ${f.enrichmentFallback || 0}) · dievaluasi ${f.evaluated} · lolos ${f.passed} · dibuka ${f.opened} · tolak terbanyak: ${top}${jup}${gt}`;
 }
 
 export function jupiterText(state) {
@@ -149,7 +152,7 @@ function render(){ if(!data)return; const s=data.stats;
    +(data.feed.lastError?'<br><span class="neg">error terakhir: '+esc(data.feed.lastError)+'</span>':'')
    +'<br>'+(data.feed.lastFunnel?('discovery '+data.feed.lastFunnel.discovery
      +' ('+Object.entries(data.feed.lastFunnel.bySource||{}).map(x=>x[0]+' '+x[1]).join(', ')+')'
-     +' · ter-enrich '+data.feed.lastFunnel.enriched+' (cadangan GT '+(data.feed.lastFunnel.enrichmentFallback||0)+')'
+     +' · ter-enrich '+data.feed.lastFunnel.enriched+' (cadangan GT/Jupiter '+(data.feed.lastFunnel.enrichmentFallback||0)+')'
      +' · dievaluasi '+data.feed.lastFunnel.evaluated+' · lolos '+data.feed.lastFunnel.passed
      +' · dibuka '+data.feed.lastFunnel.opened
      +'<br>tolak terbanyak: '+(Object.entries(data.feed.lastFunnel.rejectReasons||{}).sort((a,b)=>b[1]-a[1]).slice(0,3).map(x=>x[0]+'='+x[1]).join(', ')||'–')

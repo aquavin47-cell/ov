@@ -1,11 +1,17 @@
 import { CONFIG, PUMP_PROGRAM, PUMP_AMM, DISC_DIST_FEES_HEX } from './config.js';
+import { jupiterEnabled } from './jupiter.js';
 
 // Sumber sinyal sendiri, semua publik gratis:
 // 1. fee_claim  — logsSubscribe program pump/PumpSwap di RPC publik,
 //    hanya event distribusi fee yang diparse, sisanya dibuang secepatnya.
-// 2. trending   — GeckoTerminal trending pools Solana jendela 5 menit.
-//    Jendela bawaan 24 jam isinya token tua/besar yang semuanya gugur
-//    filter MC/umur Degen; 5 menit universe-nya pool PumpSwap muda aktif.
+// 2. trending_jupiter — Jupiter Tokens v2 toptrending/5m bila
+//    JUPITER_API_KEY ada (sumber utama; limit free 60 request/menit
+//    bersama quote, trending hanya 1/menit + backoff 429).
+//    trending_gecko — GeckoTerminal trending pools 5 menit, hanya
+//    bila key kosong (perilaku lama). Label dibedakan supaya sampel
+//    universe Jupiter vs Gecko bisa dipecah; definisi universe
+//    berubah sejak deploy trending Jupiter, sinyal sebelum/sesudah
+//    tidak dicampur tanpa label sumber.
 // 3. graduated  — GeckoTerminal new pools di PumpSwap (pool baru = baru migrasi).
 // Enrichment harga/MC/flow: DexScreener, dengan atribut pool GeckoTerminal
 // sebagai cadangan saat DexScreener belum mengindeks pool segar (kasus
@@ -17,9 +23,10 @@ import { CONFIG, PUMP_PROGRAM, PUMP_AMM, DISC_DIST_FEES_HEX } from './config.js'
 const GT = 'https://api.geckoterminal.com/api/v2/networks/solana';
 const DS = 'https://api.dexscreener.com/latest/dex/tokens/';
 const RC = 'https://api.rugcheck.xyz/v1/tokens/';
+const JUP_TRENDING = 'https://api.jup.ag/tokens/v2/toptrending/5m?limit=100';
 
-async function getJson(url, timeoutMs = 15_000) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: 'application/json' } });
+async function getJson(url, timeoutMs = 15_000, { headers = {}, fetchImpl = globalThis.fetch } = {}) {
+  const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: 'application/json', ...headers } });
   if (!res.ok) {
     const err = new Error(`HTTP ${res.status} ${url.split('?')[0]}`);
     err.status = res.status;
@@ -74,7 +81,7 @@ let gtCooldownUntil = 0;
 let gtBackoffMs = GT_LIMITS.backoffBaseMs;
 let gtLastRequestAt = null;
 const gtSourceState = {
-  trending: { nextDueAt: 0, cache: new Map(), cachedAt: null },
+  trending_gecko: { nextDueAt: 0, cache: new Map(), cachedAt: null },
   graduated: { nextDueAt: null, cache: new Map(), cachedAt: null },
 };
 const gtStats = {
@@ -142,6 +149,60 @@ function recordGtRequest(at, kind) {
   else gtStats.discoveryRequests += 1;
 }
 
+// --- Trending Jupiter (sumber utama bila key ada) ---
+// 1 request/menit dari anggaran free 60/menit bersama quote Jupiter.
+// 429/401/403: backoff eksponensial 2,4,8,... maks 30 menit, trending
+// Gecko TIDAK ditembak sebagai pengganti diam-diam (universe tidak
+// berganti tanpa label); graduated GT + fee claim tetap jalan.
+export const JUP_TRENDING_LIMITS = Object.freeze({
+  intervalMs: 60_000, cacheMs: 180_000,
+  backoffBaseMs: 2 * 60_000, backoffMaxMs: 30 * 60_000,
+});
+const jupTrendState = { nextDueAt: 0, cache: new Map(), cachedAt: null,
+  cooldownUntil: 0, backoffMs: JUP_TRENDING_LIMITS.backoffBaseMs };
+const jupTrendStats = { requests: 0, skippedCadence: 0, skippedCooldown: 0,
+  rateLimited: 0, lastRateLimitedAt: null };
+export function jupiterTrendingStats(now = Date.now()) {
+  return { ...jupTrendStats,
+    cooldownUntil: jupTrendState.cooldownUntil || null,
+    cooldownRemainingMs: Math.max(0, jupTrendState.cooldownUntil - now),
+    nextBackoffMs: jupTrendState.backoffMs };
+}
+export function _resetJupiterTrendingForTest() {
+  jupTrendState.nextDueAt = 0; jupTrendState.cache = new Map();
+  jupTrendState.cachedAt = null; jupTrendState.cooldownUntil = 0;
+  jupTrendState.backoffMs = JUP_TRENDING_LIMITS.backoffBaseMs;
+  for (const k of Object.keys(jupTrendStats)) {
+    jupTrendStats[k] = k === 'lastRateLimitedAt' ? null : 0;
+  }
+}
+
+// Token Jupiter -> enrichment cadangan bentuk yang sama dengan
+// DexScreener/GT. holderCount/organicScore hanya label pembanding,
+// TIDAK menggantikan holder proksi RugCheck sebagai gerbang.
+export function jupiterTokenEnrichment(t) {
+  const created = Date.parse(t?.firstPool?.createdAt || t?.createdAt || '');
+  const s1 = t?.stats1h || {};
+  return {
+    symbol: t?.symbol || undefined,
+    priceUsd: num(t?.usdPrice),
+    mcUsd: num(t?.mcap) || num(t?.fdv),
+    liquidityUsd: num(t?.liquidity),
+    volumeH1Usd: num(s1.buyVolume) + num(s1.sellVolume),
+    pcM5: numOrNull(t?.stats5m?.priceChange),
+    pcH1: numOrNull(s1.priceChange),
+    buysH1: num(s1.numBuys),
+    sellsH1: num(s1.numSells),
+    oldestPairAt: Number.isFinite(created) ? created : null,
+    pairAddress: t?.firstPool?.id || null,
+    dexId: null,
+    quoteMint: null,
+    enrichmentSource: 'jupiter_trending',
+    jupiterHolderCount: numOrNull(t?.holderCount),
+    jupiterOrganicScore: numOrNull(t?.organicScore),
+  };
+}
+
 function poolMint(pool) {
   const id = pool?.relationships?.base_token?.data?.id || '';
   return id.startsWith('solana_') ? id.slice(7) : null;
@@ -184,8 +245,9 @@ export function gtPoolEnrichment(pool) {
 }
 
 // Mengembalikan Map mint -> { sources:Set, poolCreatedAt, gt } untuk
-// kandidat SEGAR siklus ini saja. gt = enrichment cadangan dari pool
-// GeckoTerminal yang baru diambil siklus ini (tidak pernah dari cache).
+// kandidat SEGAR siklus ini saja. gt = enrichment cadangan segar
+// siklus ini (pool GeckoTerminal, atau token Jupiter trending bila
+// key ada; tidak pernah dari cache).
 // found.cachedSources: Map mint -> Set label sumber dari cache
 // discovery (untuk overlap kandidat segar/fee claim); mint cache-saja
 // tidak masuk found, jadi posisi tidak dibuka dari discovery basi.
@@ -205,15 +267,78 @@ export async function fetchDiscovery(now = Date.now(), opts = {}) {
     if (!cur.gt || gt.liquidityUsd > cur.gt.liquidityUsd) cur.gt = gt;
     found.set(mint, cur);
   };
+  const addJupiter = (t) => {
+    const mint = typeof t?.id === 'string' && t.id.length >= 32 ? t.id : null;
+    if (!mint) return;
+    const enr = jupiterTokenEnrichment(t);
+    const cur = found.get(mint) || { sources: new Set(), poolCreatedAt: null, gt: null };
+    cur.sources.add('trending_jupiter');
+    if (enr.oldestPairAt && (!cur.poolCreatedAt || enr.oldestPairAt < cur.poolCreatedAt)) {
+      cur.poolCreatedAt = enr.oldestPairAt;
+    }
+    if (!cur.gt || enr.liquidityUsd > cur.gt.liquidityUsd) cur.gt = enr;
+    found.set(mint, cur);
+  };
   const errors = [];
   const fetched = [];
   const skipped = [];
   if (gtSourceState.graduated.nextDueAt == null) {
     gtSourceState.graduated.nextDueAt = now + GT_LIMITS.graduatedFirstDelayMs;
   }
+  const env = opts.env ?? process.env;
+  const useJupiter = jupiterEnabled(env);
+  const jupiterMeta = { enabled: useJupiter, fetched: false, skipped: null,
+    requests: 0, rateLimited: 0, cooldownSec: 0 };
+  if (useJupiter) {
+    // Trending Jupiter 1/menit. Key hanya di header, tidak dilog.
+    if (!opts.force && now < jupTrendState.nextDueAt) {
+      jupTrendStats.skippedCadence += 1; jupiterMeta.skipped = 'kadens';
+      skipped.push('trending_jupiter:kadens');
+    } else if (now < jupTrendState.cooldownUntil) {
+      jupTrendStats.skippedCooldown += 1; jupiterMeta.skipped = 'backoff';
+      skipped.push('trending_jupiter:backoff');
+    } else {
+      jupTrendStats.requests += 1; jupiterMeta.requests = 1;
+      try {
+        const list = await getJson(JUP_TRENDING, 15_000, {
+          headers: { 'x-api-key': String(env.JUPITER_API_KEY).trim() },
+          fetchImpl: opts.fetchImpl || globalThis.fetch,
+        });
+        if (!Array.isArray(list)) throw new Error('respons trending Jupiter bukan array');
+        const cache = new Map();
+        for (const t of list) {
+          addJupiter(t);
+          if (typeof t?.id === 'string') {
+            cache.set(t.id, Date.parse(t.firstPool?.createdAt || t.createdAt || '') || null);
+          }
+        }
+        jupTrendState.cache = cache; jupTrendState.cachedAt = now;
+        jupTrendState.nextDueAt = now + JUP_TRENDING_LIMITS.intervalMs;
+        jupTrendState.backoffMs = JUP_TRENDING_LIMITS.backoffBaseMs;
+        jupiterMeta.fetched = true; fetched.push('trending_jupiter');
+      } catch (e) {
+        errors.push(`trending_jupiter: ${e.message}`);
+        if (e.status === 429 || e.status === 401 || e.status === 403) {
+          const cooldown = Math.min(JUP_TRENDING_LIMITS.backoffMaxMs,
+            Math.max(60_000, e.retryAfterMs || 0, jupTrendState.backoffMs));
+          jupTrendState.cooldownUntil = Math.max(jupTrendState.cooldownUntil, now + cooldown);
+          jupTrendState.backoffMs = Math.min(JUP_TRENDING_LIMITS.backoffMaxMs,
+            Math.max(jupTrendState.backoffMs * 2, cooldown));
+          jupTrendStats.rateLimited += 1; jupTrendStats.lastRateLimitedAt = now;
+          jupiterMeta.rateLimited = 1;
+          jupTrendState.nextDueAt = now + cooldown;
+        } else {
+          jupTrendState.nextDueAt = now + 60_000;
+        }
+      }
+    }
+    jupiterMeta.cooldownSec = Math.ceil(
+      Math.max(0, jupTrendState.cooldownUntil - now) / 1000);
+  }
   const plan = [
-    { source: 'trending', intervalMs: GT_LIMITS.trendingIntervalMs,
-      url: `${GT}/trending_pools?page=1&duration=5m`, accept: () => true },
+    // Trending Gecko hanya tanpa key Jupiter (perilaku lama).
+    ...(useJupiter ? [] : [{ source: 'trending_gecko', intervalMs: GT_LIMITS.trendingIntervalMs,
+      url: `${GT}/trending_pools?page=1&duration=5m`, accept: () => true }]),
     { source: 'graduated', intervalMs: GT_LIMITS.graduatedIntervalMs,
       url: `${GT}/new_pools?page=1`,
       // Pool PumpSwap baru = token baru graduated dari bonding curve.
@@ -264,9 +389,12 @@ export async function fetchDiscovery(now = Date.now(), opts = {}) {
   // Label overlap dari cache (trending s.d. 3 menit, graduated s.d.
   // 6 menit). Hanya label: poolCreatedAt/gt cache tidak dipakai.
   const cachedSources = new Map();
-  for (const [source, ttl] of [['trending', GT_LIMITS.trendingCacheMs],
-    ['graduated', GT_LIMITS.graduatedCacheMs]]) {
-    const st = gtSourceState[source];
+  const cacheStates = [
+    ['trending_jupiter', JUP_TRENDING_LIMITS.cacheMs, jupTrendState],
+    ['trending_gecko', GT_LIMITS.trendingCacheMs, gtSourceState.trending_gecko],
+    ['graduated', GT_LIMITS.graduatedCacheMs, gtSourceState.graduated],
+  ];
+  for (const [source, ttl, st] of cacheStates) {
     if (st.cachedAt == null || now - st.cachedAt > ttl) continue;
     for (const mint of st.cache.keys()) {
       if (!cachedSources.has(mint)) cachedSources.set(mint, new Set());
@@ -277,6 +405,8 @@ export async function fetchDiscovery(now = Date.now(), opts = {}) {
   }
   found.errors = errors;
   found.cachedSources = cachedSources;
+  found.jupiterMeta = jupiterMeta;
+  found.universe = useJupiter ? 'trending_jupiter' : 'trending_gecko';
   found.gtMeta = {
     fetched, skipped,
     cachedOnly: [...cachedSources.keys()].filter(m => !found.has(m)).length,
@@ -285,7 +415,7 @@ export async function fetchDiscovery(now = Date.now(), opts = {}) {
   return found;
 }
 
-// Gabung enrichment DexScreener (utama) dengan cadangan GeckoTerminal.
+// Gabung enrichment DexScreener (utama) dengan cadangan GT/Jupiter.
 // DexScreener kosong/tanpa harga -> pakai cadangan utuh dan labeli
 // enrichmentSource='geckoterminal'. Field DexScreener yang kosong diisi
 // cadangan; oldestPairAt mengambil yang tertua dari keduanya.

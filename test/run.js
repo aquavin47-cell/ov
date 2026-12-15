@@ -1,7 +1,7 @@
 import assert from 'node:assert';
 import { evaluate, momentumScore, filterReasons, needsHolderMeasurement } from '../src/scoring.js';
 import { freshState, openPosition, exitDecision, closePosition, openBlockReason, stats, assessPrice, sanitizeState, isCorruptClosed, quoteStats, normalizeState } from '../src/paper.js';
-import { parseDistFees, base58, createFeeClaimDeduper, feeClaimKey, gtPoolEnrichment, mergeEnrichment, fetchDiscovery, parseHoldersProxy, holdersProxy, selectPair, KNOWN_QUOTES, parseRugcheckSecurity, rugcheckSecurity, parseOhlcvHigh, poolHighUsd, gtRateStats, _resetGtRateForTest, GT_LIMITS, enrich, startFeeClaimStream } from '../src/sources.js';
+import { parseDistFees, base58, createFeeClaimDeduper, feeClaimKey, gtPoolEnrichment, mergeEnrichment, fetchDiscovery, parseHoldersProxy, holdersProxy, selectPair, KNOWN_QUOTES, parseRugcheckSecurity, rugcheckSecurity, parseOhlcvHigh, poolHighUsd, gtRateStats, _resetGtRateForTest, GT_LIMITS, enrich, startFeeClaimStream, jupiterTokenEnrichment, jupiterTrendingStats, _resetJupiterTrendingForTest } from '../src/sources.js';
 import { readiness } from '../src/readiness.js';
 import { publicState, summaryText, funnelText, jupiterText, shadowText, escapeHtml } from '../src/miniapp.js';
 import { buildShadowLabel, shadowStats } from '../src/shadow.js';
@@ -9,6 +9,7 @@ import { jupiterQuoteCheck, jupiterEnabled, _resetJupiterForTest, SOL_MINT } fro
 import { parseDotEnv } from '../src/env.js';
 import { createCycleRunner } from '../src/scheduler.js';
 
+delete process.env.JUPITER_API_KEY; // test discovery lama = perilaku tanpa key
 let n = 0;
 const check = (name, fn) => { fn(); n += 1; console.log('ok', name); };
 
@@ -332,13 +333,13 @@ check('enrichment cadangan GeckoTerminal untuk graduated segar', () => {
 check('ringkasan corong memuat sumber, enrich, dan tolak terbanyak', () => {
   const s = freshState();
   s.feed.lastFunnel = {
-    discovery: 22, bySource: { trending: 20, graduated: 2 },
+    discovery: 22, bySource: { trending_gecko: 20, graduated: 2 },
     enriched: 21, enrichmentFallback: 3, evaluated: 21, passed: 1, opened: 0,
     rejectReasons: { mc_atas_100000: 9, umur_lewat_1jam: 12, momentum_kurang: 4 },
   };
   const t = funnelText(s.feed.lastFunnel);
-  assert.ok(t.includes('discovery 22 (trending 20, graduated 2)'));
-  assert.ok(t.includes('ter-enrich 21 (cadangan GeckoTerminal 3)'));
+  assert.ok(t.includes('discovery 22 (trending_gecko 20, graduated 2)'));
+  assert.ok(t.includes('ter-enrich 21 (cadangan GT/Jupiter 3)'));
   assert.ok(t.includes('umur_lewat_1jam=12'));
   assert.ok(summaryText(s).includes('Corong siklus terakhir: discovery 22'));
   assert.equal(publicState(s).feed.lastFunnel.evaluated, 21);
@@ -359,7 +360,7 @@ check('ringkasan corong memuat sumber, enrich, dan tolak terbanyak', () => {
     n += 1; console.log('ok discovery trending 5 menit + cadangan GT tersimpan');
     assert.ok(urls[0].includes('trending_pools?page=1&duration=5m'), urls[0]);
     const entry = found.get('FreshMint111');
-    assert.ok(entry.sources.has('trending'));
+    assert.ok(entry.sources.has('trending_gecko'));
     assert.equal(entry.gt.mcUsd, 50_000);
   } finally { globalThis.fetch = realFetch; }
 }
@@ -993,23 +994,23 @@ const gtPoolFor = (mint) => ({
   const opts = { sleep: noSleep, random: () => 0 };
   try {
     let found = await fetchDiscovery(t0, opts);
-    assert.deepEqual(found.gtMeta.fetched, ['trending']);
+    assert.deepEqual(found.gtMeta.fetched, ['trending_gecko']);
     assert.equal(found.size, 2);
     found = await fetchDiscovery(t0 + 30_000, opts);
     assert.equal(found.size, 0); // cache-saja tidak dievaluasi/dibuka
     assert.equal(found.gtMeta.cachedOnly, 2);
-    assert.ok(found.cachedSources.get('MintA').has('trending'));
+    assert.ok(found.cachedSources.get('MintA').has('trending_gecko'));
     assert.equal(urls.length, 1);
     found = await fetchDiscovery(t0 + 60_000, opts);
-    assert.deepEqual(found.gtMeta.fetched, ['trending', 'graduated']);
+    assert.deepEqual(found.gtMeta.fetched, ['trending_gecko', 'graduated']);
     assert.ok(found.get('MintA').sources.has('graduated'));
-    assert.ok(found.get('MintA').sources.has('trending'));
+    assert.ok(found.get('MintA').sources.has('trending_gecko'));
     found = await fetchDiscovery(t0 + 120_000, opts);
-    assert.deepEqual(found.gtMeta.fetched, ['trending']); // graduated kadens
+    assert.deepEqual(found.gtMeta.fetched, ['trending_gecko']); // graduated kadens
     assert.ok(found.get('MintA').sources.has('graduated')); // label cache
     assert.equal(found.get('MintA').gt.enrichmentSource, 'geckoterminal');
     found = await fetchDiscovery(t0 + 245_000, opts); // graduated jatuh tempo 65+180dtk
-    assert.deepEqual(found.gtMeta.fetched, ['trending', 'graduated']);
+    assert.deepEqual(found.gtMeta.fetched, ['trending_gecko', 'graduated']);
     assert.equal(urls.filter(u => u.includes('new_pools')).length, 2);
     n += 1; console.log('ok 429 tahap2: graduated 3 menit, cache hanya label, cache-saja bukan kandidat');
   } finally { globalThis.fetch = realFetch; _resetGtRateForTest(); }
@@ -1126,7 +1127,7 @@ const gtPoolFor = (mint) => ({
     });
     assert.deepEqual(sleeps, [7_500]); // 5dtk + jitter 2,5dtk
     const text = funnelText({
-      discovery: 10, bySource: { trending: 10 }, enriched: 9, enrichmentFallback: 1,
+      discovery: 10, bySource: { trending_gecko: 10 }, enriched: 9, enrichmentFallback: 1,
       evaluated: 9, passed: 1, opened: 1, rejectReasons: {},
       gt: { discovery: 1, ohlcv: 1, ohlcvCacheHits: 0, skippedBudget: 0,
         skippedCadence: 1, skippedBackoff: 0, skippedNonPriority: 2,
@@ -1139,5 +1140,102 @@ const gtPoolFor = (mint) => ({
     n += 1; console.log('ok 429 tahap2: Retry-After lantai backoff, jitter antar request, funnel GT');
   } finally { globalThis.fetch = realFetch; _resetGtRateForTest(); }
 }
+
+
+{
+  // Trending Jupiter: key ada = sumber utama label trending_jupiter,
+  // trending Gecko tidak ditembak, graduated GT tetap jalan.
+  _resetGtRateForTest(); _resetJupiterTrendingForTest();
+  const realFetch = globalThis.fetch;
+  const urls = []; const headersSeen = [];
+  const t0 = Date.parse('2026-12-15T10:00:00Z');
+  const jupToken = {
+    id: 'JupMint11111111111111111111111111111111111', symbol: 'JUPT',
+    usdPrice: 0.00005, mcap: 50_000, fdv: 55_000, liquidity: 12_000,
+    holderCount: 321, organicScore: 77,
+    stats5m: { priceChange: 5 }, stats1h: { priceChange: 40, buyVolume: 15_000, sellVolume: 5_000, numBuys: 120, numSells: 60 },
+    firstPool: { id: 'PoolJup', createdAt: new Date(t0 - 30 * 60_000).toISOString() },
+    createdAt: new Date(t0 - 30 * 60_000).toISOString(),
+  };
+  globalThis.fetch = async (url, init) => {
+    const u = String(url); urls.push(u); headersSeen.push(init?.headers || {});
+    if (u.includes('api.jup.ag/tokens/v2/toptrending/5m')) {
+      return { ok: true, json: async () => [jupToken] };
+    }
+    return { ok: true, json: async () => ({ data: [] }) };
+  };
+  try {
+    const found = await fetchDiscovery(t0, {
+      force: true, sleep: noSleep, random: () => 0,
+      env: { JUPITER_API_KEY: 'test-key' },
+    });
+    assert.equal(found.universe, 'trending_jupiter');
+    assert.ok(urls[0].includes('toptrending/5m?limit=100'), urls[0]);
+    assert.equal(headersSeen[0]['x-api-key'], 'test-key');
+    assert.ok(!urls.some(u => u.includes('trending_pools')), 'GT trending tidak ditembak');
+    assert.ok(urls.some(u => u.includes('new_pools')), 'graduated GT tetap');
+    const entry = found.get(jupToken.id);
+    assert.ok(entry.sources.has('trending_jupiter'));
+    assert.equal(entry.gt.enrichmentSource, 'jupiter_trending');
+    assert.equal(entry.gt.mcUsd, 50_000);
+    assert.equal(entry.gt.volumeH1Usd, 20_000);
+    assert.equal(entry.gt.jupiterHolderCount, 321);
+    assert.equal(found.jupiterMeta.fetched, true);
+    // Kadens 1/menit: siklus 30 detik berikutnya nol request Jupiter,
+    // label cache tetap menempel untuk overlap.
+    const before = urls.length;
+    const found2 = await fetchDiscovery(t0 + 30_000, {
+      sleep: noSleep, random: () => 0, env: { JUPITER_API_KEY: 'test-key' },
+    });
+    assert.equal(found2.jupiterMeta.skipped, 'kadens');
+    assert.ok(found2.cachedSources.get(jupToken.id).has('trending_jupiter'));
+    assert.ok(!urls.slice(before).some(u => u.includes('api.jup.ag')));
+    n += 1; console.log('ok trending Jupiter utama + label + kadens 1/menit, GT trending mati');
+  } finally { globalThis.fetch = realFetch; _resetGtRateForTest(); _resetJupiterTrendingForTest(); }
+}
+{
+  // 429 Jupiter: backoff, tidak fallback diam-diam ke trending Gecko.
+  _resetGtRateForTest(); _resetJupiterTrendingForTest();
+  const realFetch = globalThis.fetch;
+  const urls = [];
+  const t0 = Date.parse('2026-12-15T10:10:00Z');
+  globalThis.fetch = async (url) => {
+    const u = String(url); urls.push(u);
+    if (u.includes('api.jup.ag')) {
+      return { ok: false, status: 429, statusText: 'Too Many Requests',
+        headers: { get: () => null }, json: async () => ({}) };
+    }
+    return { ok: true, json: async () => ({ data: [] }) };
+  };
+  try {
+    const found = await fetchDiscovery(t0, {
+      force: true, sleep: noSleep, random: () => 0,
+      env: { JUPITER_API_KEY: 'test-key' },
+    });
+    assert.equal(found.jupiterMeta.rateLimited, 1);
+    assert.ok(found.errors[0].includes('trending_jupiter'));
+    assert.ok(!urls.some(u => u.includes('trending_pools')));
+    assert.ok(jupiterTrendingStats(t0).cooldownRemainingMs >= 120_000);
+    const before = urls.length;
+    const found2 = await fetchDiscovery(t0 + 60_000, {
+      force: true, sleep: noSleep, random: () => 0,
+      env: { JUPITER_API_KEY: 'test-key' },
+    });
+    assert.equal(found2.jupiterMeta.skipped, 'backoff');
+    assert.ok(!urls.slice(before).some(u => u.includes('api.jup.ag')));
+    n += 1; console.log('ok trending Jupiter 429 backoff tanpa fallback Gecko diam-diam');
+  } finally { globalThis.fetch = realFetch; _resetGtRateForTest(); _resetJupiterTrendingForTest(); }
+}
+check('jupiterTokenEnrichment parse field toptrending', () => {
+  const e = jupiterTokenEnrichment({
+    symbol: 'X', usdPrice: 0.001, fdv: 60_000, liquidity: 9_000,
+    stats5m: { priceChange: 3 }, stats1h: { priceChange: 20, buyVolume: 8_000, sellVolume: 2_000, numBuys: 80, numSells: 20 },
+    firstPool: { id: 'PoolX', createdAt: '2026-12-15T09:30:00Z' },
+  });
+  assert.equal(e.mcUsd, 60_000);
+  assert.equal(e.volumeH1Usd, 10_000);
+  assert.equal(e.pcM5, 3);
+  assert.equal(e.enrichmentSource, 'jupiter_trending');
+});
 
 console.log(`\n${n} check PASS`);

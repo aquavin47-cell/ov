@@ -11,9 +11,9 @@ Token muda yang kena beberapa sumber sekaligus (overlap), disaring,
 diberi skor momentum aturan terukur, lalu posisi paper dibuka dengan
 exit mekanis.
 
-Sumber sinyal (semua publik gratis, tanpa API key). Satu-satunya key
-optional adalah Jupiter untuk label validasi quote di bawah; tanpa
-key itu bot jalan persis seperti sebelumnya:
+Sumber sinyal sendiri. Key Jupiter yang sudah ada di `.env` VPS
+dipakai untuk trending utama + label validasi quote; tanpa key itu
+bot jalan persis seperti sebelumnya (trending GeckoTerminal):
 
 1. **fee_claim** — event distribusi fee pump.fun dibaca on-chain lewat
    `logsSubscribe` program pump + PumpSwap di RPC publik
@@ -21,22 +21,31 @@ key itu bot jalan persis seperti sebelumnya:
    diam untuk logsSubscribe). Hanya baris `Program data` berdiskriminator
    fee yang diparse. Matikan dengan `FEE_CLAIM_ENABLED=false` bila
    bandwidth VPS jadi masalah; bot tetap jalan dari sumber polling.
-2. **trending** — GeckoTerminal trending pools Solana jendela **5 menit**,
-   polling 60 detik. Jendela bawaan 24 jam universe-nya token tua/besar
-   yang semuanya gugur filter MC/umur; 5 menit isinya pool PumpSwap
-   muda aktif.
+2. **trending_jupiter** — Jupiter Tokens v2 `toptrending/5m` limit 100,
+   polling 60 detik, bila `JUPITER_API_KEY` ada. Limit free Jupiter
+   60 request/menit bersama quote; trending hanya 1/menit, 429/401/403
+   memicu backoff eksponensial 2–30 menit dan **tidak** fallback
+   diam-diam ke Gecko. **trending_gecko** — GeckoTerminal trending
+   pools 5 menit, hanya bila key kosong. Label sumber dibedakan di
+   sinyal/posisi/trade/funnel supaya sampel bisa dipecah:
+   **definisi universe berubah sejak deploy trending Jupiter, sinyal
+   sebelum/sesudah tidak dicampur tanpa label sumber.** Ambang
+   Degen/prescore/momentum/exit/PnL tidak berubah; reset tidak perlu,
+   tapi expectancy gabungan sebelum/sesudah harus dibaca per label.
 3. **graduated** — GeckoTerminal new pools di PumpSwap (pool baru =
    token baru migrasi dari bonding curve).
 
 Enrichment harga/MC/likuiditas/flow dari DexScreener (batch maks 30 mint),
-dengan atribut pool GeckoTerminal (harga/FDV/reserve/transaksi/volume)
-sebagai cadangan berlabel `enrichmentSource: geckoterminal` saat
-DexScreener belum mengindeks pool segar. Tanpa cadangan ini graduated
-baru lahir dibuang diam-diam.
+dengan atribut pool GeckoTerminal atau token Jupiter trending sebagai
+cadangan berlabel `enrichmentSource: geckoterminal` /
+`jupiter_trending` saat DexScreener belum mengindeks pool segar.
+`holderCount` Jupiter hanya label pembanding, gerbang holder tetap
+proksi RugCheck.
 
 Setiap siklus poll mencatat **ringkasan corong** di log (`[funnel]`) dan
 Mini App: discovery per sumber, ter-enrich (termasuk berapa dari
-cadangan GeckoTerminal), dievaluasi, lolos, dibuka, dan alasan tolak
+cadangan GT/Jupiter), request Jupiter trending, dievaluasi, lolos,
+dibuka, dan alasan tolak
 terbanyak. Penolakan massal tidak lagi diam.
 Holder memakai proksi RugCheck `totalHolders` dari endpoint report penuh
 yang **termasuk akun saldo nol — bukan holder aktif**, hanya diminta
@@ -241,7 +250,8 @@ Limit GeckoTerminal dihitung per IP, dan VPS yang sama menjalankan
 bot lain, jadi anggaran ov dibuat jauh di bawah limit publik dan
 tahan tabrakan: **total maks 3 request GT/menit** (sebelumnya 8).
 
-- trending 1 request/menit; **graduated 1 request/3 menit**, tidak
+- trending_gecko (tanpa key Jupiter) 1 request/menit; dengan key,
+  trending GT mati dan GT tinggal **graduated 1 request/3 menit**, tidak
   tiap siklus (pertama 60 detik sesudah start).
 - OHLCV label jarak high **hanya kandidat lolos**, maks 1/menit,
   cache sukses 10 menit. Sinyal tidak lolos jaraknya `tidak_terukur`.
@@ -253,7 +263,8 @@ tahan tabrakan: **total maks 3 request GT/menit** (sebelumnya 8).
   sama; percobaan pertama sesudah cooldown hanya satu request.
   Selama backoff kandidat hanya dari fee claim on-chain dengan
   enrichment DexScreener segar.
-- Cache discovery (trending s.d. 3 menit, graduated s.d. 6 menit)
+- Cache discovery (trending_jupiter/trending_gecko s.d. 3 menit,
+  graduated s.d. 6 menit)
   hanya label sumber untuk overlap kandidat segar/fee claim. Mint
   yang hanya ada di cache tidak dievaluasi dan enrichment GT basi
   tidak pernah dipakai membuka posisi.
