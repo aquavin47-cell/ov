@@ -14,7 +14,7 @@ export function freshState(cfg = CONFIG) {
     open: [], closed: [], signals: [],
     day: wibDay(), pnlTodaySol: 0, tradesToday: 0, signalsToday: 0,
     lastResetAt: null,
-    feed: { feeClaims: 0, polls: 0, lastPollAt: null, lastError: null },
+    feed: { feeClaims: 0, polls: 0, lastPollAt: null, lastError: null, lastFunnel: null },
   };
 }
 

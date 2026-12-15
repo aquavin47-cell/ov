@@ -3,9 +3,13 @@ import { CONFIG, PUMP_PROGRAM, PUMP_AMM, DISC_DIST_FEES_HEX } from './config.js'
 // Sumber sinyal sendiri, semua publik gratis:
 // 1. fee_claim  — logsSubscribe program pump/PumpSwap di RPC publik,
 //    hanya event distribusi fee yang diparse, sisanya dibuang secepatnya.
-// 2. trending   — GeckoTerminal trending pools Solana (polling hemat).
+// 2. trending   — GeckoTerminal trending pools Solana jendela 5 menit.
+//    Jendela bawaan 24 jam isinya token tua/besar yang semuanya gugur
+//    filter MC/umur Degen; 5 menit universe-nya pool PumpSwap muda aktif.
 // 3. graduated  — GeckoTerminal new pools di PumpSwap (pool baru = baru migrasi).
-// Enrichment harga/MC/flow: DexScreener. Holder proksi: RugCheck summary
+// Enrichment harga/MC/flow: DexScreener, dengan atribut pool GeckoTerminal
+// sebagai cadangan saat DexScreener belum mengindeks pool segar (kasus
+// graduated baru lahir). Holder proksi: RugCheck summary
 // (totalHolders termasuk akun saldo nol — bukan holder aktif, dilabeli apa adanya).
 
 const GT = 'https://api.geckoterminal.com/api/v2/networks/solana';
@@ -23,33 +27,83 @@ function poolMint(pool) {
   return id.startsWith('solana_') ? id.slice(7) : null;
 }
 
-// Mengembalikan Map mint -> { sources:Set, poolCreatedAt }
+const num = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+};
+const numOrNull = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+
+// Atribut pool GeckoTerminal -> bentuk enrichment yang sama dengan
+// DexScreener. Dipakai sebagai cadangan untuk pool segar yang belum
+// terindeks DexScreener; tanpa ini graduated baru lahir dibuang diam-diam
+// padahal GeckoTerminal sudah membawa harga/FDV/reserve/transaksi/volume.
+export function gtPoolEnrichment(pool) {
+  const a = pool?.attributes || {};
+  const created = a.pool_created_at ? Date.parse(a.pool_created_at) : null;
+  return {
+    symbol: (a.name || '').split('/')[0].trim() || undefined,
+    priceUsd: num(a.base_token_price_usd),
+    mcUsd: num(a.market_cap_usd) || num(a.fdv_usd),
+    liquidityUsd: num(a.reserve_in_usd),
+    volumeH1Usd: num(a.volume_usd?.h1),
+    pcM5: numOrNull(a.price_change_percentage?.m5),
+    pcH1: numOrNull(a.price_change_percentage?.h1),
+    buysH1: num(a.transactions?.h1?.buys),
+    sellsH1: num(a.transactions?.h1?.sells),
+    oldestPairAt: Number.isFinite(created) ? created : null,
+    enrichmentSource: 'geckoterminal',
+  };
+}
+
+// Mengembalikan Map mint -> { sources:Set, poolCreatedAt, gt }
+// gt = enrichment cadangan dari pool GeckoTerminal berreserve terbesar.
 export async function fetchDiscovery() {
   const found = new Map();
-  const add = (mint, source, createdAt) => {
+  const add = (pool, source) => {
+    const mint = poolMint(pool);
     if (!mint) return;
-    const cur = found.get(mint) || { sources: new Set(), poolCreatedAt: null };
+    const createdAt = pool.attributes?.pool_created_at
+      ? Date.parse(pool.attributes.pool_created_at) : null;
+    const cur = found.get(mint) || { sources: new Set(), poolCreatedAt: null, gt: null };
     cur.sources.add(source);
     if (createdAt && (!cur.poolCreatedAt || createdAt < cur.poolCreatedAt)) cur.poolCreatedAt = createdAt;
+    const gt = gtPoolEnrichment(pool);
+    if (!cur.gt || gt.liquidityUsd > cur.gt.liquidityUsd) cur.gt = gt;
     found.set(mint, cur);
   };
-  const trending = await getJson(`${GT}/trending_pools?page=1`);
-  for (const p of trending.data || []) {
-    add(poolMint(p), 'trending', p.attributes?.pool_created_at ? Date.parse(p.attributes.pool_created_at) : null);
-  }
+  // duration=5m: universe token muda aktif. Bawaan 24 jam salah kelas
+  // untuk filter Degen (MC $25-100K, umur <= 1 jam).
+  const trending = await getJson(`${GT}/trending_pools?page=1&duration=5m`);
+  for (const p of trending.data || []) add(p, 'trending');
   const fresh = await getJson(`${GT}/new_pools?page=1`);
   for (const p of fresh.data || []) {
     const dex = p.relationships?.dex?.data?.id || '';
     // Pool PumpSwap baru = token baru graduated dari bonding curve.
-    if (dex.includes('pumpswap')) {
-      add(poolMint(p), 'graduated', p.attributes?.pool_created_at ? Date.parse(p.attributes.pool_created_at) : null);
-    }
+    if (dex.includes('pumpswap')) add(p, 'graduated');
   }
   return found;
 }
 
+// Gabung enrichment DexScreener (utama) dengan cadangan GeckoTerminal.
+// DexScreener kosong/tanpa harga -> pakai cadangan utuh dan labeli
+// enrichmentSource='geckoterminal'. Field DexScreener yang kosong diisi
+// cadangan; oldestPairAt mengambil yang tertua dari keduanya.
+export function mergeEnrichment(ds, gt) {
+  if (!gt) return ds ? { ...ds, enrichmentSource: ds.enrichmentSource || 'dexscreener' } : ds;
+  if (!ds || !ds.priceUsd) return { ...gt };
+  const out = { ...ds, enrichmentSource: 'dexscreener' };
+  for (const k of ['symbol', 'mcUsd', 'liquidityUsd', 'volumeH1Usd', 'pcM5', 'pcH1', 'buysH1', 'sellsH1']) {
+    if (out[k] == null || out[k] === 0 || out[k] === '') out[k] = gt[k];
+  }
+  const oldest = [ds.oldestPairAt, gt.oldestPairAt].filter(Boolean);
+  out.oldestPairAt = oldest.length ? Math.min(...oldest) : null;
+  return out;
+}
+
 // Enrichment batch DexScreener (maks 30 mint per panggilan).
-export async function enrich(mints) {
+// fallbacks: Map mint -> enrichment GeckoTerminal (dari fetchDiscovery),
+// dipakai bila DexScreener belum mengindeks mint tersebut.
+export async function enrich(mints, fallbacks = null) {
   const out = new Map();
   for (let i = 0; i < mints.length; i += 30) {
     const batch = mints.slice(i, i + 30);
@@ -80,6 +134,12 @@ export async function enrich(mints) {
         buysH1: pair.txns?.h1?.buys || 0,
         sellsH1: pair.txns?.h1?.sells || 0,
       });
+    }
+  }
+  if (fallbacks) {
+    for (const mint of mints) {
+      const merged = mergeEnrichment(out.get(mint), fallbacks.get(mint));
+      if (merged) out.set(mint, merged);
     }
   }
   return out;

@@ -11,6 +11,18 @@ import { readiness } from './readiness.js';
 const fmt = (n, d = 4) => n == null ? '–' : Number(n).toFixed(d).replace('.', ',');
 const pct = (n) => n == null ? '–' : `${n >= 0 ? '+' : ''}${fmt(n, 2)}%`;
 
+// Ringkasan corong satu siklus poll: discovery per sumber, ter-enrich,
+// dievaluasi, lolos, dibuka, dan alasan tolak terbanyak. Membuat penolakan
+// massal terlihat, bukan diam seperti sebelumnya.
+export function funnelText(f) {
+  if (!f) return 'Corong siklus terakhir: belum ada poll';
+  const by = Object.entries(f.bySource || {}).map(([k, v]) => `${k} ${v}`).join(', ') || '–';
+  const top = Object.entries(f.rejectReasons || {})
+    .sort((a, b) => b[1] - a[1]).slice(0, 3)
+    .map(([k, v]) => `${k}=${v}`).join(', ') || '–';
+  return `Corong siklus terakhir: discovery ${f.discovery} (${by}) · ter-enrich ${f.enriched} (cadangan GeckoTerminal ${f.enrichmentFallback || 0}) · dievaluasi ${f.evaluated} · lolos ${f.passed} · dibuka ${f.opened} · tolak terbanyak: ${top}`;
+}
+
 export function summaryText(state, ts = Date.now()) {
   const s = stats(state);
   const when = new Date(ts).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -20,6 +32,7 @@ export function summaryText(state, ts = Date.now()) {
     `Trade tertutup: ${s.closed} (menang ${s.wins} / kalah ${s.losses}) · WR ${s.wr == null ? '–' : fmt(s.wr, 1) + '%'}`,
     `Expectancy: ${pct(s.expectancyPct)}/trade · ${s.expectancySol == null ? '–' : fmt(s.expectancySol) + ' SOL/trade'} · median ${pct(s.medianPct)}`,
     `Posisi terbuka: ${state.open.length} · sinyal hari ini: ${state.signalsToday}`,
+    funnelText(state.feed?.lastFunnel),
     `Kesiapan live: ${readiness(state).status} (kriteria buatan kita, bukan janji profit)`,
     `Catatan: paper, net sesudah biaya model ${CONFIG.costPct}%, exit TP +${CONFIG.tpPct}%/SL ${CONFIG.slPct}%/trailing/hold maks ${CONFIG.maxHoldMin} menit, bukan uang sungguhan.`,
   ].join('\n');
@@ -71,6 +84,15 @@ function render(){ if(!data)return; const s=data.stats;
  +card('Trade tertutup',s.closed+' · WR '+(s.wr==null?'–':f(s.wr,1)+'%'))
  +card('Expectancy',pc(s.expectancyPct)+'/trade')
  +card('Posisi terbuka',data.open.length)+card('Sinyal hari ini',data.signalsToday)+'</div>'
+ +'<h3>Feed screening</h3><div class="row">polls '+data.feed.polls+' · fee claim '+data.feed.feeClaims
+   +(data.feed.lastError?'<br><span class="neg">error terakhir: '+data.feed.lastError+'</span>':'')
+   +'<br>'+(data.feed.lastFunnel?('discovery '+data.feed.lastFunnel.discovery
+     +' ('+Object.entries(data.feed.lastFunnel.bySource||{}).map(x=>x[0]+' '+x[1]).join(', ')+')'
+     +' · ter-enrich '+data.feed.lastFunnel.enriched+' (cadangan GT '+(data.feed.lastFunnel.enrichmentFallback||0)+')'
+     +' · dievaluasi '+data.feed.lastFunnel.evaluated+' · lolos '+data.feed.lastFunnel.passed
+     +' · dibuka '+data.feed.lastFunnel.opened
+     +'<br>tolak terbanyak: '+(Object.entries(data.feed.lastFunnel.rejectReasons||{}).sort((a,b)=>b[1]-a[1]).slice(0,3).map(x=>x[0]+'='+x[1]).join(', ')||'–'))
+     :'corong siklus terakhir belum ada')+'</div>'
  +'<h3>Kesiapan live</h3><div class="row"><b class="'+(data.readiness.ready?'pos':'neg')+'">'+data.readiness.status+'</b><br>'
    +data.readiness.criteria.map(c=>(c.ok?'✓ ':'✗ ')+c.label+' — '+c.detail).join('<br>')
    +'<br><small>'+data.readiness.note+'</small></div>'

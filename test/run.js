@@ -1,9 +1,9 @@
 import assert from 'node:assert';
 import { evaluate, momentumScore, filterReasons } from '../src/scoring.js';
 import { freshState, openPosition, exitDecision, closePosition, openBlockReason, stats } from '../src/paper.js';
-import { parseDistFees, base58, createFeeClaimDeduper, feeClaimKey } from '../src/sources.js';
+import { parseDistFees, base58, createFeeClaimDeduper, feeClaimKey, gtPoolEnrichment, mergeEnrichment, fetchDiscovery } from '../src/sources.js';
 import { readiness } from '../src/readiness.js';
-import { publicState, summaryText } from '../src/miniapp.js';
+import { publicState, summaryText, funnelText } from '../src/miniapp.js';
 
 let n = 0;
 const check = (name, fn) => { fn(); n += 1; console.log('ok', name); };
@@ -140,5 +140,74 @@ check('stats WR dan expectancy', () => {
   assert.equal(st.wr, 50);
   assert.equal(st.expectancyPct, 2.5);
 });
+
+const gtPool = {
+  attributes: {
+    name: 'FRESH / SOL', pool_created_at: '2026-12-15T05:00:00Z',
+    base_token_price_usd: '0.00005', fdv_usd: '50000', market_cap_usd: null,
+    reserve_in_usd: '12000',
+    volume_usd: { h1: '20000' },
+    price_change_percentage: { m5: '5', h1: '40' },
+    transactions: { h1: { buys: 120, sells: 60 } },
+  },
+  relationships: {
+    base_token: { data: { id: 'solana_FreshMint111' } },
+    dex: { data: { id: 'pumpswap' } },
+  },
+};
+check('enrichment cadangan GeckoTerminal untuk graduated segar', () => {
+  const gt = gtPoolEnrichment(gtPool);
+  assert.equal(gt.symbol, 'FRESH');
+  assert.equal(gt.priceUsd, 0.00005);
+  assert.equal(gt.mcUsd, 50_000);
+  assert.equal(gt.liquidityUsd, 12_000);
+  assert.equal(gt.buysH1, 120);
+  assert.equal(gt.enrichmentSource, 'geckoterminal');
+  // DexScreener belum mengindeks: cadangan dipakai utuh, kandidat dievaluasi.
+  const merged = mergeEnrichment(undefined, gt);
+  assert.equal(merged.enrichmentSource, 'geckoterminal');
+  assert.equal(evaluate({ ...good, ...merged, ageMin: 10 }).pass, true);
+  // DexScreener ada: tetap utama, field kosong diisi cadangan.
+  const ds = { priceUsd: 0.00006, mcUsd: 60_000, liquidityUsd: 0, pcM5: null, oldestPairAt: gt.oldestPairAt + 60_000 };
+  const m2 = mergeEnrichment(ds, gt);
+  assert.equal(m2.enrichmentSource, 'dexscreener');
+  assert.equal(m2.priceUsd, 0.00006);
+  assert.equal(m2.liquidityUsd, 12_000);
+  assert.equal(m2.pcM5, 5);
+  assert.equal(m2.oldestPairAt, gt.oldestPairAt);
+});
+check('ringkasan corong memuat sumber, enrich, dan tolak terbanyak', () => {
+  const s = freshState();
+  s.feed.lastFunnel = {
+    discovery: 22, bySource: { trending: 20, graduated: 2 },
+    enriched: 21, enrichmentFallback: 3, evaluated: 21, passed: 1, opened: 0,
+    rejectReasons: { mc_atas_100000: 9, umur_lewat_1jam: 12, momentum_kurang: 4 },
+  };
+  const t = funnelText(s.feed.lastFunnel);
+  assert.ok(t.includes('discovery 22 (trending 20, graduated 2)'));
+  assert.ok(t.includes('ter-enrich 21 (cadangan GeckoTerminal 3)'));
+  assert.ok(t.includes('umur_lewat_1jam=12'));
+  assert.ok(summaryText(s).includes('Corong siklus terakhir: discovery 22'));
+  assert.equal(publicState(s).feed.lastFunnel.evaluated, 21);
+});
+
+// Discovery memakai trending jendela 5 menit dan menyimpan cadangan GT.
+{
+  const urls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    const data = String(url).includes('trending_pools') ? [gtPool] : [];
+    return { ok: true, json: async () => ({ data }) };
+  };
+  try {
+    const found = await fetchDiscovery();
+    n += 1; console.log('ok discovery trending 5 menit + cadangan GT tersimpan');
+    assert.ok(urls[0].includes('trending_pools?page=1&duration=5m'), urls[0]);
+    const entry = found.get('FreshMint111');
+    assert.ok(entry.sources.has('trending'));
+    assert.equal(entry.gt.mcUsd, 50_000);
+  } finally { globalThis.fetch = realFetch; }
+}
 
 console.log(`\n${n} check PASS`);

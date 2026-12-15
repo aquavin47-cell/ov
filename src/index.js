@@ -5,7 +5,7 @@ import { CONFIG } from './config.js';
 import { fetchDiscovery, enrich, holdersProxy, startFeeClaimStream } from './sources.js';
 import { evaluate } from './scoring.js';
 import { freshState, rollDay, openBlockReason, openPosition, exitDecision, closePosition } from './paper.js';
-import { startMiniApp } from './miniapp.js';
+import { startMiniApp, funnelText } from './miniapp.js';
 
 // Overlap paper: Charon Degen versi sumber sendiri. PAPER dipaksa —
 // tidak ada wallet, private key, atau jalur live di file mana pun.
@@ -53,12 +53,34 @@ async function pollCandidates() {
   state.feed.lastError = null;
 
   const mints = [...discovery.keys()];
-  if (!mints.length) return;
-  const enriched = await enrich(mints);
+  // Ringkasan corong per siklus: penolakan massal harus terlihat di log
+  // dan Mini App, bukan diam. Alasan dinormalisasi supaya terbaca.
+  const funnel = {
+    at: now, discovery: mints.length, bySource: {},
+    enriched: 0, enrichmentFallback: 0, evaluated: 0, passed: 0, opened: 0,
+    rejectReasons: {},
+  };
+  for (const d of discovery.values()) {
+    for (const s of d.sources) funnel.bySource[s] = (funnel.bySource[s] || 0) + 1;
+  }
+  const countReject = (reason) => {
+    const key = reason.startsWith('prescore_') ? 'prescore_kurang'
+      : reason.startsWith('momentum_') ? 'momentum_kurang' : reason;
+    funnel.rejectReasons[key] = (funnel.rejectReasons[key] || 0) + 1;
+  };
+  const finishFunnel = () => {
+    state.feed.lastFunnel = funnel;
+    log(`[funnel] ${funnelText(funnel)}`);
+  };
+  if (!mints.length) { finishFunnel(); save(); return; }
+  const fallbacks = new Map(mints.map(m => [m, discovery.get(m).gt]));
+  const enriched = await enrich(mints, fallbacks);
   for (const mint of mints) {
     const disc = discovery.get(mint);
     const e = enriched.get(mint);
-    if (!e || !e.priceUsd) continue;
+    if (!e || !e.priceUsd) { countReject('tidak_ter_enrich'); continue; }
+    funnel.enriched += 1;
+    if (e.enrichmentSource === 'geckoterminal') funnel.enrichmentFallback += 1;
     const ageBase = Math.min(
       disc.poolCreatedAt || Infinity,
       e.oldestPairAt || Infinity,
@@ -80,8 +102,13 @@ async function pollCandidates() {
       candidate.holdersProxy = await holdersProxy(mint);
     }
     const ev = evaluate(candidate);
+    funnel.evaluated += 1;
+    if (ev.pass) funnel.passed += 1;
+    else for (const r of ev.reasons) countReject(r);
     const block = ev.pass ? openBlockReason(state, mint, now) : null;
     const opened = ev.pass && !block;
+    if (opened) funnel.opened += 1;
+    else if (block) countReject(block);
     // Catat sinyal yang relevan saja: lolos, atau overlap >=2 sumber.
     if (ev.pass || candidate.sources.length >= 2) {
       state.signalsToday += 1;
@@ -89,6 +116,7 @@ async function pollCandidates() {
         at: now, mint, symbol: candidate.symbol, sources: candidate.sources,
         mcUsd: Math.round(candidate.mcUsd), ageMin: candidate.ageMin && Math.round(candidate.ageMin),
         prescore: ev.prescore, momentum: ev.momentum.score,
+        enrichmentSource: e.enrichmentSource || 'dexscreener',
         reasons: ev.pass ? (block ? [block] : []) : ev.reasons, opened,
       };
       state.signals.push(rec);
@@ -101,6 +129,7 @@ async function pollCandidates() {
       journal({ type: 'open', ...pos });
     }
   }
+  finishFunnel();
   save();
 }
 
@@ -155,9 +184,46 @@ async function smoke() {
   const bySource = {};
   for (const d of discovery.values()) for (const s of d.sources) bySource[s] = (bySource[s] || 0) + 1;
   console.log('[smoke] discovery', discovery.size, 'mint', bySource);
-  const mints = [...discovery.keys()].slice(0, 30);
-  const enriched = await enrich(mints);
-  console.log('[smoke] enrichment DexScreener', enriched.size, 'dari', mints.length);
+  const mints = [...discovery.keys()];
+  const fallbacks = new Map(mints.map(m => [m, discovery.get(m).gt]));
+  const enriched = await enrich(mints, fallbacks);
+  const now = Date.now();
+  const funnel = {
+    at: now, discovery: mints.length, bySource,
+    enriched: 0, enrichmentFallback: 0, evaluated: 0, passed: 0, opened: 0,
+    rejectReasons: {},
+  };
+  for (const mint of mints) {
+    const disc = discovery.get(mint);
+    const e = enriched.get(mint);
+    if (!e?.priceUsd) {
+      funnel.rejectReasons.tidak_ter_enrich = (funnel.rejectReasons.tidak_ter_enrich || 0) + 1;
+      continue;
+    }
+    funnel.enriched += 1;
+    if (e.enrichmentSource === 'geckoterminal') funnel.enrichmentFallback += 1;
+    const ageBase = Math.min(disc.poolCreatedAt || Infinity, e.oldestPairAt || Infinity);
+    const ev = evaluate({
+      mint, symbol: e.symbol, priceUsd: e.priceUsd, mcUsd: e.mcUsd,
+      liquidityUsd: e.liquidityUsd, volumeH1Usd: e.volumeH1Usd,
+      pcM5: e.pcM5, pcH1: e.pcH1, buysH1: e.buysH1, sellsH1: e.sellsH1,
+      ageMin: Number.isFinite(ageBase) ? (now - ageBase) / 60_000 : null,
+      holdersProxy: 999, // smoke: gerbang holder tidak diuji, funnel saja
+      sources: [...disc.sources], feeClaimSol: null,
+    });
+    funnel.evaluated += 1;
+    if (ev.pass) funnel.passed += 1;
+    else for (const r of ev.reasons) {
+      const key = r.startsWith('prescore_') ? 'prescore_kurang'
+        : r.startsWith('momentum_') ? 'momentum_kurang' : r;
+      funnel.rejectReasons[key] = (funnel.rejectReasons[key] || 0) + 1;
+    }
+  }
+  console.log('[smoke]', funnelText(funnel));
+  if (!funnel.enriched || !funnel.evaluated) {
+    console.log('[smoke] GAGAL: funnel kosong di pintu masuk');
+    process.exit(1);
+  }
   let claims = 0;
   const stream = startFeeClaimStream(() => { claims += 1; }, CONFIG, console.log);
   await new Promise(r => setTimeout(r, 12_000));

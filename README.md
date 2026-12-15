@@ -19,11 +19,23 @@ Sumber sinyal (semua publik gratis, tanpa API key):
    diam untuk logsSubscribe). Hanya baris `Program data` berdiskriminator
    fee yang diparse. Matikan dengan `FEE_CLAIM_ENABLED=false` bila
    bandwidth VPS jadi masalah; bot tetap jalan dari sumber polling.
-2. **trending** — GeckoTerminal trending pools Solana, polling 60 detik.
+2. **trending** — GeckoTerminal trending pools Solana jendela **5 menit**,
+   polling 60 detik. Jendela bawaan 24 jam universe-nya token tua/besar
+   yang semuanya gugur filter MC/umur; 5 menit isinya pool PumpSwap
+   muda aktif.
 3. **graduated** — GeckoTerminal new pools di PumpSwap (pool baru =
    token baru migrasi dari bonding curve).
 
-Enrichment harga/MC/likuiditas/flow dari DexScreener (batch maks 30 mint).
+Enrichment harga/MC/likuiditas/flow dari DexScreener (batch maks 30 mint),
+dengan atribut pool GeckoTerminal (harga/FDV/reserve/transaksi/volume)
+sebagai cadangan berlabel `enrichmentSource: geckoterminal` saat
+DexScreener belum mengindeks pool segar. Tanpa cadangan ini graduated
+baru lahir dibuang diam-diam.
+
+Setiap siklus poll mencatat **ringkasan corong** di log (`[funnel]`) dan
+Mini App: discovery per sumber, ter-enrich (termasuk berapa dari
+cadangan GeckoTerminal), dievaluasi, lolos, dibuka, dan alasan tolak
+terbanyak. Penolakan massal tidak lagi diam.
 Holder memakai proksi RugCheck `totalHolders` yang **termasuk akun saldo
 nol — bukan holder aktif**, hanya diminta untuk kandidat yang sudah
 dekat lolos, cache 30 menit. Kandidat yang holder-nya tidak terukur
@@ -101,8 +113,8 @@ harga basi tidak dipakai untuk exit buta.
 ## Deploy VPS (sesudah repo GitHub dibuat user)
 
 ```bash
-cd ~ && git clone https://github.com/aquavin47-cell/overlap.git
-cd ~/overlap && npm test
+cd ~ && git clone https://github.com/aquavin47-cell/ov.git
+cd ~/ov && npm test
 pm2 start src/index.js --name overlap
 pm2 logs overlap --lines 50
 ```
