@@ -230,42 +230,44 @@ Yang dicatat per sinyal/posisi/trade:
   dicatat karena report gratis tidak memberikannya sebagai angka
   terpercaya; field kosong ditandai tidak terukur, bukan 0.
 
-Keamanan dan high hanya diminta untuk sinyal yang tercatat (lolos
-atau overlap >= 2 sumber), dengan cache RugCheck 30 menit dan cache
-high 5 menit (gagal 2 menit). Kegagalan keduanya tidak memblokir
-posisi paper.
+Keamanan RugCheck diminta untuk sinyal yang tercatat (lolos atau
+overlap >= 2 sumber), cache 30 menit. High OHLCV sejak perbaikan 429
+tahap 2 hanya untuk kandidat lolos, cache sukses 10 menit (gagal
+5 menit). Kegagalan keduanya tidak memblokir posisi paper.
 
-### Anggaran request GeckoTerminal (429)
+### Anggaran request GeckoTerminal (429 tahap 2)
 
-Hitungan sebelum perbaikan per menit poll 60 detik: discovery
-trending + new_pools = 2 request tetap, ditambah OHLCV high60m untuk
-setiap sinyal tercatat yang pool-nya tidak ada di cache 2 menit,
-tanpa batas jumlah (R sinyal berpool beda = 2 + R request dalam menit
-itu; pool sama yang tercatat tiap poll meledak serempak tiap cache
-kedaluwarsa). Itu yang membuat endpoint graduated kena HTTP 429
-walaupun siklus tidak dibuang.
+Limit GeckoTerminal dihitung per IP, dan VPS yang sama menjalankan
+bot lain, jadi anggaran ov dibuat jauh di bawah limit publik dan
+tahan tabrakan: **total maks 3 request GT/menit** (sebelumnya 8).
 
-Sekarang total GeckoTerminal bot ini maks 8 request/menit: discovery
-tetap 2/menit dan selalu segar (tidak di-cache/dilewati, posisi tidak
-pernah dibuka dari discovery basi), OHLCV label maks 6 per 60 detik
-bergulir dengan sinyal non-prioritas (overlap tapi tidak lolos) maks
-memakai 3 di antaranya — sisa dicadangkan kandidat lolos yang
-labelnya menempel ke posisi/trade. Kelebihan anggaran dan masa
-cooldown menghasilkan label `tidak_terukur`, bukan request tambahan.
-Sesudah 429 GeckoTerminal mana pun (discovery atau OHLCV), request
-label berhenti sementara 2 menit (atau mengikuti `Retry-After`
-server, dijepit 1–10 menit); discovery inti tetap dicoba tiap poll
-dan kegagalan sebagian sumber tetap tidak membuang siklus. Request
-GT per siklus (discovery, OHLCV, cache, dilewati anggaran/cooldown,
-kena 429, sisa cooldown) tampil di log `[funnel]` dan Mini App.
+- trending 1 request/menit; **graduated 1 request/3 menit**, tidak
+  tiap siklus (pertama 60 detik sesudah start).
+- OHLCV label jarak high **hanya kandidat lolos**, maks 1/menit,
+  cache sukses 10 menit. Sinyal tidak lolos jaraknya `tidak_terukur`.
+- Antar request GT ada jarak 5–10 detik (jitter) supaya tidak
+  serempak dengan bot lain di IP yang sama.
+- Sesudah 429 GT mana pun, **semua** request GT berhenti dengan
+  backoff eksponensial 2, 4, 8, ... maks 30 menit (`Retry-After`
+  server jadi lantai). Sumber lain tidak ditembak pada siklus yang
+  sama; percobaan pertama sesudah cooldown hanya satu request.
+  Selama backoff kandidat hanya dari fee claim on-chain dengan
+  enrichment DexScreener segar.
+- Cache discovery (trending s.d. 3 menit, graduated s.d. 6 menit)
+  hanya label sumber untuk overlap kandidat segar/fee claim. Mint
+  yang hanya ada di cache tidak dievaluasi dan enrichment GT basi
+  tidak pernah dipakai membuka posisi.
 
-Konsekuensi jujur ke label: high60m bisa basi sampai 5 menit (cache
-sukses diperpanjang dari 2 menit) dan lebih sering `tidak_terukur`
-saat anggaran/cooldown aktif, terutama sinyal overlap yang tidak
-lolos. Definisi kesegaran/cakupan label berubah sejak deploy ini;
-label sebelum/sesudah jangan dibaca sebagai definisi persis sama.
-Ambang strategi, PnL, dan kesiapan live tidak berubah, sampel paper
-tidak perlu reset.
+Trade-off latensi jujur: graduated bisa telat s.d. 3 menit (ditambah
+backoff bila kena 429), entry kandidat lolos bisa telat 5–10 detik
+karena jitter label OHLCV, dan cakupan label jarak high menyempit ke
+kandidat lolos saja. Tidak ada jaminan nol 429 selama bot lain di IP
+yang sama menembak GeckoTerminal, tapi ov sekarang menyumbang maks
+3 request/menit dan langsung mundur eksponensial saat kena limit.
+Request GT per siklus (discovery, OHLCV, cache, dilewati
+anggaran/kadens/backoff, cache-saja, kena 429, sisa backoff) tampil
+di log `[funnel]` dan Mini App. Ambang strategi, PnL, dan kesiapan
+live tidak berubah; sampel paper tidak perlu reset.
 
 Mini App menampilkan ringkasan shadow di dashboard dan keterangan
 ringkas: hasil trade tertutup **sah** dipecah per sumber tunggal vs

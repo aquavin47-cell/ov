@@ -11,9 +11,9 @@
 //   dan bukan high 24 jam; token umur <1 jam high-nya sejak pool ada.
 //   Bila OHLCV tidak terbaca, jarak = tidak_terukur, tidak ditebak dari
 //   pcM5/pcH1 (itu perubahan vs awal periode, bukan high). Sejak
-//   perbaikan 429, high boleh dari cache s.d. 5 menit dan anggaran/
-//   cooldown request bisa membuat jarak tidak_terukur — definisi
-//   kesegaran/cakupan label berubah, strategi/PnL tidak.
+//   perbaikan 429 tahap 2, OHLCV hanya diminta untuk kandidat lolos
+//   (maks 1/menit, cache s.d. 10 menit); sinyal tidak lolos jaraknya
+//   tidak_terukur — cakupan label berubah, strategi/PnL tidak.
 // - Keamanan = field report penuh RugCheck yang memang tersedia gratis
 //   (top holder, dev/creator, score, risks, authority). Bundler/insider
 //   persen TIDAK dicatat karena report gratis tidak memberikannya

@@ -105,6 +105,9 @@ async function pollCandidates() {
   for (const [mint, claim] of feeClaims) {
     if (now - claim.at > CONFIG.overlapWindowMin * 60_000) { feeClaims.delete(mint); continue; }
     const cur = discovery.get(mint) || { sources: new Set(), poolCreatedAt: null };
+    // Label overlap dari cache discovery boleh menempel ke kandidat
+    // fee claim segar; mint cache-saja tanpa fee claim tidak dievaluasi.
+    for (const src of discovery.cachedSources?.get(mint) || []) cur.sources.add(src);
     cur.sources.add('fee_claim');
     discovery.set(mint, cur);
   }
@@ -136,8 +139,13 @@ async function pollCandidates() {
       discovery: gt.discoveryRequests - gtStart.discoveryRequests,
       ohlcv: gt.ohlcvRequests - gtStart.ohlcvRequests,
       ohlcvCacheHits: gt.ohlcvCacheHits - gtStart.ohlcvCacheHits,
-      skippedBudget: gt.ohlcvSkippedBudget - gtStart.ohlcvSkippedBudget,
+      skippedBudget: (gt.ohlcvSkippedBudget - gtStart.ohlcvSkippedBudget)
+        + (gt.discoverySkippedBudget - gtStart.discoverySkippedBudget),
       skippedCooldown: gt.ohlcvSkippedCooldown - gtStart.ohlcvSkippedCooldown,
+      skippedCadence: gt.discoverySkippedCadence - gtStart.discoverySkippedCadence,
+      skippedBackoff: gt.discoverySkippedBackoff - gtStart.discoverySkippedBackoff,
+      skippedNonPriority: gt.ohlcvSkippedNonPriority - gtStart.ohlcvSkippedNonPriority,
+      cachedOnly: discovery.gtMeta?.cachedOnly || 0,
       rateLimited: gt.rateLimited - gtStart.rateLimited,
       cooldownSec: Math.ceil(gt.cooldownRemainingMs / 1000),
     };
@@ -199,7 +207,11 @@ async function pollCandidates() {
       // Kandidat lolos diprioritaskan dalam anggaran OHLCV label:
       // labelnya yang menempel ke posisi/trade dan masuk ringkasan
       // shadow. Urutan evaluasi/pembukaan posisi tidak diubah.
-      const high = await poolHighUsd(candidate.pairAddress, now, { priority: ev.pass });
+      // OHLCV label hanya kandidat lolos (hemat 429); sinyal overlap
+      // tidak lolos jarak high-nya tidak_terukur.
+      const high = ev.pass
+        ? await poolHighUsd(candidate.pairAddress, now, { priority: true })
+        : null;
       candidate.shadow = buildShadowLabel(candidate, ev, {
         rugcheck: candidate.rugcheck, high, now,
       });
@@ -353,7 +365,10 @@ async function demo() {
 }
 
 async function smoke() {
-  const discovery = await fetchDiscovery();
+  // Smoke manual satu kali: paksa dua sumber discovery (kadens
+  // produksi graduated 3 menit dilewati khusus smoke ini).
+  const discovery = await fetchDiscovery(Date.now(), { force: true });
+  console.log('[smoke] gt', discovery.gtMeta, 'errors', discovery.errors);
   const bySource = {};
   for (const d of discovery.values()) for (const s of d.sources) bySource[s] = (bySource[s] || 0) + 1;
   console.log('[smoke] discovery', discovery.size, 'mint', bySource);
@@ -401,7 +416,7 @@ async function smoke() {
     // punya pair; gagal tidak menggagalkan smoke (label tidak_terukur).
     if (!smokeHighDone && e.pairAddress) {
       smokeHighDone = true;
-      const high = await poolHighUsd(e.pairAddress, now);
+      const high = await poolHighUsd(e.pairAddress, now, { priority: true });
       const label = buildShadowLabel({ ...candidate, sources: [...disc.sources] }, ev, { high, now });
       console.log('[smoke] shadow high60m', candidate.symbol || mint.slice(0, 8) + '…',
         high ? `high $${high.highUsd} candle ${high.candles}` : 'tidak_terukur',

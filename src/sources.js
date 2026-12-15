@@ -36,64 +36,110 @@ async function getJson(url, timeoutMs = 15_000) {
   return res.json();
 }
 
-// --- Anggaran request GeckoTerminal (perbaikan 429, operasional saja) ---
-// Hitungan sebelum perbaikan, per menit poll 60 detik:
-//   discovery trending + new_pools = 2 request tetap, ditambah OHLCV
-//   high60m untuk SETIAP sinyal tercatat (lolos atau overlap >=2 sumber)
-//   yang pool-nya tidak ada di cache 2 menit — tanpa batas jumlah.
-//   R sinyal tercatat berpool beda dalam satu siklus = 2 + R request
-//   dalam menit itu (mis. R=10 -> 12, R=20 -> 22), dan pool yang sama
-//   tercatat tiap poll meledak serempak tiap cache 2 menit kedaluwarsa.
-// Sesudah perbaikan total GeckoTerminal bot ini <= 8/menit:
-//   discovery tetap 2/menit (inti, tidak pernah di-cache/dilewati —
-//   posisi tidak boleh dibuka dari discovery basi), OHLCV label maks
-//   6 per 60 detik bergulir, sinyal non-prioritas (overlap tapi tidak
-//   lolos) maks memakai 3 di antaranya supaya kandidat lolos selalu
-//   kebagian sisa. Kelebihan = label tidak_terukur, bukan request.
-//   Sesudah 429 GeckoTerminal mana pun, request OHLCV opsional berhenti
-//   sementara (cooldown); discovery inti tetap dicoba tiap poll dan
-//   kegagalan sebagian sumber tetap tidak membuang siklus.
-// Ini hanya mengatur request label/discovery: ambang strategi, PnL,
-// dan kesiapan live tidak disentuh.
+// --- Anggaran request GeckoTerminal (perbaikan 429 tahap 2) ---
+// Limit GeckoTerminal dihitung per IP, dan VPS user menjalankan bot
+// lain di IP yang sama, jadi anggaran ov harus jauh di bawah limit
+// publik dan tahan tabrakan request bot lain. Total GT ov maks
+// 3 request/menit: trending 1/menit, graduated 1/3 menit (tidak tiap
+// siklus), OHLCV label hanya kandidat lolos maks 1/menit. Antar
+// request GT diberi jarak 5-10 detik (jitter) supaya tidak serempak
+// dengan bot lain. Sesudah 429 GT mana pun, SEMUA request GT berhenti
+// dengan backoff eksponensial 2,4,8,... maks 30 menit (Retry-After
+// server jadi lantai); percobaan pertama sesudah cooldown hanya satu
+// request, 429 lagi langsung berhenti lagi. Selama cooldown kandidat
+// hanya dari fee claim on-chain + enrichment DexScreener segar.
+// Cache discovery hanya label sumber untuk overlap: mint yang hanya
+// ada di cache TIDAK jadi kandidat dan enrichment GT basi tidak
+// pernah dipakai membuka posisi. Trade-off latensi: graduated bisa
+// telat s.d. 3 menit (+backoff), label jarak high sinyal tidak lolos
+// sekarang tidak_terukur. Ambang strategi/PnL tidak disentuh.
 export const GT_LIMITS = Object.freeze({
-  discoveryPerPoll: 2,
-  ohlcvMaxPerMinute: 6,
-  ohlcvNonPriorityMaxPerMinute: 3,
-  highCacheMs: 5 * 60_000, // sukses; label saja, high bisa basi s.d. 5 menit
-  highFailCacheMs: 2 * 60_000,
-  cooldownMs: 2 * 60_000, // bawaan bila 429 tanpa Retry-After
-  cooldownMinMs: 60_000,
-  cooldownMaxMs: 10 * 60_000,
+  totalMaxPerMinute: 3,
+  trendingIntervalMs: 60_000,
+  graduatedIntervalMs: 180_000,
+  graduatedFirstDelayMs: 60_000,
+  trendingCacheMs: 180_000,
+  graduatedCacheMs: 360_000,
+  ohlcvMaxPerMinute: 1,
+  ohlcvNonPriorityMaxPerMinute: 0,
+  highCacheMs: 10 * 60_000,
+  highFailCacheMs: 5 * 60_000,
+  backoffBaseMs: 2 * 60_000,
+  backoffMaxMs: 30 * 60_000,
+  minGapMs: 5_000,
+  jitterMs: 5_000,
 });
-let gtOhlcvWindow = []; // timestamp request OHLCV 60 detik terakhir
+let gtWindow = []; // {at, kind} semua request GT 60 detik terakhir
 let gtCooldownUntil = 0;
+let gtBackoffMs = GT_LIMITS.backoffBaseMs;
+let gtLastRequestAt = null;
+const gtSourceState = {
+  trending: { nextDueAt: 0, cache: new Map(), cachedAt: null },
+  graduated: { nextDueAt: null, cache: new Map(), cachedAt: null },
+};
 const gtStats = {
   discoveryRequests: 0, ohlcvRequests: 0, ohlcvCacheHits: 0,
-  ohlcvSkippedBudget: 0, ohlcvSkippedCooldown: 0,
+  ohlcvSkippedBudget: 0, ohlcvSkippedCooldown: 0, ohlcvSkippedNonPriority: 0,
+  discoverySkippedCadence: 0, discoverySkippedBackoff: 0, discoverySkippedBudget: 0,
   rateLimited: 0, lastRateLimitedAt: null,
 };
+function pruneGtWindow(now) {
+  gtWindow = gtWindow.filter(r => now - r.at < 60_000);
+  return gtWindow;
+}
 export function gtRateStats(now = Date.now()) {
-  gtOhlcvWindow = gtOhlcvWindow.filter(t => now - t < 60_000);
+  const win = pruneGtWindow(now);
   return {
     ...gtStats,
-    ohlcvLastMinute: gtOhlcvWindow.length,
+    requestsLastMinute: win.length,
+    ohlcvLastMinute: win.filter(r => r.kind === 'ohlcv').length,
     cooldownUntil: gtCooldownUntil || null,
     cooldownRemainingMs: Math.max(0, gtCooldownUntil - now),
+    nextBackoffMs: gtBackoffMs,
   };
 }
 export function _resetGtRateForTest() {
-  gtOhlcvWindow = [];
+  gtWindow = [];
   gtCooldownUntil = 0;
+  gtBackoffMs = GT_LIMITS.backoffBaseMs;
+  gtLastRequestAt = null;
+  for (const st of Object.values(gtSourceState)) {
+    st.nextDueAt = st === gtSourceState.graduated ? null : 0;
+    st.cache = new Map(); st.cachedAt = null;
+  }
   for (const k of Object.keys(gtStats)) gtStats[k] = k === 'lastRateLimitedAt' ? null : 0;
   highCache.clear();
 }
+const is429 = (err) => err?.status === 429 || /HTTP 429\b/.test(err?.message || '');
 function noteGtRateLimited(err, now) {
-  if (err?.status !== 429 && !/HTTP 429\b/.test(err?.message || '')) return;
-  const wanted = err.retryAfterMs || GT_LIMITS.cooldownMs;
-  const cooldown = Math.min(GT_LIMITS.cooldownMaxMs, Math.max(GT_LIMITS.cooldownMinMs, wanted));
+  if (!is429(err)) return false;
+  const wanted = Math.max(err.retryAfterMs || 0, gtBackoffMs);
+  const cooldown = Math.min(GT_LIMITS.backoffMaxMs, Math.max(60_000, wanted));
   gtCooldownUntil = Math.max(gtCooldownUntil, now + cooldown);
+  gtBackoffMs = Math.min(GT_LIMITS.backoffMaxMs,
+    Math.max(gtBackoffMs * 2, cooldown));
   gtStats.rateLimited += 1;
   gtStats.lastRateLimitedAt = now;
+  return true;
+}
+function noteGtSuccess() { gtBackoffMs = GT_LIMITS.backoffBaseMs; }
+// Jarak antar request GT: 5 detik + jitter 0-5 detik sejak request
+// terakhir. Mengembalikan waktu efektif request (now + tunggu).
+async function gtGate(now, opts = {}) {
+  if (gtLastRequestAt == null) return now;
+  const random = opts.random || Math.random;
+  const sleep = opts.sleep || ((ms) => new Promise(r => setTimeout(r, ms)));
+  const gap = GT_LIMITS.minGapMs + Math.floor(random() * GT_LIMITS.jitterMs);
+  const wait = gtLastRequestAt + gap - now;
+  if (wait <= 0) return now;
+  await sleep(wait);
+  return now + wait;
+}
+function recordGtRequest(at, kind) {
+  gtWindow.push({ at, kind });
+  gtLastRequestAt = at;
+  if (kind === 'ohlcv') gtStats.ohlcvRequests += 1;
+  else gtStats.discoveryRequests += 1;
 }
 
 function poolMint(pool) {
@@ -137,9 +183,15 @@ export function gtPoolEnrichment(pool) {
   };
 }
 
-// Mengembalikan Map mint -> { sources:Set, poolCreatedAt, gt }
-// gt = enrichment cadangan dari pool GeckoTerminal berreserve terbesar.
-export async function fetchDiscovery(now = Date.now()) {
+// Mengembalikan Map mint -> { sources:Set, poolCreatedAt, gt } untuk
+// kandidat SEGAR siklus ini saja. gt = enrichment cadangan dari pool
+// GeckoTerminal yang baru diambil siklus ini (tidak pernah dari cache).
+// found.cachedSources: Map mint -> Set label sumber dari cache
+// discovery (untuk overlap kandidat segar/fee claim); mint cache-saja
+// tidak masuk found, jadi posisi tidak dibuka dari discovery basi.
+// found.errors / found.gtMeta untuk log funnel. Tidak throw: semua
+// sumber GT gagal/backoff berarti siklus lanjut dari fee claim saja.
+export async function fetchDiscovery(now = Date.now(), opts = {}) {
   const found = new Map();
   const add = (pool, source) => {
     const mint = poolMint(pool);
@@ -153,33 +205,83 @@ export async function fetchDiscovery(now = Date.now()) {
     if (!cur.gt || gt.liquidityUsd > cur.gt.liquidityUsd) cur.gt = gt;
     found.set(mint, cur);
   };
-  // duration=5m: universe token muda aktif. Bawaan 24 jam salah kelas
-  // untuk filter Degen (MC $25-100K, umur <= 1 jam).
-  // Kegagalan satu sumber (mis. 429 GeckoTerminal di satu endpoint)
-  // tidak membuang sumber lain yang berhasil; error dicatat di
-  // found.errors supaya terlihat di log/feed, bukan diam. Dua-duanya
-  // gagal baru throw (siklus error, funnel lama tetap tampil).
   const errors = [];
-  // Discovery inti selalu dicoba segar tiap poll, termasuk selama
-  // cooldown label sesudah 429: tidak ada cache discovery, jadi posisi
-  // tidak pernah dibuka dari data discovery basi. 429 di sini hanya
-  // menghentikan request OHLCV opsional, bukan discovery berikutnya.
-  try {
-    gtStats.discoveryRequests += 1;
-    const trending = await getJson(`${GT}/trending_pools?page=1&duration=5m`);
-    for (const p of trending.data || []) add(p, 'trending');
-  } catch (e) { noteGtRateLimited(e, now); errors.push(`trending: ${e.message}`); }
-  try {
-    gtStats.discoveryRequests += 1;
-    const fresh = await getJson(`${GT}/new_pools?page=1`);
-    for (const p of fresh.data || []) {
-      const dex = p.relationships?.dex?.data?.id || '';
+  const fetched = [];
+  const skipped = [];
+  if (gtSourceState.graduated.nextDueAt == null) {
+    gtSourceState.graduated.nextDueAt = now + GT_LIMITS.graduatedFirstDelayMs;
+  }
+  const plan = [
+    { source: 'trending', intervalMs: GT_LIMITS.trendingIntervalMs,
+      url: `${GT}/trending_pools?page=1&duration=5m`, accept: () => true },
+    { source: 'graduated', intervalMs: GT_LIMITS.graduatedIntervalMs,
+      url: `${GT}/new_pools?page=1`,
       // Pool PumpSwap baru = token baru graduated dari bonding curve.
-      if (dex.includes('pumpswap')) add(p, 'graduated');
+      accept: (pool) => (pool.relationships?.dex?.data?.id || '').includes('pumpswap') },
+  ];
+  for (const step of plan) {
+    const st = gtSourceState[step.source];
+    const due = opts.force || now >= st.nextDueAt;
+    if (!due) { gtStats.discoverySkippedCadence += 1; skipped.push(`${step.source}:kadens`); continue; }
+    if (now < gtCooldownUntil) {
+      gtStats.discoverySkippedBackoff += 1; skipped.push(`${step.source}:backoff`); continue;
     }
-  } catch (e) { noteGtRateLimited(e, now); errors.push(`graduated: ${e.message}`); }
-  if (errors.length === 2) throw new Error(errors.join('; '));
+    // Anggaran total 3/menit; graduated menyisakan 1 slot untuk OHLCV
+    // kandidat lolos, jadi hanya jalan bila jendela masih <=1.
+    const cap = step.source === 'graduated'
+      ? GT_LIMITS.totalMaxPerMinute - 1 : GT_LIMITS.totalMaxPerMinute;
+    if (pruneGtWindow(now).length >= cap) {
+      gtStats.discoverySkippedBudget += 1; skipped.push(`${step.source}:anggaran`); continue;
+    }
+    const reqAt = await gtGate(now, opts);
+    recordGtRequest(reqAt, 'discovery');
+    try {
+      const res = await getJson(step.url);
+      noteGtSuccess();
+      const cache = new Map();
+      for (const pool of res.data || []) {
+        if (!step.accept(pool)) continue;
+        add(pool, step.source);
+        const mint = poolMint(pool);
+        if (mint) {
+          cache.set(mint, pool.attributes?.pool_created_at
+            ? Date.parse(pool.attributes.pool_created_at) : null);
+        }
+      }
+      st.cache = cache; st.cachedAt = reqAt;
+      st.nextDueAt = reqAt + step.intervalMs;
+      fetched.push(step.source);
+    } catch (e) {
+      const limited = noteGtRateLimited(e, reqAt);
+      errors.push(`${step.source}: ${e.message}`);
+      // Gagal non-429: coba lagi siklus berikut, bukan menunggu
+      // interval penuh graduated. 429: backoff global yang mengatur.
+      st.nextDueAt = reqAt + (limited ? step.intervalMs : 60_000);
+      // 429 = limit IP bersama: jangan tembak sumber GT lain siklus ini.
+      if (limited) break;
+    }
+  }
+  // Label overlap dari cache (trending s.d. 3 menit, graduated s.d.
+  // 6 menit). Hanya label: poolCreatedAt/gt cache tidak dipakai.
+  const cachedSources = new Map();
+  for (const [source, ttl] of [['trending', GT_LIMITS.trendingCacheMs],
+    ['graduated', GT_LIMITS.graduatedCacheMs]]) {
+    const st = gtSourceState[source];
+    if (st.cachedAt == null || now - st.cachedAt > ttl) continue;
+    for (const mint of st.cache.keys()) {
+      if (!cachedSources.has(mint)) cachedSources.set(mint, new Set());
+      cachedSources.get(mint).add(source);
+      const cur = found.get(mint);
+      if (cur) cur.sources.add(source);
+    }
+  }
   found.errors = errors;
+  found.cachedSources = cachedSources;
+  found.gtMeta = {
+    fetched, skipped,
+    cachedOnly: [...cachedSources.keys()].filter(m => !found.has(m)).length,
+    cooldownRemainingMs: Math.max(0, gtCooldownUntil - now),
+  };
   return found;
 }
 
@@ -415,39 +517,37 @@ export function parseOhlcvHigh(data, now = Date.now(), windowMin = 60) {
 }
 
 const highCache = new Map(); // pool -> { at, value }
-// Cache sukses 5 menit (sebelumnya 2): sinyal token sama berulang tiap
-// poll tidak membakar rate limit GeckoTerminal untuk label yang sama.
-// Konsekuensi jujur: high yang dipakai bisa basi sampai 5 menit (jendela
-// 60 menitnya berakhir saat request terakhir, bukan saat sinyal ini) —
-// definisi kesegaran label berubah, strategi/PnL tidak. Gagal hanya
-// di-cache 2 menit supaya gangguan sesaat tidak lama jadi tidak_terukur.
-// priority=true untuk kandidat lolos (calon posisi/trade, labelnya yang
-// masuk ringkasan shadow); non-prioritas dibatasi lebih ketat di atas.
-export async function poolHighUsd(poolAddress, now = Date.now(), { priority = false } = {}) {
+// Label OHLCV HANYA untuk kandidat lolos (priority=true), maks
+// 1 request/menit dalam anggaran total GT 3/menit; sinyal tidak lolos
+// jarak high-nya tidak_terukur, bukan request tambahan. Cache sukses
+// 10 menit, gagal 5 menit: high bisa basi s.d. 10 menit, definisi
+// kesegaran label berubah, strategi/PnL tidak.
+export async function poolHighUsd(poolAddress, now = Date.now(), { priority = false, ...opts } = {}) {
   if (!poolAddress) return null;
   const hit = highCache.get(poolAddress);
   const ttl = hit?.value != null ? GT_LIMITS.highCacheMs : GT_LIMITS.highFailCacheMs;
   if (hit && now - hit.at < ttl) { gtStats.ohlcvCacheHits += 1; return hit.value; }
-  // Cooldown sesudah 429: label berhenti menembak, discovery tetap jalan.
-  // Hasil lewati tidak di-cache, jadi sesudah cooldown bisa dicoba lagi.
+  if (!priority) { gtStats.ohlcvSkippedNonPriority += 1; return null; }
   if (now < gtCooldownUntil) { gtStats.ohlcvSkippedCooldown += 1; return null; }
-  gtOhlcvWindow = gtOhlcvWindow.filter(t => now - t < 60_000);
-  const cap = priority ? GT_LIMITS.ohlcvMaxPerMinute : GT_LIMITS.ohlcvNonPriorityMaxPerMinute;
-  if (gtOhlcvWindow.length >= cap) { gtStats.ohlcvSkippedBudget += 1; return null; }
-  // Request gagal pun menghabiskan kuota server, jadi dihitung di muka.
-  gtOhlcvWindow.push(now);
-  gtStats.ohlcvRequests += 1;
+  const win = pruneGtWindow(now);
+  if (win.length >= GT_LIMITS.totalMaxPerMinute
+    || win.filter(r => r.kind === 'ohlcv').length >= GT_LIMITS.ohlcvMaxPerMinute) {
+    gtStats.ohlcvSkippedBudget += 1; return null;
+  }
+  const reqAt = await gtGate(now, opts);
+  recordGtRequest(reqAt, 'ohlcv');
   let value = null;
   try {
     const data = await getJson(
       `${GT}/pools/${poolAddress}/ohlcv/minute?aggregate=1&limit=60&currency=usd&token=base`,
       10_000,
     );
-    value = parseOhlcvHigh(data, now);
-  } catch (e) { noteGtRateLimited(e, now); value = null; }
-  highCache.set(poolAddress, { at: now, value });
+    noteGtSuccess();
+    value = parseOhlcvHigh(data, reqAt);
+  } catch (e) { noteGtRateLimited(e, reqAt); value = null; }
+  highCache.set(poolAddress, { at: reqAt, value });
   if (highCache.size > 500) {
-    for (const [k, v] of highCache) if (now - v.at >= GT_LIMITS.highCacheMs) highCache.delete(k);
+    for (const [k, v] of highCache) if (reqAt - v.at >= GT_LIMITS.highCacheMs) highCache.delete(k);
     while (highCache.size > 500) highCache.delete(highCache.keys().next().value);
   }
   return value;

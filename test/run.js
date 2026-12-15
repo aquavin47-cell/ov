@@ -353,8 +353,9 @@ check('ringkasan corong memuat sumber, enrich, dan tolak terbanyak', () => {
     const data = String(url).includes('trending_pools') ? [gtPool] : [];
     return { ok: true, json: async () => ({ data }) };
   };
+  _resetGtRateForTest();
   try {
-    const found = await fetchDiscovery();
+    const found = await fetchDiscovery(Date.now(), { force: true, sleep: async () => {}, random: () => 0 });
     n += 1; console.log('ok discovery trending 5 menit + cadangan GT tersimpan');
     assert.ok(urls[0].includes('trending_pools?page=1&duration=5m'), urls[0]);
     const entry = found.get('FreshMint111');
@@ -654,10 +655,11 @@ check('parse high OHLCV: candle di luar 60 menit dibuang', () => {
       data: { attributes: { ohlcv_list: [[now / 1000 - 60, 1, 0.00008, 1, 1, 1]] } },
     }) };
   };
+  _resetGtRateForTest();
   try {
-    const h1 = await poolHighUsd('ShadowPool111', now);
-    const h2 = await poolHighUsd('ShadowPool111', now + 1000);
-    n += 1; console.log('ok poolHighUsd OHLCV 1m USD + cache 2 menit');
+    const h1 = await poolHighUsd('ShadowPool111', now, { priority: true });
+    const h2 = await poolHighUsd('ShadowPool111', now + 1000, { priority: true });
+    n += 1; console.log('ok poolHighUsd OHLCV 1m USD + cache');
     assert.equal(h1.highUsd, 0.00008);
     assert.equal(h2.highUsd, 0.00008);
     assert.equal(urls.length, 1);
@@ -835,21 +837,25 @@ check('audit: normalizeState menambal state rusak/versi lama', () => {
 {
   // Satu endpoint discovery gagal: sumber lain tetap dipakai.
   const realFetch = globalThis.fetch;
+  _resetGtRateForTest();
   globalThis.fetch = async (url) => {
     if (String(url).includes('trending_pools')) throw new Error('HTTP 429');
     return { ok: true, json: async () => ({ data: [] }) };
   };
   try {
-    const found = await fetchDiscovery();
+    const found = await fetchDiscovery(Date.now(), { force: true, sleep: async () => {}, random: () => 0 });
     assert.equal(found.size, 0);
     assert.equal(found.errors.length, 1);
     assert.ok(found.errors[0].includes('trending'));
   } finally { globalThis.fetch = realFetch; }
-  // Dua-duanya gagal: throw supaya siklus tercatat error.
+  // Semua GT gagal: tidak throw, siklus lanjut dari fee claim saja.
+  _resetGtRateForTest();
   globalThis.fetch = async () => { throw new Error('down'); };
   try {
-    await assert.rejects(() => fetchDiscovery(), /trending.*graduated|graduated/);
-  } finally { globalThis.fetch = realFetch; }
+    const found = await fetchDiscovery(Date.now(), { force: true, sleep: async () => {}, random: () => 0 });
+    assert.equal(found.size, 0);
+    assert.equal(found.errors.length, 2);
+  } finally { globalThis.fetch = realFetch; _resetGtRateForTest(); }
   n += 1; console.log('ok audit: discovery sebagian gagal tidak membuang sumber lain');
 }
 {
@@ -962,141 +968,175 @@ check('audit: quoteStats label tidak sah tidak dobel dihitung gagal', () => {
 });
 
 
+const noSleep = async () => {};
+const gtPoolFor = (mint) => ({
+  attributes: { ...gtPool.attributes, address: `Pool${mint}` },
+  relationships: {
+    base_token: { data: { id: `solana_${mint}` } },
+    quote_token: gtPool.relationships.quote_token,
+    dex: { data: { id: 'pumpswap' } },
+  },
+});
 {
-  // Anggaran OHLCV label: non-prioritas maks 3/menit, total maks 6/menit,
-  // sisa dicadangkan kandidat lolos (prioritas). Kelebihan = null
-  // (tidak_terukur) tanpa request, bukan menembak GeckoTerminal lagi.
+  // Kadens: trending tiap 60dtk, graduated tiap 3 menit (pertama +60dtk).
+  // Cache hanya label overlap; mint cache-saja tidak jadi kandidat.
   _resetGtRateForTest();
   const realFetch = globalThis.fetch;
   const urls = [];
   const t0 = Date.parse('2026-12-15T09:00:00Z');
   globalThis.fetch = async (url) => {
-    urls.push(String(url));
-    return { ok: true, json: async () => ({
-      data: { attributes: { ohlcv_list: [[t0 / 1000 - 60, 1, 0.00008, 1, 1, 1]] } },
-    }) };
+    const u = String(url); urls.push(u);
+    const data = u.includes('trending_pools')
+      ? [gtPoolFor('MintA'), gtPoolFor('MintB')] : [gtPoolFor('MintA')];
+    return { ok: true, json: async () => ({ data }) };
   };
+  const opts = { sleep: noSleep, random: () => 0 };
   try {
-    for (let i = 0; i < 3; i += 1) assert.ok(await poolHighUsd(`BudgetPool${i}`, t0));
-    assert.equal(await poolHighUsd('BudgetPool3', t0), null); // non-prioritas ke-4 dilewati
-    assert.equal(urls.length, 3);
-    for (let i = 0; i < 3; i += 1) {
-      assert.ok(await poolHighUsd(`BudgetPrio${i}`, t0, { priority: true }));
-    }
-    assert.equal(urls.length, 6); // total mentok 6/menit
-    assert.equal(await poolHighUsd('BudgetPrio3', t0, { priority: true }), null);
-    assert.equal(urls.length, 6);
-    const st = gtRateStats(t0);
-    assert.equal(st.ohlcvRequests, 6);
-    assert.equal(st.ohlcvSkippedBudget, 2);
-    assert.equal(st.ohlcvLastMinute, 6);
-    // Jendela bergulir: sesudah 61 detik request baru boleh lagi.
-    assert.ok(await poolHighUsd('BudgetPoolBaru', t0 + 61_000));
-    assert.equal(urls.length, 7);
-    n += 1; console.log('ok 429: anggaran OHLCV 6/menit, non-prioritas 3, prioritas lolos dicadangkan');
+    let found = await fetchDiscovery(t0, opts);
+    assert.deepEqual(found.gtMeta.fetched, ['trending']);
+    assert.equal(found.size, 2);
+    found = await fetchDiscovery(t0 + 30_000, opts);
+    assert.equal(found.size, 0); // cache-saja tidak dievaluasi/dibuka
+    assert.equal(found.gtMeta.cachedOnly, 2);
+    assert.ok(found.cachedSources.get('MintA').has('trending'));
+    assert.equal(urls.length, 1);
+    found = await fetchDiscovery(t0 + 60_000, opts);
+    assert.deepEqual(found.gtMeta.fetched, ['trending', 'graduated']);
+    assert.ok(found.get('MintA').sources.has('graduated'));
+    assert.ok(found.get('MintA').sources.has('trending'));
+    found = await fetchDiscovery(t0 + 120_000, opts);
+    assert.deepEqual(found.gtMeta.fetched, ['trending']); // graduated kadens
+    assert.ok(found.get('MintA').sources.has('graduated')); // label cache
+    assert.equal(found.get('MintA').gt.enrichmentSource, 'geckoterminal');
+    found = await fetchDiscovery(t0 + 245_000, opts); // graduated jatuh tempo 65+180dtk
+    assert.deepEqual(found.gtMeta.fetched, ['trending', 'graduated']);
+    assert.equal(urls.filter(u => u.includes('new_pools')).length, 2);
+    n += 1; console.log('ok 429 tahap2: graduated 3 menit, cache hanya label, cache-saja bukan kandidat');
   } finally { globalThis.fetch = realFetch; _resetGtRateForTest(); }
 }
 {
-  // Cache high sukses 5 menit: pool sama tidak request ulang sebelum itu.
+  // Anggaran total GT 3/menit; OHLCV hanya kandidat lolos maks 1/menit.
+  _resetGtRateForTest();
+  const realFetch = globalThis.fetch;
+  const urls = [];
+  const t0 = Date.parse('2026-12-15T09:10:00Z');
+  globalThis.fetch = async (url) => {
+    const u = String(url); urls.push(u);
+    if (u.includes('/ohlcv/')) {
+      return { ok: true, json: async () => ({
+        data: { attributes: { ohlcv_list: [[t0 / 1000 - 60, 1, 0.00008, 1, 1, 1]] } },
+      }) };
+    }
+    return { ok: true, json: async () => ({ data: [] }) };
+  };
+  const opts = { sleep: noSleep, random: () => 0 };
+  try {
+    assert.equal(await poolHighUsd('NonLolosPool', t0, opts), null);
+    assert.equal(urls.length, 0); // non-lolos: nol request
+    await fetchDiscovery(t0, { force: true, ...opts }); // 2 discovery
+    assert.ok(await poolHighUsd('LolosPool1', t0, { priority: true, ...opts }));
+    assert.equal(urls.length, 3); // total mentok 3/menit
+    assert.equal(await poolHighUsd('LolosPool2', t0, { priority: true, ...opts }), null);
+    assert.equal(urls.length, 3);
+    const st = gtRateStats(t0);
+    assert.equal(st.requestsLastMinute, 3);
+    assert.equal(st.ohlcvSkippedNonPriority, 1);
+    assert.equal(st.ohlcvSkippedBudget, 1);
+    assert.ok(await poolHighUsd('LolosPoolBaru', t0 + 71_000, { priority: true, ...opts }));
+    n += 1; console.log('ok 429 tahap2: total GT 3/menit, OHLCV hanya lolos 1/menit');
+  } finally { globalThis.fetch = realFetch; _resetGtRateForTest(); }
+}
+{
+  // Cache high sukses 10 menit.
   _resetGtRateForTest();
   const realFetch = globalThis.fetch;
   let calls = 0;
-  const t0 = Date.parse('2026-12-15T09:10:00Z');
+  const t0 = Date.parse('2026-12-15T09:20:00Z');
   globalThis.fetch = async () => {
     calls += 1;
     return { ok: true, json: async () => ({
       data: { attributes: { ohlcv_list: [[t0 / 1000 - 60, 1, 0.00008, 1, 1, 1]] } },
     }) };
   };
+  const opts = { priority: true, sleep: noSleep, random: () => 0 };
   try {
-    assert.ok(await poolHighUsd('CachePool5m', t0));
-    assert.ok(await poolHighUsd('CachePool5m', t0 + 4 * 60_000)); // dari cache
+    assert.ok(await poolHighUsd('CachePool10m', t0, opts));
+    assert.ok(await poolHighUsd('CachePool10m', t0 + 9 * 60_000, opts));
     assert.equal(calls, 1);
-    assert.ok(await poolHighUsd('CachePool5m', t0 + GT_LIMITS.highCacheMs + 1000));
+    assert.ok(await poolHighUsd('CachePool10m', t0 + GT_LIMITS.highCacheMs + 1000, opts));
     assert.equal(calls, 2);
-    assert.equal(gtRateStats(t0).ohlcvCacheHits, 1);
-    n += 1; console.log('ok 429: cache high60m sukses 5 menit');
+    n += 1; console.log('ok 429 tahap2: cache high60m sukses 10 menit');
   } finally { globalThis.fetch = realFetch; _resetGtRateForTest(); }
 }
 {
-  // 429 OHLCV memicu cooldown label (Retry-After dihormati): request
-  // label berikutnya dilewati tanpa fetch, tapi discovery inti tetap
-  // dicoba segar dan kegagalan sebagian tidak membuang siklus.
+  // 429: semua GT berhenti, backoff eksponensial 2 -> 4 menit,
+  // sumber lain tidak ditembak pada siklus yang sama.
   _resetGtRateForTest();
   const realFetch = globalThis.fetch;
   const urls = [];
-  const t0 = Date.parse('2026-12-15T09:20:00Z');
+  const t0 = Date.parse('2026-12-15T09:30:00Z');
   globalThis.fetch = async (url) => {
-    const u = String(url);
-    urls.push(u);
-    if (u.includes('/ohlcv/') && u.includes('CooldownPoolA')) {
-      return { ok: false, status: 429, statusText: 'Too Many Requests',
-        headers: { get: (h) => (h === 'retry-after' ? '180' : null) },
-        json: async () => ({}) };
-    }
-    if (u.includes('/ohlcv/')) {
-      return { ok: true, json: async () => ({
-        data: { attributes: { ohlcv_list: [[t0 / 1000 - 60, 1, 0.00008, 1, 1, 1]] } },
-      }) };
-    }
-    return { ok: true, json: async () => ({ data: [] }) }; // discovery
+    urls.push(String(url));
+    return { ok: false, status: 429, statusText: 'Too Many Requests',
+      headers: { get: () => null }, json: async () => ({}) };
   };
+  const opts = { sleep: noSleep, random: () => 0 };
   try {
-    assert.equal(await poolHighUsd('CooldownPoolA', t0, { priority: true }), null);
-    let st = gtRateStats(t0);
-    assert.equal(st.rateLimited, 1);
-    assert.equal(st.cooldownRemainingMs, 180_000);
-    // Selama cooldown label dilewati tanpa request, termasuk prioritas.
-    assert.equal(await poolHighUsd('CooldownPoolB', t0 + 1000, { priority: true }), null);
-    assert.equal(urls.filter(u => u.includes('/ohlcv/')).length, 1);
-    assert.equal(gtRateStats(t0).ohlcvSkippedCooldown, 1);
-    // Discovery inti tetap dicoba dua-duanya selama cooldown label.
-    const found = await fetchDiscovery(t0 + 2000);
-    assert.equal(found.errors.length, 0);
-    assert.equal(urls.filter(u => u.includes('trending_pools')).length, 1);
-    assert.equal(urls.filter(u => u.includes('new_pools')).length, 1);
-    assert.equal(gtRateStats(t0).discoveryRequests, 2);
-    // Sesudah cooldown lewat label boleh request lagi.
-    assert.ok(await poolHighUsd('CooldownPoolB', t0 + 181_000, { priority: true }));
-    st = gtRateStats(t0 + 181_000);
-    assert.equal(st.cooldownRemainingMs, 0);
-    n += 1; console.log('ok 429: cooldown label hormati Retry-After, discovery inti tetap dicoba');
+    let found = await fetchDiscovery(t0, { force: true, ...opts });
+    assert.equal(urls.length, 1); // graduated tidak ditembak sesudah 429
+    assert.equal(found.errors.length, 1);
+    assert.equal(gtRateStats(t0).cooldownRemainingMs, 120_000);
+    found = await fetchDiscovery(t0 + 60_000, opts);
+    assert.equal(urls.length, 1); // backoff: nol request GT
+    assert.ok(found.gtMeta.skipped.some(x => x.endsWith(':backoff')));
+    assert.equal(await poolHighUsd('BackoffPool', t0 + 60_000, { priority: true, ...opts }), null);
+    assert.equal(urls.length, 1);
+    found = await fetchDiscovery(t0 + 121_000, opts);
+    assert.equal(urls.length, 2); // satu percobaan sesudah cooldown
+    assert.equal(gtRateStats(t0 + 121_000).cooldownRemainingMs, 240_000);
+    assert.equal(gtRateStats(t0 + 121_000).rateLimited, 2);
+    n += 1; console.log('ok 429 tahap2: backoff eksponensial semua GT 2->4 menit');
   } finally { globalThis.fetch = realFetch; _resetGtRateForTest(); }
 }
 {
-  // 429 discovery (graduated) tidak membuang sumber lain dan ikut
-  // menghentikan label OHLCV sementara; funnel menampilkan hitungan GT.
+  // Retry-After jadi lantai backoff; jitter jarak antar request GT.
   _resetGtRateForTest();
   const realFetch = globalThis.fetch;
-  const t0 = Date.parse('2026-12-15T09:30:00Z');
-  let ohlcvCalls = 0;
+  const t0 = Date.parse('2026-12-15T09:40:00Z');
   globalThis.fetch = async (url) => {
-    const u = String(url);
-    if (u.includes('new_pools')) {
+    if (String(url).includes('/ohlcv/')) {
       return { ok: false, status: 429, statusText: 'Too Many Requests',
-        headers: { get: () => null }, json: async () => ({}) };
+        headers: { get: (h) => (h === 'retry-after' ? '600' : null) },
+        json: async () => ({}) };
     }
-    if (u.includes('/ohlcv/')) { ohlcvCalls += 1; }
     return { ok: true, json: async () => ({ data: [] }) };
   };
   try {
-    const found = await fetchDiscovery(t0);
-    assert.equal(found.errors.length, 1);
-    assert.ok(found.errors[0].includes('graduated'));
-    assert.ok(found.errors[0].includes('429'));
-    // Cooldown bawaan 2 menit berlaku untuk label.
-    assert.equal(gtRateStats(t0).cooldownRemainingMs, GT_LIMITS.cooldownMs);
-    assert.equal(await poolHighUsd('SesudahDiscovery429', t0 + 1000, { priority: true }), null);
-    assert.equal(ohlcvCalls, 0);
+    assert.equal(await poolHighUsd('RetryAfterPool', t0,
+      { priority: true, sleep: noSleep, random: () => 0 }), null);
+    assert.equal(gtRateStats(t0).cooldownRemainingMs, 600_000);
+  } finally { globalThis.fetch = realFetch; _resetGtRateForTest(); }
+
+  const sleeps = [];
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ data: [] }) });
+  try {
+    await fetchDiscovery(t0, {
+      force: true, random: () => 0.5,
+      sleep: async (ms) => { sleeps.push(ms); },
+    });
+    assert.deepEqual(sleeps, [7_500]); // 5dtk + jitter 2,5dtk
     const text = funnelText({
       discovery: 10, bySource: { trending: 10 }, enriched: 9, enrichmentFallback: 1,
       evaluated: 9, passed: 1, opened: 1, rejectReasons: {},
-      gt: { discovery: 2, ohlcv: 3, ohlcvCacheHits: 2, skippedBudget: 1, skippedCooldown: 0, rateLimited: 1, cooldownSec: 120 },
+      gt: { discovery: 1, ohlcv: 1, ohlcvCacheHits: 0, skippedBudget: 0,
+        skippedCadence: 1, skippedBackoff: 0, skippedNonPriority: 2,
+        cachedOnly: 3, rateLimited: 1, cooldownSec: 120 },
     });
-    assert.ok(text.includes('request GT siklus ini discovery 2 + OHLCV label 3'));
+    assert.ok(text.includes('request GT siklus ini discovery 1 + OHLCV label 1'));
+    assert.ok(text.includes('kadens 1'));
     assert.ok(text.includes('kena 429 x1'));
-    assert.ok(text.includes('cooldown label sisa 120dtk'));
-    n += 1; console.log('ok 429: discovery sebagian gagal tidak membuang siklus, funnel tampilkan GT');
+    assert.ok(text.includes('backoff GT sisa 120dtk'));
+    n += 1; console.log('ok 429 tahap2: Retry-After lantai backoff, jitter antar request, funnel GT');
   } finally { globalThis.fetch = realFetch; _resetGtRateForTest(); }
 }
 

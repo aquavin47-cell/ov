@@ -27,7 +27,7 @@ export function funnelText(f) {
     .sort((a, b) => b[1] - a[1]).slice(0, 3)
     .map(([k, v]) => `${k}=${v}`).join(', ') || '–';
   const gt = f.gt
-    ? ` · request GT siklus ini discovery ${f.gt.discovery} + OHLCV label ${f.gt.ohlcv} (cache ${f.gt.ohlcvCacheHits || 0}, dilewati anggaran ${f.gt.skippedBudget || 0}, cooldown ${f.gt.skippedCooldown || 0}${f.gt.rateLimited ? `, kena 429 x${f.gt.rateLimited}` : ''}${f.gt.cooldownSec ? `, cooldown label sisa ${f.gt.cooldownSec}dtk` : ''})`
+    ? ` · request GT siklus ini discovery ${f.gt.discovery} + OHLCV label ${f.gt.ohlcv} (cache ${f.gt.ohlcvCacheHits || 0}, dilewati anggaran ${f.gt.skippedBudget || 0}, kadens ${f.gt.skippedCadence || 0}, backoff ${f.gt.skippedBackoff || 0}, label non-lolos ${f.gt.skippedNonPriority || 0}, cache-saja ${f.gt.cachedOnly || 0}${f.gt.rateLimited ? `, kena 429 x${f.gt.rateLimited}` : ''}${f.gt.cooldownSec ? `, backoff GT sisa ${f.gt.cooldownSec}dtk` : ''})`
     : '';
   return `Corong siklus terakhir: discovery ${f.discovery} (${by}) · ter-enrich ${f.enriched} (cadangan GeckoTerminal ${f.enrichmentFallback || 0}) · dievaluasi ${f.evaluated} · lolos ${f.passed} · dibuka ${f.opened} · tolak terbanyak: ${top}${gt}`;
 }
@@ -157,9 +157,10 @@ function render(){ if(!data)return; const s=data.stats;
        +' + OHLCV label '+data.feed.lastFunnel.gt.ohlcv
        +' (cache '+(data.feed.lastFunnel.gt.ohlcvCacheHits||0)
        +', dilewati anggaran '+(data.feed.lastFunnel.gt.skippedBudget||0)
-       +', cooldown '+(data.feed.lastFunnel.gt.skippedCooldown||0)
+       +', kadens '+(data.feed.lastFunnel.gt.skippedCadence||0)
+       +', backoff '+(data.feed.lastFunnel.gt.skippedBackoff||0)
        +(data.feed.lastFunnel.gt.rateLimited?', kena 429 x'+data.feed.lastFunnel.gt.rateLimited:'')
-       +(data.feed.lastFunnel.gt.cooldownSec?', cooldown label sisa '+data.feed.lastFunnel.gt.cooldownSec+'dtk':'')+')'):'')
+       +(data.feed.lastFunnel.gt.cooldownSec?', backoff GT sisa '+data.feed.lastFunnel.gt.cooldownSec+'dtk':'')+')'):'')
      )
      :'corong siklus terakhir belum ada')+'</div>'
  +'<h3>Label shadow</h3><div class="row">berlabel '+data.shadow.labeled+'/'+data.shadow.validClosed+' trade sah'
