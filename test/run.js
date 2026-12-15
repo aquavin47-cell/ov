@@ -1,12 +1,13 @@
 import assert from 'node:assert';
 import { evaluate, momentumScore, filterReasons, needsHolderMeasurement } from '../src/scoring.js';
-import { freshState, openPosition, exitDecision, closePosition, openBlockReason, stats, assessPrice, sanitizeState, isCorruptClosed, quoteStats } from '../src/paper.js';
-import { parseDistFees, base58, createFeeClaimDeduper, feeClaimKey, gtPoolEnrichment, mergeEnrichment, fetchDiscovery, parseHoldersProxy, holdersProxy, selectPair, KNOWN_QUOTES, parseRugcheckSecurity, rugcheckSecurity, parseOhlcvHigh, poolHighUsd } from '../src/sources.js';
+import { freshState, openPosition, exitDecision, closePosition, openBlockReason, stats, assessPrice, sanitizeState, isCorruptClosed, quoteStats, normalizeState } from '../src/paper.js';
+import { parseDistFees, base58, createFeeClaimDeduper, feeClaimKey, gtPoolEnrichment, mergeEnrichment, fetchDiscovery, parseHoldersProxy, holdersProxy, selectPair, KNOWN_QUOTES, parseRugcheckSecurity, rugcheckSecurity, parseOhlcvHigh, poolHighUsd, enrich, startFeeClaimStream } from '../src/sources.js';
 import { readiness } from '../src/readiness.js';
-import { publicState, summaryText, funnelText, jupiterText, shadowText } from '../src/miniapp.js';
+import { publicState, summaryText, funnelText, jupiterText, shadowText, escapeHtml } from '../src/miniapp.js';
 import { buildShadowLabel, shadowStats } from '../src/shadow.js';
 import { jupiterQuoteCheck, jupiterEnabled, _resetJupiterForTest, SOL_MINT } from '../src/jupiter.js';
 import { parseDotEnv } from '../src/env.js';
+import { createCycleRunner } from '../src/scheduler.js';
 
 let n = 0;
 const check = (name, fn) => { fn(); n += 1; console.log('ok', name); };
@@ -748,5 +749,217 @@ check('ringkasan shadow: kelompok, korup tidak dihitung, peringatan sampel kecil
   // Expectancy utama tetap dari semua trade sah, label tidak mengubahnya.
   assert.equal(stats(s).expectancyPct, (10 - 10 + 20 + 5) / 4);
 });
+
+// --- Audit menyeluruh 2026-12-15: regresi bug pencemar sampel ---
+{
+  // Siklus tumpang tindih: poll dan posisi tidak pernah jalan bersamaan,
+  // siklus bernama sama yang antre tidak didobelkan.
+  const runner = createCycleRunner();
+  const order = [];
+  const slow = (name, ms) => async () => {
+    order.push(`${name}:mulai`);
+    await new Promise(r => setTimeout(r, ms));
+    order.push(`${name}:selesai`);
+  };
+  const a = runner.run('poll', slow('poll', 30));
+  const dup = runner.run('poll', slow('poll2', 1));
+  const b = runner.run('posisi', slow('posisi', 1));
+  assert.equal(dup, null);
+  await Promise.all([a, b]);
+  assert.deepEqual(order, ['poll:mulai', 'poll:selesai', 'posisi:mulai', 'posisi:selesai']);
+  // Siklus gagal tidak memutus antrean berikutnya.
+  const errs = [];
+  const r2 = createCycleRunner((name, e) => errs.push(`${name}:${e.message}`));
+  await r2.run('poll', async () => { throw new Error('boom'); });
+  let ran = false;
+  await r2.run('posisi', async () => { ran = true; });
+  assert.equal(ran, true);
+  assert.deepEqual(errs, ['poll:boom']);
+  n += 1; console.log('ok audit: siklus terserialisasi, tidak dobel, gagal tidak memutus antrean');
+}
+check('audit: open/close idempoten, mint sama dan maks posisi dijaga mesin', () => {
+  const s = freshState(); const ev = evaluate(good);
+  const pos = openPosition(s, good, ev, 0);
+  assert.ok(pos);
+  assert.equal(openPosition(s, good, ev, 1), null); // mint sama
+  const closed = closePosition(s, pos, good.priceUsd * 1.1, 55_000, 'time_stop', 60_000);
+  assert.ok(closed);
+  const bal = s.balanceSol;
+  assert.equal(closePosition(s, pos, good.priceUsd * 1.1, 55_000, 'time_stop', 61_000), null);
+  assert.equal(s.balanceSol, bal); // PnL tidak dobel
+  assert.equal(s.closed.length, 1);
+});
+check('audit: sanitize tidak menghapus PnL lama sesudah closed dipotong 500', () => {
+  const s = freshState();
+  // Saldo sudah termasuk 600 trade; daftar closed hanya 500 terakhir.
+  s.balanceSol = 0.5 + 600 * 0.001;
+  s.realizedPnlSol = 600 * 0.001;
+  s.closed = Array.from({ length: 500 }, (_, i) => ({
+    id: `t${i}`, netPct: 2, pnlSol: 0.001, closedAt: Date.now(),
+  }));
+  const clean = sanitizeState(s);
+  assert.equal(clean.quarantined, 0);
+  assert.ok(Math.abs(s.balanceSol - 1.1) < 1e-9);
+  assert.ok(Math.abs(s.realizedPnlSol - 0.6) < 1e-9);
+});
+check('audit: sanitize karantina duplikat id, buang posisi duplikat, peak liar diturunkan', () => {
+  const s = freshState();
+  s.closed = [
+    { id: 'x1', netPct: 10, pnlSol: 0.005, closedAt: Date.now() },
+    { id: 'x1', netPct: 10, pnlSol: 0.005, closedAt: Date.now() },
+  ];
+  s.balanceSol = 0.51; s.realizedPnlSol = 0.01;
+  s.open = [
+    { mint: 'M1', entryPriceUsd: 1, lastPriceUsd: 1.05, peakPct: 11_929, trailingArmed: true, sizeSol: 0.05, openedAt: 0 },
+    { mint: 'M1', entryPriceUsd: 1, lastPriceUsd: 1, peakPct: 0, sizeSol: 0.05, openedAt: 1 },
+  ];
+  const clean = sanitizeState(s);
+  assert.equal(clean.quarantined, 1);
+  assert.equal(s.closed[1].corruptReason, 'duplikat_id_trade');
+  assert.ok(Math.abs(s.balanceSol - 0.505) < 1e-9);
+  assert.equal(s.open.length, 1);
+  assert.ok(Math.abs(s.open[0].peakPct - 5) < 1e-9); // bukan dijepit 50
+  assert.equal(s.open[0].trailingArmed, false);
+});
+check('audit: normalizeState menambal state rusak/versi lama', () => {
+  const s = normalizeState({ open: null, closed: 'rusak', feed: { polls: 7 }, balanceSol: 'x' });
+  assert.deepEqual(s.open, []);
+  assert.deepEqual(s.closed, []);
+  assert.equal(s.feed.polls, 7);
+  assert.equal(s.feed.feeClaims, 0);
+  assert.equal(s.feed.jupiter.checks, 0);
+  assert.equal(s.balanceSol, 0.5);
+  assert.equal(normalizeState(null).balanceSol, 0.5);
+  assert.equal(normalizeState([1, 2]).closed.length, 0);
+});
+{
+  // Satu endpoint discovery gagal: sumber lain tetap dipakai.
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('trending_pools')) throw new Error('HTTP 429');
+    return { ok: true, json: async () => ({ data: [] }) };
+  };
+  try {
+    const found = await fetchDiscovery();
+    assert.equal(found.size, 0);
+    assert.equal(found.errors.length, 1);
+    assert.ok(found.errors[0].includes('trending'));
+  } finally { globalThis.fetch = realFetch; }
+  // Dua-duanya gagal: throw supaya siklus tercatat error.
+  globalThis.fetch = async () => { throw new Error('down'); };
+  try {
+    await assert.rejects(() => fetchDiscovery(), /trending.*graduated|graduated/);
+  } finally { globalThis.fetch = realFetch; }
+  n += 1; console.log('ok audit: discovery sebagian gagal tidak membuang sumber lain');
+}
+{
+  // DexScreener gagal total: enrichment jatuh ke cadangan GT, dan
+  // tanpa cadangan mint absen (jalur stale posisi), bukan throw.
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('HTTP 429'); };
+  try {
+    const gt = { symbol: 'GT', priceUsd: 0.001, mcUsd: 50_000, liquidityUsd: 9_000, enrichmentSource: 'geckoterminal' };
+    const withFb = await enrich(['MintFb'], new Map([['MintFb', gt]]));
+    assert.equal(withFb.get('MintFb').priceUsd, 0.001);
+    const noFb = await enrich(['MintFb']);
+    assert.equal(noFb.has('MintFb'), false);
+  } finally { globalThis.fetch = realFetch; }
+  n += 1; console.log('ok audit: enrich DexScreener gagal jatuh ke cadangan/stale, tidak throw');
+}
+check('audit: mergeEnrichment tidak mencampur field pool lain', () => {
+  const ds = { priceUsd: 0.001, mcUsd: 0, liquidityUsd: 0, pairAddress: 'PoolA', enrichmentSource: 'dexscreener' };
+  const gtOther = { priceUsd: 0.002, mcUsd: 99_000, liquidityUsd: 50_000, pairAddress: 'PoolB', enrichmentSource: 'geckoterminal' };
+  const merged = mergeEnrichment(ds, gtOther);
+  assert.equal(merged.mcUsd, 0); // MC pool lain tidak dipinjam
+  assert.equal(merged.liquidityUsd, 0);
+  const gtSame = { ...gtOther, pairAddress: 'PoolA' };
+  assert.equal(mergeEnrichment(ds, gtSame).mcUsd, 99_000);
+});
+check('audit: momentum data pc hilang tidak dapat poin gratis', () => {
+  const m = momentumScore({ ...good, pcM5: null, pcH1: null });
+  assert.equal(m.parts.pcM5, 0);
+  assert.equal(m.parts.pcH1, 0);
+});
+check('audit: parseDotEnv membuang komentar sebaris dari key', () => {
+  assert.equal(parseDotEnv('JUPITER_API_KEY=abc123 # catatan user').JUPITER_API_KEY, 'abc123');
+  assert.equal(parseDotEnv('JUPITER_API_KEY="abc #123"').JUPITER_API_KEY, 'abc #123');
+});
+check('audit: escapeHtml menetralkan simbol token jahat', () => {
+  assert.equal(escapeHtml('<img src=x onerror=alert(1)>'),
+    '&lt;img src=x onerror=alert(1)&gt;');
+  assert.equal(escapeHtml('a"b\'c&d'), 'a&quot;b&#39;c&amp;d');
+});
+{
+  // Harga SOL Jupiter tidak ter-cache selamanya: quote kedua sesudah
+  // 61 detik memakai harga SOL baru.
+  _resetJupiterForTest();
+  let solPrice = 50;
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u.includes('/price/v3')) {
+      const id = decodeURIComponent(u.split('ids=')[1]);
+      const info = id === SOL_MINT
+        ? { decimals: 9, usdPrice: solPrice }
+        : { decimals: 6, usdPrice: 0.00005 };
+      return { ok: true, json: async () => ({ [id]: info }) };
+    }
+    // Entry 0,05 SOL -> 50.000 token: harga implisit = 0,05*solPrice/50000.
+    return { ok: true, json: async () => ({
+      outAmount: '50000000000', router: 'metis', feeBps: 10, priceImpact: 0.1,
+      inUsdValue: 2.5, outUsdValue: 2.45,
+    }) };
+  };
+  const env = { JUPITER_API_KEY: 'mock-key' };
+  const t0 = Date.now();
+  const q1 = await jupiterQuoteCheck({
+    mint: 'Mint111', side: 'entry', sizeSol: 0.05,
+    observedPriceUsd: 0.00005, env, fetchImpl, now: t0,
+  });
+  assert.ok(Math.abs(q1.diffPct) < 0.01, `q1 diff ${q1.diffPct}`);
+  solPrice = 100; // SOL naik 2x; harga observasi token ikut 2x
+  const q2 = await jupiterQuoteCheck({
+    mint: 'Mint111', side: 'entry', sizeSol: 0.05,
+    observedPriceUsd: 0.0001, env, fetchImpl, now: t0 + 61_000,
+  });
+  assert.equal(q2.solUsdPrice, 100);
+  assert.ok(Math.abs(q2.diffPct) < 0.01, `q2 diff ${q2.diffPct} (cache basi akan -50%)`);
+  _resetJupiterForTest();
+  n += 1; console.log('ok audit: harga SOL Jupiter segar sesudah 60 detik, bukan cache selamanya');
+}
+{
+  // Stream fee: subscription error memicu reconnect, bukan diam;
+  // mode mati tetap punya notifications() untuk smoke.
+  const realWs = globalThis.WebSocket;
+  const instances = [];
+  globalThis.WebSocket = class {
+    constructor(url) { this.url = url; this.sent = []; instances.push(this); }
+    send(m) { this.sent.push(m); }
+    close() { this.onclose?.(); }
+  };
+  try {
+    const logs = [];
+    const stream = startFeeClaimStream(() => {}, { feeClaimEnabled: true, wsUrl: 'ws://x', minFeeClaimSol: 2 },
+      (...a) => logs.push(a.join(' ')));
+    const ws = instances[0];
+    ws.onopen();
+    assert.equal(ws.sent.length, 2);
+    ws.onmessage({ data: JSON.stringify({ id: 1, error: { code: -32000, message: 'subscription rejected' } }) });
+    assert.ok(logs.some(l => l.includes('subscription error')));
+    stream.stop();
+    const off = startFeeClaimStream(() => {}, { feeClaimEnabled: false }, () => {});
+    assert.equal(off.notifications(), 0);
+    off.stop();
+  } finally { globalThis.WebSocket = realWs; }
+  n += 1; console.log('ok audit: fee stream subscription error reconnect, mode mati aman');
+}
+check('audit: quoteStats label tidak sah tidak dobel dihitung gagal', () => {
+  const s = freshState();
+  s.closed = [{ netPct: 48, pnlSol: 0.024, closedAt: Date.now(),
+    jupiterExit: { ok: false, side: 'exit', invalid: 'selisih_tidak_masuk_akal', diffPct: null, rawDiffPct: -99.97 } }];
+  const q = quoteStats(s);
+  assert.equal(q.invalid, 1);
+  assert.equal(q.failed, 0);
+});
+
 
 console.log(`\n${n} check PASS`);

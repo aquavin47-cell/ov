@@ -40,15 +40,20 @@ async function getJson(url, apiKey, fetchImpl, timeoutMs) {
 
 // Desimal mint dari Price API v3 (sekalian harga USD Jupiter sebagai
 // pembanding kedua). Cache per mint; desimal token tidak berubah.
-async function mintInfo(mint, apiKey, fetchImpl, timeoutMs) {
-  if (decimalsCache.has(mint)) return decimalsCache.get(mint);
+async function mintInfo(mint, apiKey, fetchImpl, timeoutMs, now = Date.now()) {
+  const hit = decimalsCache.get(mint);
+  // Desimal tidak berubah, tapi harga USD (terutama SOL, dipakai
+  // menurunkan harga implisit quote) berubah terus. Cache harga
+  // selamanya membuat selisih label melenceng sejauh gerak SOL sejak
+  // bot start. Harga hanya di-cache 60 detik.
+  if (hit && now - hit.at < 60_000) return hit;
   const body = await getJson(
     `${BASE}/price/v3?ids=${encodeURIComponent(mint)}`, apiKey, fetchImpl, timeoutMs);
   const info = body?.[mint];
   if (!info || !Number.isInteger(info.decimals)) {
     throw new Error('desimal mint tidak ada di Price API Jupiter');
   }
-  const out = { decimals: info.decimals, usdPrice: info.usdPrice ?? null };
+  const out = { decimals: info.decimals, usdPrice: info.usdPrice ?? null, at: now };
   decimalsCache.set(mint, out);
   return out;
 }
@@ -81,27 +86,29 @@ export async function jupiterQuoteCheck({
   }
   const apiKey = String(env.JUPITER_API_KEY).trim();
   try {
-    const { decimals, usdPrice } = await mintInfo(mint, apiKey, fetchImpl, timeoutMs);
+    const { decimals, usdPrice } = await mintInfo(mint, apiKey, fetchImpl, timeoutMs, now);
     if (!(decimals >= 0 && decimals <= 18)) throw new Error(`desimal mint tidak masuk akal: ${decimals}`);
     // Harga SOL untuk menurunkan harga implisit dari AMOUNT quote.
     // inUsdValue/outUsdValue Jupiter tidak dipakai sebagai sumber harga:
     // valuasi USD token baru/illiquid di sisi Jupiter bisa sampah
     // (kasus Ninof exit -99,97% padahal TP sah), sedangkan amount
     // token/SOL dari quote adalah fakta rutenya.
-    const sol = await mintInfo(SOL_MINT, apiKey, fetchImpl, timeoutMs);
+    const sol = await mintInfo(SOL_MINT, apiKey, fetchImpl, timeoutMs, now);
     if (!(sol.usdPrice > 0)) throw new Error('harga SOL Jupiter tidak ada');
     let inputMint; let outputMint; let amountRaw; let amountEstimated = false;
     if (side === 'entry') {
       inputMint = SOL_MINT; outputMint = mint;
-      amountRaw = Math.round(sizeSol * 1e9);
+      amountRaw = String(Math.round(sizeSol * 1e9));
     } else {
       inputMint = mint; outputMint = SOL_MINT;
       let tokens = tokenAmount;
       if (tokenAmountRaw != null && String(tokenAmountRaw).match(/^\d+$/) && Number(tokenAmountRaw) > 0) {
         // Jumlah raw persis dari quote entry: tidak diturunkan ulang
         // lewat desimal, jadi kesalahan desimal tidak berlipat.
-        amountRaw = Number(tokenAmountRaw);
-        tokens = amountRaw / 10 ** decimals;
+        // Raw amount bisa melewati 2^53 (supply besar): simpan sebagai
+        // string persis untuk parameter quote, jangan lewat Number.
+        amountRaw = String(tokenAmountRaw);
+        tokens = Number(amountRaw) / 10 ** decimals;
       } else if (!(tokens > 0)) {
         // Tanpa quote entry, jumlah token paper tidak diketahui persis.
         // Estimasi berlabel: nilai USD sizeSol pada harga SOL Jupiter
@@ -111,11 +118,11 @@ export async function jupiterQuoteCheck({
         tokens = sizeSol * sol.usdPrice / entryPriceUsd;
         amountEstimated = true;
       }
-      if (amountRaw == null) amountRaw = Math.round(tokens * 10 ** decimals);
+      if (amountRaw == null) amountRaw = String(Math.round(tokens * 10 ** decimals));
     }
-    if (!(amountRaw > 0)) throw new Error('amount quote nol');
+    if (!(Number(amountRaw) > 0)) throw new Error('amount quote nol');
     const params = new URLSearchParams({
-      inputMint, outputMint, amount: String(amountRaw), slippageBps: '100',
+      inputMint, outputMint, amount: amountRaw, slippageBps: '100',
     });
     // Tanpa taker: quote saja, transaction=null, tidak bisa dieksekusi.
     const q = await getJson(`${BASE}/swap/v2/order?${params}`, apiKey, fetchImpl, timeoutMs);
@@ -129,7 +136,7 @@ export async function jupiterQuoteCheck({
       tokens = outRaw / 10 ** decimals;
       impliedPriceUsd = sizeSol * sol.usdPrice / tokens;
     } else {
-      tokens = amountRaw / 10 ** decimals;
+      tokens = Number(amountRaw) / 10 ** decimals;
       proceedsSol = outRaw / 1e9;
       impliedPriceUsd = proceedsSol * sol.usdPrice / tokens;
     }
@@ -145,7 +152,7 @@ export async function jupiterQuoteCheck({
       feeBps: q.feeBps ?? null,
       priceImpactPct: Number(q.priceImpact) || 0,
       tokenAmount: tokens,
-      tokenAmountRaw: side === 'entry' ? String(q.outAmount) : String(amountRaw),
+      tokenAmountRaw: side === 'entry' ? String(q.outAmount) : amountRaw,
       decimals,
       amountEstimated,
       proceedsSol,

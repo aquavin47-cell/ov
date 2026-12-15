@@ -15,6 +15,11 @@ export function parseDotEnv(text) {
     const key = line.slice(0, eq).trim();
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
     let value = line.slice(eq + 1).trim();
+    // Komentar sebaris pada nilai tak-berkutip dibuang (KEY=abc # catatan
+    // tidak boleh membuat key ikut berisi komentar lalu 401 terus).
+    if (!value.startsWith('"') && !value.startsWith("'")) {
+      value = value.split(/\s+#/)[0].trim();
+    }
     if ((value.startsWith('"') && value.endsWith('"'))
       || (value.startsWith("'") && value.endsWith("'"))) {
       value = value.slice(1, -1);

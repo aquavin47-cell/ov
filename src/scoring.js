@@ -57,10 +57,11 @@ export function momentumScore(c) {
   parts.feeClaim = c.feeClaimSol >= 5 ? 0.15 : c.feeClaimSol >= 2 ? 0.10 : 0;
   // Momentum harga sehat: naik tapi belum spike. Di atas +30%/5m dihukum,
   // sejalan temuan kita jangan kejar spike.
-  const pc5 = c.pcM5 ?? 0;
-  parts.pcM5 = pc5 > 30 ? 0 : pc5 >= 2 ? 0.15 : pc5 >= 0 ? 0.08 : 0;
-  const pc1 = c.pcH1 ?? 0;
-  parts.pcH1 = pc1 > 150 ? 0 : pc1 >= 10 ? 0.10 : pc1 >= 0 ? 0.05 : 0;
+  // Data pc hilang bukan harga datar sehat: 0 poin, bukan poin gratis.
+  const pc5 = c.pcM5;
+  parts.pcM5 = pc5 == null ? 0 : pc5 > 30 ? 0 : pc5 >= 2 ? 0.15 : pc5 >= 0 ? 0.08 : 0;
+  const pc1 = c.pcH1;
+  parts.pcH1 = pc1 == null ? 0 : pc1 > 150 ? 0 : pc1 >= 10 ? 0.10 : pc1 >= 0 ? 0.05 : 0;
   parts.buyRatio = Math.min(0.15, Math.max(0, netBuyerRatio(c)) * 0.3);
   const volLiq = c.liquidityUsd > 0 ? (c.volumeH1Usd || 0) / c.liquidityUsd : 0;
   parts.volume = volLiq >= 1 ? 0.10 : volLiq >= 0.3 ? 0.05 : 0;

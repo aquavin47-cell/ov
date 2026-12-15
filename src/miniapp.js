@@ -9,6 +9,11 @@ import { shadowStats } from './shadow.js';
 // tahu alamat bisa melihat posisi/PnL dan mereset data paper. Hanya
 // simulasi yang hilang, bukan uang — tidak ada jalur live di bot ini.
 
+export function escapeHtml(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+}
 const fmt = (n, d = 4) => n == null ? '–' : Number(n).toFixed(d).replace('.', ',');
 const pct = (n) => n == null ? '–' : `${n >= 0 ? '+' : ''}${fmt(n, 2)}%`;
 
@@ -113,12 +118,13 @@ let view='dash',data=null;
 const f=(n,d=4)=>n==null?'–':Number(n).toFixed(d).replace('.',',');
 const pc=n=>n==null?'–':(n>=0?'+':'')+f(n,2)+'%';
 const cls=n=>n>=0?'pos':'neg';
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function card(l,v){return '<div class="card"><small>'+l+'</small><b>'+v+'</b></div>'}
 function shLine(p){const s=p&&p.shadow;if(!s)return '';
  const r=s.rugcheck||{};
- return '<br><small>shadow '+s.sourceKind+(s.hasFeeClaim?' +feeClaim':'')
-  +' · jarak high60m '+(s.distanceFromHighPct==null?'tidak terukur':pc(s.distanceFromHighPct)+' ('+s.distanceBand+')')
-  +' · pc5m '+pc(s.pcM5)+' pc1j '+pc(s.pcH1)+' · momentum '+s.momentumBand
+ return '<br><small>shadow '+esc(s.sourceKind)+(s.hasFeeClaim?' +feeClaim':'')
+  +' · jarak high60m '+(s.distanceFromHighPct==null?'tidak terukur':pc(s.distanceFromHighPct)+' ('+esc(s.distanceBand)+')')
+  +' · pc5m '+pc(s.pcM5)+' pc1j '+pc(s.pcH1)+' · momentum '+esc(s.momentumBand)
   +' · topExKnown '+(r.topHolderExKnownPct==null?'tidak terukur':f(r.topHolderExKnownPct,1)+'%')
   +' · dev '+(r.devPct==null?'tidak terukur':f(r.devPct,1)+'%')
   +' · score '+(r.scoreNormalised==null?(r.score==null?'tidak terukur':r.score):r.scoreNormalised)
@@ -129,7 +135,7 @@ function shGroup(label,x){return label+' n='+x.n+' exp '+pc(x.expectancyPct)+' W
 function qLine(l,side){if(!l)return '';
  if(l.ok&&l.diffPct>-95&&l.diffPct<1900)return '<br>quote Jupiter '+side+' selisih '+pc(l.diffPct);
  if(l.invalid||(l.ok&&!(l.diffPct>-95&&l.diffPct<1900)))return '<br>quote Jupiter '+side+' tidak sah (selisih tidak masuk akal, tidak dihitung)';
- return '<br>quote Jupiter '+side+' gagal: '+(l.error||l.skipped||'-')}
+ return '<br>quote Jupiter '+side+' gagal: '+esc(l.error||l.skipped||'-')}
 function render(){ if(!data)return; const s=data.stats;
  document.getElementById('dash').innerHTML='<div class="grid">'
  +card('Saldo paper',f(data.balanceSol)+' SOL')+card('PnL hari ini',f(data.pnlTodaySol)+' SOL')
@@ -137,7 +143,7 @@ function render(){ if(!data)return; const s=data.stats;
  +card('Expectancy',pc(s.expectancyPct)+'/trade')
  +card('Posisi terbuka',data.open.length)+card('Sinyal hari ini',data.signalsToday)+'</div>'
  +'<h3>Feed screening</h3><div class="row">polls '+data.feed.polls+' · fee claim '+data.feed.feeClaims
-   +(data.feed.lastError?'<br><span class="neg">error terakhir: '+data.feed.lastError+'</span>':'')
+   +(data.feed.lastError?'<br><span class="neg">error terakhir: '+esc(data.feed.lastError)+'</span>':'')
    +'<br>'+(data.feed.lastFunnel?('discovery '+data.feed.lastFunnel.discovery
      +' ('+Object.entries(data.feed.lastFunnel.bySource||{}).map(x=>x[0]+' '+x[1]).join(', ')+')'
      +' · ter-enrich '+data.feed.lastFunnel.enriched+' (cadangan GT '+(data.feed.lastFunnel.enrichmentFallback||0)+')'
@@ -156,7 +162,7 @@ function render(){ if(!data)return; const s=data.stats;
  +'<h3>Kesiapan live</h3><div class="row"><b class="'+(data.readiness.ready?'pos':'neg')+'">'+data.readiness.status+'</b><br>'
    +data.readiness.criteria.map(c=>(c.ok?'✓ ':'✗ ')+c.label+' — '+c.detail).join('<br>')
    +'<br><small>'+data.readiness.note+'</small></div>'
- +'<h3>Posisi terbuka</h3>'+(data.open.map(p=>'<div class="row"><b>'+p.symbol+'</b> '+p.sources.join('+')
+ +'<h3>Posisi terbuka</h3>'+(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.sources.join('+'))
    +' · MC entry $'+Math.round(p.entryMcUsd).toLocaleString()+' → $'+Math.round(p.lastMcUsd).toLocaleString()
    +' · <span class="'+cls(p.pctNow)+'">'+pc(p.pctNow)+'</span> · umur '+p.ageSec+'dtk</div>').join('')||'<div class="row">belum ada</div>')
  +'<h3>Keterangan ringkas</h3><pre id="sum"></pre>'
@@ -165,12 +171,12 @@ function render(){ if(!data)return; const s=data.stats;
  +'<p style="color:#93a4bd;font-size:13px">update terakhir <span id="upd"></span></p>';
  document.getElementById('sum').textContent=data.summary;
  document.getElementById('orders').innerHTML='<h3>Open</h3>'
- +(data.open.map(p=>'<div class="row"><b>'+p.symbol+'</b> '+p.mint+'<br>sumber '+p.sources.join('+')
+ +(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.mint)+'<br>sumber '+esc(p.sources.join('+'))
    +' · prescore '+p.prescore+' · momentum '+p.momentum+' · size '+p.sizeSol+' SOL · umur '+p.ageSec+'dtk'
    +shLine(p)
    +qLine(p.jupiterEntry,'entry')
    +'</div>').join('')||'<div class="row">belum ada</div>')
- +'<h3>Closed</h3>'+(data.closed.map(p=>'<div class="row"><b>'+p.symbol+'</b> '+p.exitReason
+ +'<h3>Closed</h3>'+(data.closed.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.exitReason)
    +(p.corrupt?' · <span class="neg">KORUP — tidak dihitung</span>':'')
    +(p.stalePrice?' · harga stale':'')
    +' · MC $'+Math.round(p.entryMcUsd).toLocaleString()+' → $'+Math.round(p.exitMcUsd||0).toLocaleString()
@@ -179,8 +185,8 @@ function render(){ if(!data)return; const s=data.stats;
    +qLine(p.jupiterEntry,'entry')
    +qLine(p.jupiterExit,'exit')
    +'</div>').join('')||'<div class="row">belum ada</div>')
- +'<h3>Sinyal terakhir</h3>'+data.signals.map(x=>'<div class="row">'+x.symbol+' '+x.sources.join('+')
-   +' · '+(x.opened?'DIBUKA':x.reasons.join(', '))+shLine(x)+'</div>').join('');
+ +'<h3>Sinyal terakhir</h3>'+data.signals.map(x=>'<div class="row">'+esc(x.symbol)+' '+esc(x.sources.join('+'))
+   +' · '+(x.opened?'DIBUKA':esc(x.reasons.join(', ')))+shLine(x)+'</div>').join('');
 }
 async function load(){ try{ data=await (await fetch('/api/state')).json(); render(); }catch(e){} }
 async function resetData(){ const v=document.getElementById('rst').value;
@@ -196,7 +202,7 @@ load(); setInterval(load,3000);
 </script></body></html>`;
 
 export function startMiniApp(getState, onReset, cfg = CONFIG, log = console.log) {
-  const server = createServer(async (req, res) => {
+  const server = createServer(async (req, res) => { try {
     if (req.method === 'GET' && req.url === '/') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(PAGE);
     }
@@ -206,7 +212,10 @@ export function startMiniApp(getState, onReset, cfg = CONFIG, log = console.log)
     }
     if (req.method === 'POST' && req.url === '/api/reset') {
       let body = '';
-      for await (const chunk of req) body += chunk;
+      for await (const chunk of req) {
+        body += chunk;
+        if (body.length > 1024) { res.writeHead(413); return res.end('terlalu besar'); }
+      }
       let confirm = null;
       try { confirm = JSON.parse(body).confirm; } catch {}
       if (confirm !== 'RESET') { res.writeHead(400); return res.end('ketik RESET'); }
@@ -215,7 +224,13 @@ export function startMiniApp(getState, onReset, cfg = CONFIG, log = console.log)
       return res.end(JSON.stringify({ ok: true }));
     }
     res.writeHead(405); res.end('read-only');
-  });
+  } catch (e) {
+    log(`[miniapp] error request: ${e.message}`);
+    if (!res.headersSent) res.writeHead(500);
+    res.end('error');
+  } });
+  // Port terpakai/error listen tidak boleh mematikan bot paper-nya.
+  server.on('error', (e) => log(`[miniapp] error server (bot lanjut tanpa Mini App): ${e.message}`));
   server.listen(cfg.miniappPort, '0.0.0.0', () =>
     log(`[miniapp] read-only http://0.0.0.0:${cfg.miniappPort}/`));
   return server;

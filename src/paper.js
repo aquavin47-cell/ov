@@ -44,6 +44,11 @@ export function openBlockReason(state, mint, ts = Date.now(), cfg = CONFIG) {
 }
 
 export function openPosition(state, c, ev, ts = Date.now(), cfg = CONFIG) {
+  // Pengaman terakhir di mesin paper sendiri (bukan hanya pemanggil):
+  // mint yang sama tidak boleh terbuka dua kali dan maks posisi tidak
+  // boleh dilewati, apa pun jalur pemanggilnya. null = tidak dibuka.
+  if (state.open.some(p => p.mint === c.mint)) return null;
+  if (state.open.length >= cfg.maxPositions) return null;
   const pos = {
     id: `${ts}-${c.mint.slice(0, 6)}`,
     mint: c.mint, symbol: c.symbol || c.mint.slice(0, 6),
@@ -144,6 +149,9 @@ export function exitDecision(pos, priceUsd, ts = Date.now(), cfg = CONFIG) {
 }
 
 export function closePosition(state, pos, priceUsd, mcUsd, reason, ts = Date.now(), cfg = CONFIG) {
+  // Idempoten: posisi yang sudah tidak terbuka (mis. tertutup siklus
+  // lain/reset) tidak ditutup lagi — PnL tidak boleh dobel.
+  if (!state.open.some(p => p.id === pos.id)) return null;
   const observedPct = (priceUsd / pos.entryPriceUsd - 1) * 100;
   const grossPct = exitFillPct(pos, reason, observedPct, cfg);
   const netPct = grossPct - cfg.costPct;
@@ -188,29 +196,88 @@ export function isCorruptClosed(p, cfg = CONFIG) {
 // trade korup terkarantina, posisi terbuka sah lanjut.
 export function sanitizeState(state, cfg = CONFIG) {
   let quarantined = 0;
+  // Duplikat id trade tertutup (warisan siklus tumpang tindih versi
+  // lama): salinan berikutnya dikarantina, bukan dihitung dua kali.
+  const seenClosed = new Set();
   for (const p of state.closed || []) {
-    if (!p.corrupt && isCorruptClosed(p, cfg)) {
+    const dup = p.id != null && seenClosed.has(p.id);
+    if (p.id != null) seenClosed.add(p.id);
+    if (!p.corrupt && (dup || isCorruptClosed(p, cfg))) {
       p.corrupt = true;
-      p.corruptReason = 'hasil_di_luar_aturan_exit';
+      p.corruptReason = dup ? 'duplikat_id_trade' : 'hasil_di_luar_aturan_exit';
       quarantined += 1;
+      // Saldo/PnL hanya dikurangi untuk trade yang BARU dikarantina
+      // sekarang. Menghitung ulang dari daftar closed (dipotong 500
+      // terakhir) akan menghapus PnL trade lama dari saldo setiap
+      // restart sesudah sampel melewati 500 trade.
+      if (Number.isFinite(state.balanceSol)) state.balanceSol -= (p.pnlSol || 0);
+      if (Number.isFinite(state.realizedPnlSol)) state.realizedPnlSol -= (p.pnlSol || 0);
     }
   }
   const valid = (state.closed || []).filter(p => !p.corrupt);
-  state.realizedPnlSol = valid.reduce((a, p) => a + (p.pnlSol || 0), 0);
-  state.balanceSol = cfg.paperBalanceSol + state.realizedPnlSol;
+  // State rusak/tanpa angka saldo: hitung ulang dari trade sah yang ada.
+  if (!Number.isFinite(state.realizedPnlSol)) {
+    state.realizedPnlSol = valid.reduce((a, p) => a + (p.pnlSol || 0), 0);
+  }
+  if (!Number.isFinite(state.balanceSol)) {
+    state.balanceSol = cfg.paperBalanceSol + state.realizedPnlSol;
+  }
   rollDay(state);
   state.pnlTodaySol = valid
     .filter(p => wibDay(p.closedAt) === state.day)
     .reduce((a, p) => a + (p.pnlSol || 0), 0);
-  for (const pos of state.open || []) {
-    if (pos.peakPct > cfg.tpPct) pos.peakPct = cfg.tpPct;
+  // Posisi terbuka duplikat mint: simpan yang paling awal saja.
+  const seenOpen = new Set();
+  state.open = (state.open || []).filter(pos => {
+    if (seenOpen.has(pos.mint)) return false;
+    seenOpen.add(pos.mint);
+    return true;
+  });
+  for (const pos of state.open) {
+    if (pos.peakPct > cfg.tpPct) {
+      // Peak liar warisan bug harga lama: jangan dijepit ke TP (itu
+      // mengarm trailing pada level palsu dan bisa mencatat fill
+      // trailing +42% dari harga biasa). Turunkan ke gerak harga sah
+      // terakhir yang tercatat.
+      const lastPct = pos.lastPriceUsd > 0 && pos.entryPriceUsd > 0
+        ? (pos.lastPriceUsd / pos.entryPriceUsd - 1) * 100 : 0;
+      pos.peakPct = Math.max(0, Math.min(cfg.tpPct, lastPct));
+      pos.trailingArmed = pos.peakPct >= cfg.trailingActivatePct;
+    }
   }
   return { quarantined, validClosed: valid.length };
 }
 
+// Normalisasi bentuk state dari disk: field yang hilang/rusak (versi
+// lama, edit manual, tulis terpotong) diganti default, bukan membuat
+// bot/Mini App crash saat pertama membaca state.open/feed/dll.
+export function normalizeState(raw, cfg = CONFIG) {
+  const fresh = freshState(cfg);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fresh;
+  const state = { ...fresh, ...raw };
+  for (const k of ['open', 'closed', 'signals']) {
+    if (!Array.isArray(state[k])) state[k] = [];
+  }
+  state.open = state.open.filter(p => p && typeof p === 'object' && p.mint && p.entryPriceUsd > 0);
+  state.closed = state.closed.filter(p => p && typeof p === 'object');
+  state.signals = state.signals.filter(p => p && typeof p === 'object');
+  for (const k of ['balanceSol', 'realizedPnlSol', 'pnlTodaySol', 'tradesToday', 'signalsToday']) {
+    if (!Number.isFinite(state[k])) state[k] = fresh[k];
+  }
+  if (typeof state.day !== 'string') state.day = fresh.day;
+  const feed = (raw.feed && typeof raw.feed === 'object') ? raw.feed : {};
+  state.feed = { ...fresh.feed, ...feed };
+  for (const k of ['feeClaims', 'polls']) {
+    if (!Number.isFinite(state.feed[k])) state.feed[k] = 0;
+  }
+  const jup = (feed.jupiter && typeof feed.jupiter === 'object') ? feed.jupiter : {};
+  state.feed.jupiter = { ...fresh.feed.jupiter, ...jup };
+  return state;
+}
+
 export function stats(state) {
-  const closed = state.closed.filter(p => !p.corrupt);
-  const corrupt = state.closed.length - closed.length;
+  const closed = (state.closed || []).filter(p => !p.corrupt && Number.isFinite(p.netPct));
+  const corrupt = (state.closed || []).length - closed.length;
   const wins = closed.filter(p => p.netPct > 0).length;
   const losses = closed.filter(p => p.netPct < 0).length;
   const nets = closed.map(p => p.netPct).sort((a, b) => a - b);
@@ -242,7 +309,7 @@ export function quoteStats(state) {
   // tercemar tanpa perlu reset data.
   const ok = labels.filter(l => l.ok && quoteDiffSane(l.diffPct));
   const invalid = labels.filter(l => l.invalid || (l.ok && !quoteDiffSane(l.diffPct)));
-  const failed = labels.filter(l => !l.ok && !l.skipped);
+  const failed = labels.filter(l => !l.ok && !l.skipped && !l.invalid && !(l.ok === false && l.rawDiffPct != null));
   const avg = (arr) => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null;
   const entry = ok.filter(l => l.side === 'entry');
   const exit = ok.filter(l => l.side === 'exit');

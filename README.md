@@ -247,6 +247,40 @@ gerbang sebelum kelompoknya cukup besar dan polanya konsisten.
 Sampel paper tidak perlu reset: definisi strategi dan PnL tidak
 berubah, label hanya menempel pada sinyal/posisi/trade berikutnya.
 
+## Audit menyeluruh 2026-12-15
+
+Bug yang ditemukan dan diperbaiki (ambang strategi tidak diubah,
+sampel tidak perlu reset):
+
+- Siklus poll kandidat/posisi bisa tumpang tindih bila satu siklus
+  lebih lama dari intervalnya: posisi mint sama bisa dobel, maks
+  posisi bisa dilewati, posisi bisa tertutup dua kali (PnL dobel).
+  Sekarang semua siklus terserialisasi (`src/scheduler.js`), open/close
+  idempoten di mesin paper, dan reset Mini App tidak bisa dibatalkan
+  siklus basi (generasi state).
+- Harga SOL Jupiter ter-cache selamanya sehingga selisih label quote
+  melenceng sejauh gerak SOL sejak bot start. Sekarang harga segar
+  tiap 60 detik; raw amount exit tidak lewat Number (presisi >2^53).
+- Satu endpoint discovery/enrichment gagal (429/down) membuang seluruh
+  siklus dan posisi bisa menggantung tanpa exit stale. Sekarang
+  kegagalan sebagian ditoleransi dan terlihat di log/feed.
+- Saldo dihitung ulang dari 500 trade terakhir saat restart (PnL lama
+  hilang sesudah sampel >500), peak liar dijepit ke TP sehingga
+  trailing bisa mencatat fill palsu, duplikat trade/posisi warisan
+  tidak dibersihkan, state rusak dihapus diam-diam. Semuanya
+  diperbaiki di `sanitizeState`/`normalizeState`; salinan state rusak
+  disimpan sebagai `state.json.corrupt-*`.
+- Stream fee claim bisa mati diam-diam (koneksi half-open/subscription
+  ditolak). Sekarang ada watchdog sunyi 3 menit dan error subscription
+  memicu reconnect.
+- Mini App: simbol token jahat bisa XSS lewat innerHTML, body reset
+  tanpa batas, dan tabrakan port mematikan seluruh bot. Ketiganya
+  ditutup; error Mini App tidak mematikan bot paper.
+- Kecil: data pc hilang tidak lagi dapat poin momentum gratis,
+  enrichment tidak mencampur field pool lain, komentar sebaris di
+  `.env` tidak merusak key, jurnal dirotasi 10MB, cache dibatasi,
+  label quote tidak sah tidak dobel dihitung gagal.
+
 ## Deploy VPS (sesudah repo GitHub dibuat user)
 
 ```bash

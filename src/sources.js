@@ -83,14 +83,25 @@ export async function fetchDiscovery() {
   };
   // duration=5m: universe token muda aktif. Bawaan 24 jam salah kelas
   // untuk filter Degen (MC $25-100K, umur <= 1 jam).
-  const trending = await getJson(`${GT}/trending_pools?page=1&duration=5m`);
-  for (const p of trending.data || []) add(p, 'trending');
-  const fresh = await getJson(`${GT}/new_pools?page=1`);
-  for (const p of fresh.data || []) {
-    const dex = p.relationships?.dex?.data?.id || '';
-    // Pool PumpSwap baru = token baru graduated dari bonding curve.
-    if (dex.includes('pumpswap')) add(p, 'graduated');
-  }
+  // Kegagalan satu sumber (mis. 429 GeckoTerminal di satu endpoint)
+  // tidak membuang sumber lain yang berhasil; error dicatat di
+  // found.errors supaya terlihat di log/feed, bukan diam. Dua-duanya
+  // gagal baru throw (siklus error, funnel lama tetap tampil).
+  const errors = [];
+  try {
+    const trending = await getJson(`${GT}/trending_pools?page=1&duration=5m`);
+    for (const p of trending.data || []) add(p, 'trending');
+  } catch (e) { errors.push(`trending: ${e.message}`); }
+  try {
+    const fresh = await getJson(`${GT}/new_pools?page=1`);
+    for (const p of fresh.data || []) {
+      const dex = p.relationships?.dex?.data?.id || '';
+      // Pool PumpSwap baru = token baru graduated dari bonding curve.
+      if (dex.includes('pumpswap')) add(p, 'graduated');
+    }
+  } catch (e) { errors.push(`graduated: ${e.message}`); }
+  if (errors.length === 2) throw new Error(errors.join('; '));
+  found.errors = errors;
   return found;
 }
 
@@ -102,8 +113,14 @@ export function mergeEnrichment(ds, gt) {
   if (!gt) return ds ? { ...ds, enrichmentSource: ds.enrichmentSource || 'dexscreener' } : ds;
   if (!ds || !ds.priceUsd) return { ...gt };
   const out = { ...ds, enrichmentSource: 'dexscreener' };
-  for (const k of ['symbol', 'mcUsd', 'liquidityUsd', 'volumeH1Usd', 'pcM5', 'pcH1', 'buysH1', 'sellsH1', 'pairAddress', 'dexId', 'quoteMint']) {
-    if (out[k] == null || out[k] === 0 || out[k] === '') out[k] = gt[k];
+  // Field kosong hanya diisi cadangan bila pair-nya sama. Mengisi
+  // MC/likuiditas/volume dari pool lain mencampur dua pasar berbeda
+  // ke satu kandidat (harga pool A, MC pool B) dan mencemari filter.
+  const samePair = !ds.pairAddress || !gt.pairAddress || ds.pairAddress === gt.pairAddress;
+  if (samePair) {
+    for (const k of ['symbol', 'mcUsd', 'liquidityUsd', 'volumeH1Usd', 'pcM5', 'pcH1', 'buysH1', 'sellsH1', 'pairAddress', 'dexId', 'quoteMint']) {
+      if (out[k] == null || out[k] === 0 || out[k] === '') out[k] = gt[k];
+    }
   }
   const oldest = [ds.oldestPairAt, gt.oldestPairAt].filter(Boolean);
   out.oldestPairAt = oldest.length ? Math.min(...oldest) : null;
@@ -150,7 +167,15 @@ export async function enrich(mints, fallbacks = null, preferredPairs = null) {
   const out = new Map();
   for (let i = 0; i < mints.length; i += 30) {
     const batch = mints.slice(i, i + 30);
-    const data = await getJson(DS + batch.join(','));
+    let data;
+    try {
+      data = await getJson(DS + batch.join(','));
+    } catch {
+      // DexScreener gagal (429/down): batch ini jatuh ke cadangan
+      // GeckoTerminal di bawah bila ada; untuk poll posisi, mint tanpa
+      // harga masuk jalur stale, bukan menggantung tanpa exit.
+      continue;
+    }
     for (const mint of batch) {
       const oldest = (data.pairs || [])
         .filter(p => p.chainId === 'solana' && p.baseToken?.address === mint && p.pairCreatedAt)
@@ -269,6 +294,12 @@ export async function rugcheckSecurity(mint) {
     value = parseRugcheckSecurity(data);
   } catch { value = null; }
   holderCache.set(mint, { at: Date.now(), value });
+  // Cache tidak tumbuh tanpa batas selama bot jalan berhari-hari.
+  if (holderCache.size > 1000) {
+    const cutoff = Date.now() - 30 * 60_000;
+    for (const [k, v] of holderCache) if (v.at < cutoff) holderCache.delete(k);
+    while (holderCache.size > 1000) holderCache.delete(holderCache.keys().next().value);
+  }
   return value;
 }
 
@@ -321,7 +352,10 @@ export async function poolHighUsd(poolAddress, now = Date.now()) {
     value = parseOhlcvHigh(data, now);
   } catch { value = null; }
   highCache.set(poolAddress, { at: now, value });
-  if (highCache.size > 500) highCache.delete(highCache.keys().next().value);
+  if (highCache.size > 500) {
+    for (const [k, v] of highCache) if (now - v.at >= 2 * 60_000) highCache.delete(k);
+    while (highCache.size > 500) highCache.delete(highCache.keys().next().value);
+  }
   return value;
 }
 
@@ -390,14 +424,28 @@ export function parseLogLine(line) {
 // RPC publik bisa memutus/throttle: reconnect backoff, dan kegagalan stream
 // tidak mematikan bot (sumber polling tetap jalan, label feed di Mini App).
 export function startFeeClaimStream(onClaim, cfg = CONFIG, log = console.log) {
-  if (!cfg.feeClaimEnabled) { log('[fee] stream dimatikan via FEE_CLAIM_ENABLED=false'); return { stop() {} }; }
-  let ws = null, stopped = false, backoff = 5_000, notifications = 0;
+  if (!cfg.feeClaimEnabled) { log('[fee] stream dimatikan via FEE_CLAIM_ENABLED=false'); return { stop() {}, notifications: () => 0, lastNotificationAt: () => null }; }
+  let ws = null, stopped = false, backoff = 5_000, notifications = 0, lastNotificationAt = null, watchdog = null;
   const deduper = createFeeClaimDeduper();
   const connect = () => {
     if (stopped) return;
     try { ws = new WebSocket(cfg.wsUrl); } catch (e) { schedule(e); return; }
     ws.onopen = () => {
       backoff = 5_000;
+      lastNotificationAt = Date.now();
+      // Watchdog kematian diam-diam: koneksi half-open / subscription
+      // ditolak RPC tidak memicu onclose, stream terlihat hidup tapi
+      // tidak ada claim yang pernah tiba. Notifikasi logs program pump
+      // normalnya mengalir terus; 3 menit sunyi = paksa reconnect.
+      clearInterval(watchdog);
+      watchdog = setInterval(() => {
+        if (!stopped && lastNotificationAt && Date.now() - lastNotificationAt > 180_000) {
+          log('[fee] stream sunyi >3 menit, paksa reconnect');
+          lastNotificationAt = Date.now();
+          try { ws.close(); } catch {}
+        }
+      }, 30_000);
+      watchdog.unref?.();
       log(`[fee] logsSubscribe tersambung ${cfg.wsUrl}`);
       [PUMP_PROGRAM, PUMP_AMM].forEach((program, i) => ws.send(JSON.stringify({
         jsonrpc: '2.0', id: i + 1, method: 'logsSubscribe',
@@ -406,9 +454,15 @@ export function startFeeClaimStream(onClaim, cfg = CONFIG, log = console.log) {
     };
     ws.onmessage = (ev) => {
       let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.error) {
+        // Subscription ditolak RPC: jangan diam di koneksi kosong.
+        log(`[fee] subscription error: ${JSON.stringify(msg.error).slice(0, 120)}`);
+        try { ws.close(); } catch {}
+        return;
+      }
       const value = msg.params?.result?.value;
       if (msg.method !== 'logsNotification' || !value || value.err) return;
-      notifications += 1;
+      notifications += 1; lastNotificationAt = Date.now();
       for (const line of value.logs || []) {
         const claim = parseLogLine(line);
         if (claim && claim.distributedSol >= cfg.minFeeClaimSol) {
@@ -423,11 +477,12 @@ export function startFeeClaimStream(onClaim, cfg = CONFIG, log = console.log) {
     ws.onclose = () => schedule(new Error('ws closed'));
   };
   const schedule = (e) => {
+    clearInterval(watchdog);
     if (stopped) return;
     log(`[fee] stream putus (${e.message}), reconnect ${backoff / 1000}dtk`);
     setTimeout(connect, backoff);
     backoff = Math.min(60_000, backoff * 2);
   };
   connect();
-  return { stop() { stopped = true; try { ws?.close(); } catch {} }, notifications: () => notifications };
+  return { stop() { stopped = true; clearInterval(watchdog); try { ws?.close(); } catch {} }, notifications: () => notifications, lastNotificationAt: () => lastNotificationAt };
 }

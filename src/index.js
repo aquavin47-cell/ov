@@ -1,11 +1,12 @@
-import { readFileSync, writeFileSync, renameSync, mkdirSync, appendFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, mkdirSync, appendFileSync, existsSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG } from './config.js';
 import { fetchDiscovery, enrich, rugcheckSecurity, poolHighUsd, startFeeClaimStream } from './sources.js';
 import { buildShadowLabel } from './shadow.js';
 import { evaluate, needsHolderMeasurement } from './scoring.js';
-import { freshState, rollDay, openBlockReason, openPosition, exitDecision, closePosition, assessPrice, sanitizeState } from './paper.js';
+import { freshState, rollDay, openBlockReason, openPosition, exitDecision, closePosition, assessPrice, sanitizeState, normalizeState } from './paper.js';
+import { createCycleRunner } from './scheduler.js';
 import { startMiniApp, funnelText } from './miniapp.js';
 import { jupiterQuoteCheck } from './jupiter.js';
 
@@ -18,9 +19,13 @@ const LOG_PATH = `${ROOT}/data/overlap.jsonl`;
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 
 let state = freshState();
+// Generasi state: reset dari Mini App menaikkan angka ini; siklus poll
+// yang sedang jalan dari generasi lama berhenti sebelum menulis/membuka
+// posisi ke state baru (reset tidak boleh dibatalkan siklus basi).
+let stateGeneration = 0;
 if (existsSync(STATE_PATH)) {
   try {
-    state = { ...freshState(), ...JSON.parse(readFileSync(STATE_PATH, 'utf8')) };
+    state = normalizeState(JSON.parse(readFileSync(STATE_PATH, 'utf8')));
     // Karantina trade korup lama (hasil di luar aturan exit, mis. G20
     // +11.929%): ditandai, dikeluarkan dari saldo/expectancy/kesiapan,
     // posisi terbuka sah lanjut — reset manual tidak perlu.
@@ -29,12 +34,19 @@ if (existsSync(STATE_PATH)) {
       log(`[state] ${clean.quarantined} trade korup dikarantina, tidak dihitung ke saldo/expectancy/kesiapan live`);
     }
   }
-  catch (e) { log('[state] gagal baca, mulai bersih:', e.message); }
+  catch (e) {
+    // State rusak jangan dihapus diam-diam: simpan salinannya untuk
+    // audit, baru mulai bersih.
+    try { renameSync(STATE_PATH, `${STATE_PATH}.corrupt-${Date.now()}`); } catch {}
+    log('[state] gagal baca, salinan rusak disimpan, mulai bersih:', e.message);
+  }
 }
 function save() {
-  mkdirSync(dirname(STATE_PATH), { recursive: true });
-  writeFileSync(`${STATE_PATH}.tmp`, JSON.stringify(state));
-  renameSync(`${STATE_PATH}.tmp`, STATE_PATH);
+  try {
+    mkdirSync(dirname(STATE_PATH), { recursive: true });
+    writeFileSync(`${STATE_PATH}.tmp`, JSON.stringify(state));
+    renameSync(`${STATE_PATH}.tmp`, STATE_PATH);
+  } catch (e) { log('[state] gagal simpan (bot lanjut):', e.message); }
 }
 // Label quote Jupiter: dicatat, tidak pernah memblokir/mengubah paper.
 // Key kosong -> skipped tanpa request, bot persis seperti sebelumnya.
@@ -61,8 +73,14 @@ function logQuote(symbol, label) {
   }
 }
 function journal(entry) {
-  mkdirSync(dirname(LOG_PATH), { recursive: true });
-  appendFileSync(LOG_PATH, JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n');
+  try {
+    mkdirSync(dirname(LOG_PATH), { recursive: true });
+    // Rotasi sederhana: jurnal tidak tumbuh sampai memenuhi disk VPS.
+    try {
+      if (statSync(LOG_PATH).size > 10 * 1024 * 1024) renameSync(LOG_PATH, `${LOG_PATH}.1`);
+    } catch {}
+    appendFileSync(LOG_PATH, JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n');
+  } catch (e) { log('[jurnal] gagal tulis (bot lanjut):', e.message); }
 }
 
 // Fee claim terakhir per mint, jendela overlap CONFIG.overlapWindowMin.
@@ -74,8 +92,14 @@ function onFeeClaim(claim) {
 }
 
 async function pollCandidates() {
+  const gen = stateGeneration;
   rollDay(state);
   const discovery = await fetchDiscovery();
+  if (gen !== stateGeneration) return; // reset di tengah siklus
+  if (discovery.errors?.length) {
+    log(`[poll] sumber discovery sebagian gagal: ${discovery.errors.join('; ')}`);
+    state.feed.lastError = `discovery sebagian: ${discovery.errors.join('; ')}`;
+  }
   const now = Date.now();
   for (const [mint, claim] of feeClaims) {
     if (now - claim.at > CONFIG.overlapWindowMin * 60_000) { feeClaims.delete(mint); continue; }
@@ -110,6 +134,7 @@ async function pollCandidates() {
   if (!mints.length) { finishFunnel(); save(); return; }
   const fallbacks = new Map(mints.map(m => [m, discovery.get(m).gt]));
   const enriched = await enrich(mints, fallbacks);
+  if (gen !== stateGeneration) return;
   for (const mint of mints) {
     const disc = discovery.get(mint);
     const e = enriched.get(mint);
@@ -124,7 +149,7 @@ async function pollCandidates() {
       mint, symbol: e.symbol, priceUsd: e.priceUsd, mcUsd: e.mcUsd,
       liquidityUsd: e.liquidityUsd, volumeH1Usd: e.volumeH1Usd,
       pcM5: e.pcM5, pcH1: e.pcH1, buysH1: e.buysH1, sellsH1: e.sellsH1,
-      ageMin: Number.isFinite(ageBase) ? (now - ageBase) / 60_000 : null,
+      ageMin: Number.isFinite(ageBase) ? Math.max(0, (now - ageBase) / 60_000) : null,
       holdersProxy: undefined, // belum diukur
       rugcheck: undefined, // label keamanan shadow, belum diminta
       sources: [...disc.sources],
@@ -145,10 +170,8 @@ async function pollCandidates() {
     funnel.evaluated += 1;
     if (ev.pass) funnel.passed += 1;
     else for (const r of ev.reasons) countReject(r);
-    const block = ev.pass ? openBlockReason(state, mint, now) : null;
-    const opened = ev.pass && !block;
-    if (opened) funnel.opened += 1;
-    else if (block) countReject(block);
+    let block = ev.pass ? openBlockReason(state, mint, now) : null;
+    let opened = ev.pass && !block;
     // Catat sinyal yang relevan saja: lolos, atau overlap >=2 sumber.
     if (ev.pass || candidate.sources.length >= 2) {
       // Label shadow: dicatat, tidak mengubah keputusan di atas.
@@ -164,6 +187,13 @@ async function pollCandidates() {
       candidate.shadow = buildShadowLabel(candidate, ev, {
         rugcheck: candidate.rugcheck, high, now,
       });
+      // Cek ulang tepat sebelum catat/buka: keadaan bisa berubah
+      // selama await label di atas (reset, posisi lain tertutup/buka).
+      if (gen !== stateGeneration) return;
+      if (opened) {
+        block = openBlockReason(state, mint, Date.now());
+        opened = !block;
+      }
       state.signalsToday += 1;
       const rec = {
         at: now, mint, symbol: candidate.symbol, sources: candidate.sources,
@@ -180,8 +210,12 @@ async function pollCandidates() {
       const sh = candidate.shadow;
       log(`[signal] ${candidate.symbol} ${candidate.sources.join('+')} MC $${Math.round(candidate.mcUsd)} prescore ${ev.prescore} momentum ${ev.momentum.score} -> ${opened ? 'BUKA paper' : rec.reasons.join(',')} [shadow ${sh.sourceKind} jarakHigh60m ${sh.distanceFromHighPct == null ? 'tidak_terukur' : sh.distanceFromHighPct + '%'} topExKnown ${sh.rugcheck.topHolderExKnownPct ?? 'tidak_terukur'} dev ${sh.rugcheck.devPct ?? 'tidak_terukur'} score ${sh.rugcheck.scoreNormalised ?? sh.rugcheck.score ?? 'tidak_terukur'}]`);
     }
+    if (opened) funnel.opened += 1;
+    else if (block) countReject(block);
     if (opened) {
-      const pos = openPosition(state, candidate, ev, now);
+      const pos = openPosition(state, candidate, ev, Date.now());
+      if (!pos) { funnel.opened -= 1; continue; }
+      save(); // posisi tercatat sebelum quote lambat/gagal
       pos.jupiterEntry = await quoteLabel({
         mint, side: 'entry', sizeSol: pos.sizeSol,
         observedPriceUsd: candidate.priceUsd, now,
@@ -198,7 +232,9 @@ async function pollCandidates() {
 // Quote gagal/lambat tidak mengubah hasil paper yang sudah tercatat.
 async function closeWithQuote(pos, priceUsd, mcUsd, reason, now, stale = false) {
   const closed = closePosition(state, pos, priceUsd, mcUsd, reason, now);
+  if (!closed) return null; // sudah tertutup jalur lain, jangan dobel
   if (stale) closed.stalePrice = true;
+  save(); // hasil paper tercatat sebelum quote lambat/gagal
   closed.jupiterExit = await quoteLabel({
     mint: pos.mint, side: 'exit', sizeSol: pos.sizeSol,
     observedPriceUsd: closed.observedExitPriceUsd,
@@ -212,11 +248,13 @@ async function closeWithQuote(pos, priceUsd, mcUsd, reason, now, stale = false) 
 }
 
 async function pollPositions() {
+  const gen = stateGeneration;
   if (!state.open.length) return;
   const now = Date.now();
   // Pair entry diprioritaskan: harga posisi tidak berganti pool diam-diam.
   const preferred = new Map(state.open.map(p => [p.mint, p.pairAddress]));
   const enriched = await enrich(state.open.map(p => p.mint), null, preferred);
+  if (gen !== stateGeneration) return;
   for (const pos of [...state.open]) {
     const e = enriched.get(pos.mint);
     const overdue = now - pos.openedAt
@@ -227,7 +265,7 @@ async function pollPositions() {
       // terakhir (fill dijepit SL/TP) berlabel stale.
       if (overdue && pos.lastPriceUsd > 0) {
         const closed = await closeWithQuote(pos, pos.lastPriceUsd, pos.lastMcUsd, 'time_stop', now, true);
-        log(`[close] ${closed.symbol} time_stop STALE (tanpa harga sah) net ${closed.netPct.toFixed(2)}% PnL ${closed.pnlSol.toFixed(4)} SOL`);
+        if (closed) log(`[close] ${closed.symbol} time_stop STALE (tanpa harga sah) net ${closed.netPct.toFixed(2)}% PnL ${closed.pnlSol.toFixed(4)} SOL`);
       }
       continue;
     }
@@ -239,7 +277,7 @@ async function pollPositions() {
       journal({ type: 'price_suspect', mint: pos.mint, symbol: pos.symbol, reason: sanity.reason, ratio: sanity.ratio, priceUsd: e.priceUsd, mcUsd: e.mcUsd, pairAddress: e.pairAddress ?? null, entryPairAddress: pos.pairAddress ?? null });
       if (overdue && pos.lastPriceUsd > 0) {
         const closed = await closeWithQuote(pos, pos.lastPriceUsd, pos.lastMcUsd, 'time_stop', now, true);
-        log(`[close] ${closed.symbol} time_stop STALE (harga tersangka tak terkonfirmasi) net ${closed.netPct.toFixed(2)}% PnL ${closed.pnlSol.toFixed(4)} SOL`);
+        if (closed) log(`[close] ${closed.symbol} time_stop STALE (harga tersangka tak terkonfirmasi) net ${closed.netPct.toFixed(2)}% PnL ${closed.pnlSol.toFixed(4)} SOL`);
       }
       continue;
     }
@@ -251,7 +289,7 @@ async function pollPositions() {
     const d = exitDecision(pos, e.priceUsd, now);
     if (d.exit) {
       const closed = await closeWithQuote(pos, e.priceUsd, e.mcUsd, d.reason, now);
-      log(`[close] ${closed.symbol} ${closed.exitReason} net ${closed.netPct.toFixed(2)}% (observasi ${closed.observedPct.toFixed(2)}%) PnL ${closed.pnlSol.toFixed(4)} SOL`);
+      if (closed) log(`[close] ${closed.symbol} ${closed.exitReason} net ${closed.netPct.toFixed(2)}% (observasi ${closed.observedPct.toFixed(2)}%) PnL ${closed.pnlSol.toFixed(4)} SOL`);
     }
   }
   save();
@@ -259,6 +297,8 @@ async function pollPositions() {
 
 function resetData() {
   const feed = state.feed;
+  stateGeneration += 1;
+  feeClaims.clear();
   state = freshState();
   state.feed = feed;
   state.lastResetAt = Date.now();
@@ -325,7 +365,7 @@ async function smoke() {
       mint, symbol: e.symbol, priceUsd: e.priceUsd, mcUsd: e.mcUsd,
       liquidityUsd: e.liquidityUsd, volumeH1Usd: e.volumeH1Usd,
       pcM5: e.pcM5, pcH1: e.pcH1, buysH1: e.buysH1, sellsH1: e.sellsH1,
-      ageMin: Number.isFinite(ageBase) ? (now - ageBase) / 60_000 : null,
+      ageMin: Number.isFinite(ageBase) ? Math.max(0, (now - ageBase) / 60_000) : null,
       holdersProxy: undefined,
       sources: [...disc.sources], feeClaimSol: null,
     };
@@ -382,8 +422,13 @@ else {
     : '[jupiter] validasi quote mati (JUPITER_API_KEY kosong), bot jalan seperti sebelumnya');
   startFeeClaimStream(onFeeClaim);
   startMiniApp(() => state, resetData);
-  const cycle = async (fn, name) => { try { await fn(); } catch (e) { state.feed.lastError = `${name}: ${e.message}`; log(`[${name}] error:`, e.message); } };
-  await cycle(pollCandidates, 'poll');
-  setInterval(() => cycle(pollCandidates, 'poll'), CONFIG.pollSec * 1000);
-  setInterval(() => cycle(pollPositions, 'posisi'), CONFIG.positionPollSec * 1000);
+  // Semua siklus terserialisasi: poll kandidat dan posisi tidak pernah
+  // tumpang tindih (posisi dobel / close dobel / save race).
+  const runner = createCycleRunner((name, e) => {
+    state.feed.lastError = `${name}: ${e.message}`;
+    log(`[${name}] error:`, e.message);
+  });
+  await runner.run('poll', pollCandidates);
+  setInterval(() => runner.run('poll', pollCandidates), CONFIG.pollSec * 1000);
+  setInterval(() => runner.run('posisi', pollPositions), CONFIG.positionPollSec * 1000);
 }
