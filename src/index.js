@@ -48,8 +48,9 @@ function save() {
     renameSync(`${STATE_PATH}.tmp`, STATE_PATH);
   } catch (e) { log('[state] gagal simpan (bot lanjut):', e.message); }
 }
-// Label quote Jupiter: dicatat, tidak pernah memblokir/mengubah paper.
-// Key kosong -> skipped tanpa request, bot persis seperti sebelumnya.
+// Quote Jupiter adalah fill paper: entry gagal = posisi tidak
+// dibuka; exit gagal = posisi tetap terbuka dan di-retry poll
+// berikutnya. Key kosong -> skipped tanpa request, tidak ada entry.
 async function quoteLabel(args) {
   const label = await jupiterQuoteCheck(args);
   if (!label.skipped) {
@@ -69,7 +70,7 @@ function logQuote(symbol, label) {
   if (label.ok) {
     log(`[jupiter] ${symbol} ${label.side} selisih quote vs observasi ${label.diffPct >= 0 ? '+' : ''}${label.diffPct.toFixed(2)}% (router ${label.router || '-'}, impact ${label.priceImpactPct.toFixed(2)}%)`);
   } else {
-    log(`[jupiter] ${symbol} ${label.side} quote gagal (paper lanjut): ${label.error || label.skipped}`);
+    log(`[jupiter] ${symbol} ${label.side} quote gagal (${label.side === 'entry' ? 'posisi tidak dibuka' : 'exit di-retry, posisi tetap terbuka'}): ${label.error || label.skipped}`);
   }
 }
 function journal(entry) {
@@ -255,6 +256,27 @@ async function pollCandidates() {
         block = openBlockReason(state, mint, Date.now());
         opened = !block;
       }
+      if (opened) {
+        // Fill entry dari quote Jupiter, diambil sedekat mungkin ke
+        // pembukaan. Quote gagal/tidak sah/tanpa key = tidak membuka
+        // di harga observasi; alasan tercatat di sinyal/corong.
+        candidate.jupiterEntry = await quoteLabel({
+          mint, side: 'entry', sizeSol: CONFIG.sizeSol,
+          observedPriceUsd: candidate.priceUsd, now: Date.now(),
+        });
+        if (gen !== stateGeneration) return;
+        logQuote(candidate.symbol, candidate.jupiterEntry);
+        if (!candidate.jupiterEntry.ok) {
+          opened = false;
+          block = candidate.jupiterEntry.skipped === 'tanpa_key'
+            ? 'quote_entry_tanpa_key'
+            : candidate.jupiterEntry.skipped === 'cooldown'
+              ? 'quote_entry_cooldown' : 'quote_entry_gagal';
+        } else {
+          block = openBlockReason(state, mint, Date.now());
+          opened = !block;
+        }
+      }
       state.signalsToday += 1;
       const rec = {
         at: now, mint, symbol: candidate.symbol, sources: candidate.sources,
@@ -276,12 +298,7 @@ async function pollCandidates() {
     if (opened) {
       const pos = openPosition(state, candidate, ev, Date.now());
       if (!pos) { funnel.opened -= 1; continue; }
-      save(); // posisi tercatat sebelum quote lambat/gagal
-      pos.jupiterEntry = await quoteLabel({
-        mint, side: 'entry', sizeSol: pos.sizeSol,
-        observedPriceUsd: candidate.priceUsd, now,
-      });
-      logQuote(pos.symbol, pos.jupiterEntry);
+      save();
       journal({ type: 'open', ...pos });
     }
   }
@@ -289,23 +306,56 @@ async function pollCandidates() {
   save();
 }
 
-// Tutup paper persis seperti sebelumnya, lalu tempel label quote exit.
-// Quote gagal/lambat tidak mengubah hasil paper yang sudah tercatat.
+// Exit paper: pemicu dari harga observasi, fill dari quote Jupiter
+// menjual token amount entry persis. Quote gagal/tidak sah TIDAK
+// menutup posisi dengan harga karangan: posisi ditandai exitPending
+// dan di-retry tiap poll posisi. Satu-satunya penutupan tanpa quote
+// adalah terminalZero — quote tanpa rute (HTTP 400) berulang sampai
+// lewat hold maks + grace, token tidak bisa dijual, proceeds 0.
 async function closeWithQuote(pos, priceUsd, mcUsd, reason, now, stale = false) {
-  const closed = closePosition(state, pos, priceUsd, mcUsd, reason, now);
-  if (!closed) return null; // sudah tertutup jalur lain, jangan dobel
-  if (stale) closed.stalePrice = true;
-  save(); // hasil paper tercatat sebelum quote lambat/gagal
-  closed.jupiterExit = await quoteLabel({
+  if (!pos.tokenAmountRaw) {
+    // Posisi definisi lama sebelum fill quote: token amount tidak
+    // diketahui, exit jujur tidak bisa dihitung. Jangan mengarang;
+    // reset sampel wajib sesudah deploy definisi ini.
+    pos.exitPending = { reason, since: pos.exitPending?.since ?? now, attempts: pos.exitPending?.attempts ?? 0, error: 'posisi_lama_tanpa_quote_entry_reset_wajib', stale };
+    log(`[posisi] ${pos.symbol} exit tertahan: posisi lama tanpa quote entry, reset sampel wajib`);
+    return null;
+  }
+  const label = await quoteLabel({
     mint: pos.mint, side: 'exit', sizeSol: pos.sizeSol,
-    observedPriceUsd: closed.observedExitPriceUsd,
-    tokenAmount: pos.jupiterEntry?.ok ? pos.jupiterEntry.tokenAmount : null,
-    tokenAmountRaw: pos.jupiterEntry?.ok ? pos.jupiterEntry.tokenAmountRaw ?? null : null,
+    observedPriceUsd: priceUsd,
+    tokenAmount: pos.tokenAmount ?? null,
+    tokenAmountRaw: pos.tokenAmountRaw,
     entryPriceUsd: pos.entryPriceUsd, now,
   });
-  logQuote(closed.symbol, closed.jupiterExit);
-  journal({ type: 'close', ...closed });
-  return closed;
+  logQuote(pos.symbol, label);
+  if (label.ok) {
+    const closed = closePosition(state, pos, priceUsd, mcUsd, reason, now, label);
+    if (closed && stale) closed.stalePrice = true;
+    if (closed) { save(); journal({ type: 'close', ...closed }); }
+    return closed;
+  }
+  const attempts = (pos.exitPending?.attempts ?? 0) + 1;
+  const since = pos.exitPending?.since ?? now;
+  pos.exitPending = { reason, since, attempts, error: label.error || label.skipped || 'quote_exit_gagal', stale };
+  const overdue = now - pos.openedAt >= (CONFIG.maxHoldMin + CONFIG.staleExitGraceMin) * 60_000;
+  if (label.status === 400 && attempts >= 3 && overdue) {
+    const fill = {
+      side: 'exit', at: now, source: 'jupiter_quote', ok: false,
+      terminalZero: true, proceedsSol: 0, attempts,
+      error: 'quote exit tanpa rute berulang melewati grace; proceeds 0',
+    };
+    const closed = closePosition(state, pos, priceUsd, mcUsd, reason, now, fill);
+    if (closed) {
+      closed.stalePrice = stale;
+      closed.quoteExitTerminalZero = true;
+      save(); journal({ type: 'close', ...closed });
+      log(`[close] ${closed.symbol} ${reason} TANPA RUTE quote exit x${attempts}, proceeds 0 net ${closed.netPct.toFixed(2)}% PnL ${closed.pnlSol.toFixed(4)} SOL`);
+    }
+    return closed;
+  }
+  journal({ type: 'exit_pending', mint: pos.mint, symbol: pos.symbol, reason, attempts, error: pos.exitPending.error });
+  return null;
 }
 
 async function pollPositions() {
@@ -320,17 +370,24 @@ async function pollPositions() {
     const e = enriched.get(pos.mint);
     const overdue = now - pos.openedAt
       >= (CONFIG.maxHoldMin + CONFIG.staleExitGraceMin) * 60_000;
+    if (pos.exitPending) {
+      // Pemicu exit sudah menyala, quote sebelumnya gagal: retry
+      // quote tiap poll. Harga observasi segar dipakai untuk sanity
+      // selisih bila ada; bila tidak, harga sah terakhir.
+      const price = e?.priceUsd || pos.lastPriceUsd || pos.entryPriceUsd;
+      const closed = await closeWithQuote(pos, price, e?.mcUsd ?? pos.lastMcUsd,
+        pos.exitPending.reason, now, pos.exitPending.stale);
+      if (closed) log(`[close] ${closed.symbol} ${closed.exitReason} net ${closed.netPct.toFixed(2)}% (observasi ${closed.observedPct.toFixed(2)}%, proceeds ${closed.proceedsSol.toFixed(4)} SOL) PnL ${closed.pnlSol.toFixed(4)} SOL`);
+      continue;
+    }
     if (!e?.priceUsd) {
-      // Harga basi: jangan exit buta, tapi juga jangan menggantung
-      // melewati hold maks tanpa batas. Lewat grace, tutup di harga sah
-      // terakhir (fill dijepit SL/TP) berlabel stale.
+      // Tanpa harga observasi: pemicu tidak bisa dinilai. Lewat hold
+      // maks + grace, exit time-stop dicoba lewat quote (fill tetap
+      // proceeds quote, bukan harga karangan) berlabel stale.
       if (overdue) {
-        // Tanpa harga sah melewati grace: jangan tutup di harga sah
-        // terakhir (token hilang/rug bisa terlihat impas). Fill
-        // konservatif di level SL, berlabel stale.
-        const slPrice = pos.entryPriceUsd * (1 + CONFIG.slPct / 100);
-        const closed = await closeWithQuote(pos, slPrice, pos.entryMcUsd * (1 + CONFIG.slPct / 100), 'sl', now, true);
-        if (closed) log(`[close] ${closed.symbol} sl STALE (tanpa harga sah) net ${closed.netPct.toFixed(2)}% PnL ${closed.pnlSol.toFixed(4)} SOL`);
+        const closed = await closeWithQuote(pos, pos.lastPriceUsd || pos.entryPriceUsd,
+          pos.lastMcUsd, 'time_stop', now, true);
+        if (closed) log(`[close] ${closed.symbol} time_stop STALE net ${closed.netPct.toFixed(2)}% (proceeds ${closed.proceedsSol.toFixed(4)} SOL) PnL ${closed.pnlSol.toFixed(4)} SOL`);
       }
       continue;
     }
@@ -341,21 +398,21 @@ async function pollPositions() {
       log(`[posisi] ${pos.symbol} harga tersangka ditahan (${sanity.reason}, rasio ${sanity.ratio?.toFixed(2)}x, pair ${e.pairAddress || '-'} vs entry ${pos.pairAddress || '-'})`);
       journal({ type: 'price_suspect', mint: pos.mint, symbol: pos.symbol, reason: sanity.reason, ratio: sanity.ratio, priceUsd: e.priceUsd, mcUsd: e.mcUsd, pairAddress: e.pairAddress ?? null, entryPairAddress: pos.pairAddress ?? null });
       if (overdue) {
-        const slPrice = pos.entryPriceUsd * (1 + CONFIG.slPct / 100);
-        const closed = await closeWithQuote(pos, slPrice, pos.entryMcUsd * (1 + CONFIG.slPct / 100), 'sl', now, true);
-        if (closed) log(`[close] ${closed.symbol} sl STALE (harga tersangka tak terkonfirmasi) net ${closed.netPct.toFixed(2)}% PnL ${closed.pnlSol.toFixed(4)} SOL`);
+        const closed = await closeWithQuote(pos, pos.lastPriceUsd || pos.entryPriceUsd,
+          pos.lastMcUsd, 'time_stop', now, true);
+        if (closed) log(`[close] ${closed.symbol} time_stop STALE (harga tersangka tak terkonfirmasi) net ${closed.netPct.toFixed(2)}% (proceeds ${closed.proceedsSol.toFixed(4)} SOL) PnL ${closed.pnlSol.toFixed(4)} SOL`);
       }
       continue;
     }
     if (sanity.reason === 'lonjakan_terkonfirmasi') {
-      log(`[posisi] ${pos.symbol} gerak harga terkonfirmasi dua poll, diterima; fill TP dibatasi level aturan, SL/trailing mengikuti observasi`);
+      log(`[posisi] ${pos.symbol} gerak harga terkonfirmasi dua poll, diterima sebagai pemicu; fill dari quote exit`);
     }
     pos.lastPriceUsd = e.priceUsd;
     if (e.mcUsd && !sanity.mcSuspect) pos.lastMcUsd = e.mcUsd;
     const d = exitDecision(pos, e.priceUsd, now);
     if (d.exit) {
       const closed = await closeWithQuote(pos, e.priceUsd, e.mcUsd, d.reason, now);
-      if (closed) log(`[close] ${closed.symbol} ${closed.exitReason} net ${closed.netPct.toFixed(2)}% (observasi ${closed.observedPct.toFixed(2)}%) PnL ${closed.pnlSol.toFixed(4)} SOL`);
+      if (closed) log(`[close] ${closed.symbol} ${closed.exitReason} net ${closed.netPct.toFixed(2)}% (observasi ${closed.observedPct.toFixed(2)}%, proceeds ${closed.proceedsSol.toFixed(4)} SOL) PnL ${closed.pnlSol.toFixed(4)} SOL`);
     }
   }
   save();
@@ -394,9 +451,19 @@ async function demo() {
   });
   console.log('[demo] evaluasi', ev.pass, 'prescore', ev.prescore, 'momentum', ev.momentum);
   console.log('[demo] shadow', c.shadow.sourceKind, 'jarakHigh60m', c.shadow.distanceFromHighPct + '%', c.shadow.distanceBand, 'momentum', c.shadow.momentumBand);
+  // Demo memakai quote sintetis: entry 0,05 SOL -> 1.000 token,
+  // exit jual 1.000 token -> 0,075 SOL (gross +50%, net +49%
+  // sesudah biaya sisa 1%).
+  c.jupiterEntry = {
+    ok: true, side: 'entry', tokenAmount: 1000, tokenAmountRaw: '1000000000',
+    decimals: 6, impliedPriceUsd: c.priceUsd, diffPct: 0,
+  };
   const pos = openPosition(s, c, ev);
   const d = exitDecision(pos, c.priceUsd * 1.55);
-  const closed = closePosition(s, pos, c.priceUsd * 1.55, 77_500, d.reason);
+  const closed = closePosition(s, pos, c.priceUsd * 1.55, 77_500, d.reason, Date.now(), {
+    ok: true, side: 'exit', proceedsSol: 0.075,
+    impliedPriceUsd: c.priceUsd * 1.5, diffPct: -3.2,
+  });
   console.log('[demo] close', closed.exitReason, 'net', closed.netPct.toFixed(2) + '%', 'PnL', closed.pnlSol.toFixed(4), 'SOL');
   if (!ev.pass || closed.exitReason !== 'tp') process.exit(1);
   console.log('[demo] PASS');
@@ -487,8 +554,8 @@ else if (mode === '--smoke') { await smoke(); }
 else {
   log(`[overlap] PAPER dipaksa, tanpa jalur live. MC $${CONFIG.mcMinUsd}-${CONFIG.mcMaxUsd}, umur <=${CONFIG.maxAgeMin}m, size ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions} posisi, TP +${CONFIG.tpPct}% SL ${CONFIG.slPct}% trailing +${CONFIG.trailingActivatePct}%/${CONFIG.trailingTrailPct}% hold maks ${CONFIG.maxHoldMin}m`);
   log(CONFIG.jupiterQuoteEnabled
-    ? '[jupiter] kategori toptrending terlalu mapan (0/100 umur <=1jam): trending Gecko kembali sumber utama, Jupiter recent+watchlist sumber tambahan berlabel recent_jupiter (hanya token masuk pita umur/MC/likuiditas Degen) + validasi quote; universe berubah sejak deploy ini, sinyal sebelum/sesudah tidak dicampur tanpa label'
-    : '[jupiter] JUPITER_API_KEY kosong: trending GeckoTerminal sumber utama (label trending_gecko), recent Jupiter dan validasi quote mati');
+    ? '[jupiter] fill paper dari quote Jupiter AKTIF: entry menyimpan token amount quote, exit PnL dari proceeds quote, DexScreener hanya pemicu TP/SL/trailing/time-stop, biaya sisa 1% (fee pool/impact sudah di quote); definisi fill berubah sejak deploy ini, RESET sampel wajib, jangan campur sampel lama'
+    : '[jupiter] JUPITER_API_KEY kosong: fill quote mati, posisi TIDAK dibuka (tidak ada fill harga observasi)');
   startFeeClaimStream(onFeeClaim);
   startMiniApp(() => state, resetData);
   // Semua siklus terserialisasi: poll kandidat dan posisi tidak pernah

@@ -38,12 +38,12 @@ export function funnelText(f) {
 export function jupiterText(state) {
   const q = quoteStats(state);
   if (!CONFIG.jupiterQuoteEnabled && !q.checks) {
-    return 'Quote Jupiter: mati (JUPITER_API_KEY kosong), label validasi fill tidak dicatat';
+    return 'Fill quote Jupiter: mati (JUPITER_API_KEY kosong), posisi tidak dibuka tanpa quote entry';
   }
   if (!q.ok) {
-    return `Quote Jupiter: aktif, ${q.checks} cek, ${q.failed} gagal, belum ada selisih terukur (label pembanding fill, bukan PnL)`;
+    return `Fill quote Jupiter: aktif, ${q.checks} cek, ${q.failed} gagal, belum ada fill terukur`;
   }
-  return `Quote Jupiter: ${q.ok} cek sah (entry ${q.entryChecks}, exit ${q.exitChecks}), ${q.failed} gagal${q.invalid ? `, ${q.invalid} tidak sah tidak dihitung` : ''} · selisih quote vs observasi rata-rata ${pct(q.avgDiffPct)} (abs ${pct(q.avgAbsDiffPct)}) · entry ${pct(q.avgEntryDiffPct)} · exit ${pct(q.avgExitDiffPct)} · biaya quote rata-rata ${pct(q.avgQuoteCostPct)} (label pembanding fill, bukan PnL)`;
+  return `Fill quote Jupiter: ${q.ok} fill sah (entry ${q.entryChecks}, exit ${q.exitChecks}), ${q.failed} gagal${q.invalid ? `, ${q.invalid} tidak sah ditolak` : ''} · selisih quote vs observasi pemicu rata-rata ${pct(q.avgDiffPct)} (abs ${pct(q.avgAbsDiffPct)}) · entry ${pct(q.avgEntryDiffPct)} · exit ${pct(q.avgExitDiffPct)} · PnL dari proceeds quote`;
 }
 
 // Ringkasan label shadow: hasil trade tertutup sah dipecah per sumber,
@@ -79,7 +79,7 @@ export function summaryText(state, ts = Date.now()) {
     jupiterText(state),
     ...shadowText(state),
     `Kesiapan live: ${readiness(state).status} (kriteria buatan kita, bukan janji profit)`,
-    `Catatan: paper, net sesudah biaya model ${CONFIG.costPct}%, exit TP +${CONFIG.tpPct}%/SL ${CONFIG.slPct}%/trailing/hold maks ${CONFIG.maxHoldMin} menit, bukan uang sungguhan.`,
+    `Catatan: paper fill quote Jupiter (entry token amount quote, exit proceeds quote; DexScreener hanya pemicu), net sesudah biaya sisa ${CONFIG.quoteResidualCostPct}% untuk jaringan/deviasi eksekusi (fee pool/impact sudah di quote), exit TP +${CONFIG.tpPct}%/SL ${CONFIG.slPct}%/trailing/hold maks ${CONFIG.maxHoldMin} menit, bukan uang sungguhan.`,
   ].join('\n');
 }
 
@@ -148,8 +148,9 @@ function shGroup(label,x){return label+' n='+x.n+' exp '+pc(x.expectancyPct)+' W
 // Label quote tidak masuk akal (termasuk label lama sebelum sanity)
 // tidak ditampilkan sebagai angka selisih.
 function qLine(l,side){if(!l)return '';
- if(l.ok&&l.diffPct>-95&&l.diffPct<1900)return '<br>quote Jupiter '+side+' selisih '+pc(l.diffPct);
- if(l.invalid||(l.ok&&!(l.diffPct>-95&&l.diffPct<1900)))return '<br>quote Jupiter '+side+' tidak sah (selisih tidak masuk akal, tidak dihitung)';
+ if(l.terminalZero)return '<br>fill quote Jupiter exit TANPA RUTE berulang, proceeds 0';
+ if(l.ok&&(l.rugQuote||(l.diffPct>-95&&l.diffPct<1900)))return '<br>fill quote Jupiter '+side+' selisih vs observasi '+pc(l.diffPct)+(l.rugQuote?' (rug, proceeds nyaris nol)':'')+(side==='exit'&&l.proceedsSol!=null?' · proceeds '+f(l.proceedsSol)+' SOL':'')+(side==='entry'&&l.tokenAmount!=null?' · token '+f(l.tokenAmount,2):'');
+ if(l.invalid||(l.ok&&!(l.diffPct>-95&&l.diffPct<1900)))return '<br>quote Jupiter '+side+' tidak sah, fill ditolak';
  return '<br>quote Jupiter '+side+' gagal: '+esc(l.error||l.skipped||'-')}
 function render(){ if(!data)return; const s=data.stats;
  document.getElementById('dash').innerHTML='<div class="grid">'
@@ -188,7 +189,7 @@ function render(){ if(!data)return; const s=data.stats;
    +'<br><small>'+data.readiness.note+'</small></div>'
  +'<h3>Posisi terbuka</h3>'+(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.sources.join('+'))
    +' · MC entry $'+Math.round(p.entryMcUsd).toLocaleString()+' → $'+Math.round(p.lastMcUsd).toLocaleString()
-   +' · <span class="'+cls(p.pctNow)+'">'+pc(p.pctNow)+'</span> · umur '+p.ageSec+'dtk</div>').join('')||'<div class="row">belum ada</div>')
+   +' · <span class="'+cls(p.pctNow)+'">'+pc(p.pctNow)+'</span> · umur '+p.ageSec+'dtk'+(p.exitPending?' · <span class="neg">exit pending quote ('+esc(p.exitPending.reason)+', coba '+p.exitPending.attempts+'x)</span>':'')+'</div>').join('')||'<div class="row">belum ada</div>')
  ;
  document.getElementById('orders').innerHTML='<h3>Open</h3>'
  +(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.mint)+'<br>sumber '+esc(p.sources.join('+'))

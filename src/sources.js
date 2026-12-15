@@ -11,7 +11,7 @@ import { jupiterEnabled } from './jupiter.js';
 //    dan tidak dipakai discovery. Jupiter dipakai sebagai sumber
 //    tambahan recent_jupiter (recent + watchlist + search refresh,
 //    hanya token yang sudah masuk pita umur/MC/likuiditas Degen yang
-//    jadi kandidat) + validasi quote. Label per sumber dibedakan
+//    jadi kandidat) + fill quote entry/exit. Label per sumber dibedakan
 //    supaya sampel bisa dipecah; universe berubah lagi sejak deploy
 //    ini dari trending_jupiter (yang lolos 0) kembali ke Gecko.
 // 3. graduated  — GeckoTerminal new pools di PumpSwap (pool baru = baru migrasi).

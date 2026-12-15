@@ -12,8 +12,8 @@ diberi skor momentum aturan terukur, lalu posisi paper dibuka dengan
 exit mekanis.
 
 Sumber sinyal sendiri. Key Jupiter yang sudah ada di `.env` VPS
-dipakai untuk sumber tambahan recent + label validasi quote; tanpa
-key itu bot jalan dari trending GeckoTerminal saja:
+dipakai untuk sumber tambahan recent + fill quote entry/exit; tanpa
+key itu tidak ada fill jujur dan posisi tidak dibuka:
 
 1. **fee_claim** — event distribusi fee pump.fun dibaca on-chain lewat
    `logsSubscribe` program pump + PumpSwap di RPC publik
@@ -82,7 +82,7 @@ tidak dihitung `holder_tidak_terukur` di corong.
 | TP / SL / trailing / hold maks | +50% / -20% / aktif +10% trail 8% / 30 menit | Degen |
 | Fee claim min | 2 SOL | bawaan kode Kaiser.charon |
 | Overlap | komponen skor terbesar | desain Charon |
-| Biaya model | 2% round-trip | buatan kita (Degen memakai quote Jupiter) |
+| Biaya sisa quote | 1% round-trip | buatan kita: fee jaringan/priority + deviasi eksekusi; fee pool/impact/router sudah di amount quote, biaya model lama 2% tidak dikurangkan lagi |
 | Modal paper / batas rugi harian / cooldown | 0,5 SOL / 0,15 SOL / 30 menit | buatan kita |
 | Jendela overlap | 30 menit | buatan kita |
 
@@ -109,7 +109,7 @@ DIPERTIMBANGKAN** beserta status tiap kriteria. Kriteria ini buatan
 kita, bukan janji profit:
 
 - sampel >= 100 trade tertutup
-- expectancy positif sesudah biaya model
+- expectancy positif sesudah biaya sisa quote
 - expectancy tetap positif tanpa 3 trade terbaik
 - trade tersebar di >= 3 dari 4 sesi WIB
 - rentang sampel >= 3 hari
@@ -139,8 +139,8 @@ npm start         # bot + Mini App
 Tanpa dependensi npm. Node >= 20 (WebSocket dan fetch bawaan).
 
 State di `data/state.json` (atomik), jurnal sinyal/order di
-`data/overlap.jsonl`. Harga posisi dicek tiap 30 detik via DexScreener;
-harga basi tidak dipakai untuk exit buta.
+`data/overlap.jsonl`. Harga observasi posisi dicek tiap 30 detik via
+DexScreener sebagai pemicu exit; fill-nya quote Jupiter.
 
 ## Integritas harga posisi (perbaikan 15 Des 2026)
 
@@ -164,70 +164,69 @@ Perbaikannya, tanpa mengubah ambang strategi:
   menghindar dari SL). MC yang menyiratkan supply jauh beda
   dari entry (FDV vs MC/pair lain) ditandai tersangka dan tidak
   dipakai; exit MC diturunkan dari entry MC.
-- Fill exit konservatif terhadap latensi poll: TP tepat +50% (sisi
-  untung tidak menggelembung), tetapi SL/trailing mengikuti harga
-  observasi pertama yang melewati levelnya — gap ke -60% tercatat
-  -60%, bukan -20% persis, karena tidak ada order stop di DEX.
-  Harga entry di-refresh dari pair yang sama dan dievaluasi ulang
-  tepat sebelum posisi dibuka; harga awal siklus yang basi tidak
-  dipakai membuka posisi.
-- Trade lama yang hasilnya di luar aturan exit (net > +48% sesudah
-  biaya model, mis. G20 +11.929%) ditandai **KORUP** saat state
-  dimuat, dikeluarkan dari saldo, expectancy, dan indikator
-  kesiapan live, tetap terlihat berlabel di Orders. Kerugian gap
-  sampai -100% adalah sah, bukan korup. Sampel tercemar tidak
-  perlu reset manual; posisi terbuka yang sah lanjut, dan lewat
-  hold maks + 5 menit tanpa harga sah posisi ditutup konservatif
-  di level SL berlabel stale, bukan di harga sah terakhir.
+- Harga observasi hanya pemicu TP/SL/trailing/time-stop. Fill exit
+  adalah proceeds quote Jupiter menjual token amount entry persis,
+  jadi gap/rug tercatat sebesar SOL yang benar-benar bisa keluar,
+  bukan level aturan dan bukan harga observasi. Harga entry
+  di-refresh dari pair yang sama dan dievaluasi ulang tepat sebelum
+  quote entry diambil; harga awal siklus yang basi tidak dipakai.
+- Trade lama yang hasilnya di luar aturan exit lama (net > +48%,
+  mis. G20 +11.929%) ditandai **KORUP** saat state dimuat. Trade
+  fill quote divalidasi aritmetika proceeds-nya, bukan dibatasi
+  level TP observasi. **Reset sampel wajib sesudah deploy definisi
+  fill quote ini**: sampel lama definisi harga observasi tidak boleh
+  dicampur, dan posisi terbuka lama tanpa token amount quote tidak
+  bisa ditutup jujur.
 
 
-## Validasi quote Jupiter (label pembanding fill)
+## Fill quote Jupiter (entry/exit paper)
 
-Bila `JUPITER_API_KEY` terisi di `.env` VPS (ditulis user sendiri,
-tidak pernah masuk repo/chat/log), setiap posisi paper yang dibuka dan
-ditutup ditempeli label quote Jupiter: GET Swap API v2 `/order` **tanpa
-taker** (quote saja, `transaction=null`) untuk size yang sama, lalu
-selisih harga implisit quote vs harga observasi paper dicatat di
-jurnal, Orders, dan keterangan ringkas Mini App (rata-rata selisih
-entry/exit, biaya quote, jumlah gagal).
+`JUPITER_API_KEY` di `.env` VPS (ditulis user sendiri, tidak pernah
+masuk repo/chat/log) wajib untuk membuka posisi. Entry: GET Swap
+API v2 `/order` **tanpa taker** (quote saja, `transaction=null`)
+SOL -> mint sebesar size; posisi menyimpan token amount raw persis
+dari quote itu. Exit: pemicu TP/SL/trailing/time-stop dari harga
+observasi DexScreener pair entry, lalu quote mint -> SOL menjual
+token amount yang sama persis. **PnL = proceeds SOL quote exit vs
+size SOL entry, dikurangi biaya sisa 1%** [buatan kita] untuk fee
+jaringan/priority dua transaksi, transaksi gagal, dan deviasi
+eksekusi dari quote indikatif. Fee pool, price impact, dan fee
+router sudah tercermin di amount quote, jadi biaya model lama 2%
+tidak dikurangkan lagi (dobel).
 
 Ini **bukan jalur live/swap**: tidak ada execute, signing, wallet,
-atau private key, dan labelnya tidak mengubah strategi, ambang, harga
-entry/exit paper, PnL, expectancy, atau indikator kesiapan live.
-Tujuannya jujur mengukur apakah harga observasi DexScreener/
-GeckoTerminal yang dipakai paper realistis terhadap harga yang
-benar-benar bisa dieksekusi, termasuk price impact dan fee quote
-(token <24 jam kena fee platform Jupiter lebih tinggi). Kegagalan
-quote (termasuk 401/429, lalu cooldown 10 menit) dicatat dan tidak
-memblokir posisi paper. Key kosong = fitur mati total; quote keyless
-Jupiter sengaja tidak dipakai supaya perilaku tanpa key tidak berubah.
+atau private key. Quote tetap indikatif: swap sungguhan bisa gagal,
+telat masuk blok, atau terisi lebih buruk dalam toleransi slippage.
 
-Pasang di VPS:
+Jalur aman quote gagal:
 
-```bash
-cd ~/ov
-printf 'JUPITER_API_KEY=' > .env
-# tempel key sesudah tanda = di editor/terminal VPS sendiri, simpan,
-# jangan tampilkan ke chat/screenshot
-chmod 600 .env
-pm2 restart overlap
-pm2 logs overlap --lines 50 --nostream
-```
+- Entry quote gagal/tidak sah/cooldown/tanpa key: posisi **tidak
+  dibuka**, alasan `quote_entry_*` tercatat di sinyal/corong.
+  Tidak ada fill harga observasi sebagai cadangan.
+- Exit quote gagal/tidak sah: posisi **tetap terbuka** berlabel
+  `exitPending`, di-retry tiap poll posisi 30 detik. Tidak ditutup
+  dengan harga karangan.
+- Exit quote tanpa rute (HTTP 400) berulang >= 3 kali dan sudah
+  lewat hold maks + grace 5 menit: ditutup proceeds 0 berlabel
+  terminal tanpa rute (token tidak bisa dijual; net -101% termasuk
+  biaya sisa). Error sementara (429/401/jaringan) tidak pernah
+  memicu penutupan nol ini.
+- Exit proceeds nyaris nol (selisih <= -95% vs observasi) adalah
+  rug sah dari amount quote dan tercatat sebagai kerugian, bukan
+  ditolak sanity. Selisih liar lain (entry di luar -95% s.d.
+  +1900%, exit jauh di atas observasi) ditolak sebagai fill tidak
+  masuk akal [buatan kita].
 
-Log startup harus memuat `[jupiter] validasi quote AKTIF`. Sampel
-paper tidak perlu reset: label hanya menempel pada posisi/trade
-berikutnya, definisi strategi dan PnL tidak berubah.
+Harga implisit diturunkan dari amount quote (token/SOL) × harga SOL
+untuk sanity/label selisih, bukan dari `inUsdValue`/`outUsdValue`
+Jupiter — valuasi USD token baru/illiquid bisa sampah (kasus Ninof
+2026-12-15). PnL sendiri murni SOL/SOL dari amount, tidak melewati
+harga USD/desimal.
 
-Harga implisit diturunkan dari amount quote (token/SOL) × harga SOL,
-bukan dari `inUsdValue`/`outUsdValue` Jupiter — valuasi USD token
-baru/illiquid di sisi Jupiter bisa sampah (kasus Ninof 2026-12-15:
-exit terbaca −99,97% padahal TP sah). Jumlah token exit memakai raw
-amount persis dari quote entry. Selisih di luar −95% s.d. +1900%
-[buatan kita] ditandai tidak sah: tidak ditampilkan sebagai angka
-selisih dan tidak masuk agregat, termasuk label lama sebelum sanity
-ini ada, jadi agregat lama bersih tanpa reset data. Entry +11,50%
-seperti Ninof tetap sah — harga observasi yang basi memang bisa
-berjarak sejauh itu dari quote.
+Deploy definisi ini: `git pull`, restart, lalu **reset data dari
+Mini App (ketik RESET) sebelum membaca sampel apa pun**. Sampel
+sebelumnya (fill harga observasi + biaya model 2%) adalah definisi
+berbeda dan tidak boleh dicampur dengan sampel fill quote.
 
 ## Label shadow (dicatat saja, bukan gerbang)
 
@@ -310,8 +309,9 @@ sebagai belum berlabel. Kelompok dengan n < 30 diberi peringatan
 sampel kecil — angka shadow bukan bukti dan tidak boleh dijadikan
 gerbang sebelum kelompoknya cukup besar dan polanya konsisten.
 
-Sampel paper tidak perlu reset: definisi strategi dan PnL tidak
-berubah, label hanya menempel pada sinyal/posisi/trade berikutnya.
+Label shadow sendiri tidak mengubah definisi PnL; reset wajib pada
+deploy fill quote di atas adalah karena definisi fill berubah,
+bukan karena label shadow.
 
 ## Audit menyeluruh 2026-12-15
 

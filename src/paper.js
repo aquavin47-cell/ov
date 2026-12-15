@@ -2,7 +2,10 @@ import { CONFIG } from './config.js';
 import { quoteDiffSane } from './jupiter.js';
 
 // Mesin paper murni: tidak ada wallet, tidak ada private key, tidak ada
-// jalur live. Harga masuk/keluar dari DexScreener, biaya model CONFIG.costPct.
+// jalur live. Fill entry/exit dari amount quote Jupiter (SOL masuk,
+// token amount persis, SOL keluar); harga observasi DexScreener hanya
+// pemicu TP/SL/trailing/time-stop. Biaya sisa CONFIG.quoteResidualCostPct
+// untuk fee jaringan/deviasi eksekusi yang belum ada di quote.
 
 export function wibDay(ts = Date.now()) {
   return new Date(ts).toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
@@ -49,10 +52,24 @@ export function openPosition(state, c, ev, ts = Date.now(), cfg = CONFIG) {
   // boleh dilewati, apa pun jalur pemanggilnya. null = tidak dibuka.
   if (state.open.some(p => p.mint === c.mint)) return null;
   if (state.open.length >= cfg.maxPositions) return null;
+  // Fill entry wajib quote Jupiter sah dengan token amount persis.
+  // Tanpa itu tidak ada posisi: membuka di harga observasi adalah
+  // definisi lama yang menggelembungkan sampel.
+  const entryQuote = c.jupiterEntry;
+  if (!entryQuote?.ok || !entryQuote.tokenAmountRaw
+    || !(entryQuote.tokenAmount > 0) || entryQuote.amountEstimated) return null;
   const pos = {
     id: `${ts}-${c.mint.slice(0, 6)}`,
     mint: c.mint, symbol: c.symbol || c.mint.slice(0, 6),
+    // entryPriceUsd = harga observasi pemicu exit; harga fill entry
+    // adalah entryQuotePriceUsd dan token amount di bawah.
     entryPriceUsd: c.priceUsd, entryMcUsd: c.mcUsd,
+    fillMode: 'jupiter_quote',
+    entryQuotePriceUsd: entryQuote.impliedPriceUsd ?? null,
+    tokenAmount: entryQuote.tokenAmount,
+    tokenAmountRaw: String(entryQuote.tokenAmountRaw),
+    tokenDecimals: entryQuote.decimals ?? null,
+    jupiterEntry: entryQuote,
     lastPriceUsd: c.priceUsd, lastMcUsd: c.mcUsd,
     sizeSol: cfg.sizeSol, openedAt: ts,
     sources: [...new Set(c.sources || [])],
@@ -132,14 +149,10 @@ export function assessPrice(pos, priceUsd, mcUsd, ts = Date.now(), cfg = CONFIG)
   return { accepted: false, suspect: true, reason: pos.suspectReason, ratio, mcSuspect };
 }
 
-// Level fill exit yang konservatif terhadap latensi poll bot sendiri.
-// TP tercatat tepat +tpPct walau poll melihat +11.929% (kasus G20):
-// sisi untung tidak pernah menggelembung. Sebaliknya SL/trailing
-// BUKAN order stop di DEX; bot baru menjual saat poll 30 detik
-// melihatnya, jadi bila harga pertama terlihat sudah -60%, fill
-// paper adalah observasi -60%, bukan -20% persis. Mengasumsikan
-// fill persis level SL/trailing menggelembungkan expectancy.
-// Time-stop memakai observasi, dijepit hanya di sisi TP.
+// Level pemicu observasi, BUKAN fill. Fill exit adalah proceeds
+// quote Jupiter menjual token amount entry; angka ini hanya
+// mencatat seberapa jauh observasi melewati level aturan saat
+// pemicu menyala (audit latensi poll).
 export function exitFillPct(pos, reason, observedPct, cfg = CONFIG) {
   if (reason === 'tp') return cfg.tpPct;
   if (reason === 'sl') return Math.min(cfg.slPct, observedPct);
@@ -147,9 +160,9 @@ export function exitFillPct(pos, reason, observedPct, cfg = CONFIG) {
   return Math.min(cfg.tpPct, observedPct);
 }
 
-// Keputusan exit untuk satu posisi pada harga sekarang yang SUDAH lolos
-// assessPrice. Mengembalikan { exit, reason, pct, fillPct } — pct
-// observasi, fillPct level aturan tempat PnL dicatat.
+// Keputusan exit untuk satu posisi pada harga observasi yang SUDAH
+// lolos assessPrice. Mengembalikan { exit, reason, pct, fillPct } —
+// pct/fillPct observasi pemicu; PnL ditentukan quote exit.
 export function exitDecision(pos, priceUsd, ts = Date.now(), cfg = CONFIG) {
   const pct = (priceUsd / pos.entryPriceUsd - 1) * 100;
   pos.peakPct = Math.max(pos.peakPct, pct);
@@ -163,20 +176,37 @@ export function exitDecision(pos, priceUsd, ts = Date.now(), cfg = CONFIG) {
   return { exit: true, reason, pct, fillPct: exitFillPct(pos, reason, pct, cfg) };
 }
 
-export function closePosition(state, pos, priceUsd, mcUsd, reason, ts = Date.now(), cfg = CONFIG) {
+export function closePosition(state, pos, priceUsd, mcUsd, reason, ts = Date.now(), fill = null, cfg = CONFIG) {
   // Idempoten: posisi yang sudah tidak terbuka (mis. tertutup siklus
   // lain/reset) tidak ditutup lagi — PnL tidak boleh dobel.
   if (!state.open.some(p => p.id === pos.id)) return null;
+  // Fill wajib quote exit sah (proceeds SOL dari menjual token amount
+  // entry persis), atau terminalZero: quote berulang kali tanpa rute
+  // melewati grace, token tidak bisa dijual, proceeds 0 adalah batas
+  // bawah jujur, bukan harga karangan yang menguntungkan. Tanpa fill
+  // posisi tetap terbuka dan pemanggil menjadwalkan retry.
+  const terminalZero = fill?.terminalZero === true;
+  if (!terminalZero && (!fill?.ok || !Number.isFinite(fill.proceedsSol) || fill.proceedsSol < 0
+    || fill.amountEstimated)) return null;
+  const proceedsSol = terminalZero ? 0 : fill.proceedsSol;
   const observedPct = (priceUsd / pos.entryPriceUsd - 1) * 100;
-  const grossPct = exitFillPct(pos, reason, observedPct, cfg);
-  const netPct = grossPct - cfg.costPct;
+  // Gross = return SOL quote sebelum biaya sisa; fee pool/impact/
+  // router sudah di dalam amount quote. Net mengurangi hanya biaya
+  // sisa jaringan/deviasi eksekusi, bukan biaya model lama 2%.
+  const grossPct = (proceedsSol / pos.sizeSol - 1) * 100;
+  const residualCostPct = cfg.quoteResidualCostPct;
+  const netPct = grossPct - residualCostPct;
   const pnlSol = pos.sizeSol * netPct / 100;
+  const exitPriceUsd = terminalZero ? 0 : (fill.impliedPriceUsd ?? null);
   const closed = {
     ...pos,
-    // Harga/MC exit tercatat pada level aturan; observasi liar disimpan
-    // terpisah untuk audit, tidak masuk PnL.
-    exitPriceUsd: pos.entryPriceUsd * (1 + grossPct / 100),
-    exitMcUsd: pos.entryMcUsd > 0 ? pos.entryMcUsd * (1 + grossPct / 100) : (mcUsd ?? null),
+    fillMode: 'jupiter_quote',
+    proceedsSol, residualCostPct,
+    jupiterExit: fill,
+    exitPriceUsd,
+    exitMcUsd: exitPriceUsd > 0 && pos.entryQuotePriceUsd > 0 && pos.entryMcUsd > 0
+      ? pos.entryMcUsd * exitPriceUsd / pos.entryQuotePriceUsd
+      : (terminalZero ? 0 : (mcUsd ?? null)),
     observedExitPriceUsd: priceUsd, observedExitMcUsd: mcUsd ?? null,
     observedPct,
     closedAt: ts, holdSec: Math.round((ts - pos.openedAt) / 1000),
@@ -200,6 +230,20 @@ export function closePosition(state, pos, priceUsd, mcUsd, reason, ts = Date.now
 export function isCorruptClosed(p, cfg = CONFIG) {
   if (p.corrupt) return true;
   if (!Number.isFinite(p.netPct)) return true;
+  if (p.fillMode === 'jupiter_quote') {
+    // Fill quote tidak dibatasi level TP observasi: harga bisa gap
+    // jauh melewati TP sebelum poll/quote, dan proceeds quote adalah
+    // fakta fill-nya. Yang divalidasi aritmetikanya: net harus cocok
+    // dengan proceeds/size dikurangi biaya sisa, proceeds tidak
+    // negatif, kerugian tidak melewati -100% dikurangi biaya sisa.
+    if (!Number.isFinite(p.proceedsSol) || p.proceedsSol < 0 || !(p.sizeSol > 0)) return true;
+    const residual = Number.isFinite(p.residualCostPct) ? p.residualCostPct : cfg.quoteResidualCostPct;
+    const expected = (p.proceedsSol / p.sizeSol - 1) * 100 - residual;
+    return Math.abs(p.netPct - expected) > 0.01
+      || p.netPct < -100 - residual - 0.01;
+  }
+  // Trade definisi lama: TP maks net tpPct-costPct (G20 +11.929% di
+  // luar itu); kerugian gap sampai -100%-biaya sah, bukan korup.
   return p.netPct > cfg.tpPct - cfg.costPct + 0.01
     || p.netPct < -100 - cfg.costPct - 0.01;
 }
@@ -309,8 +353,8 @@ export function stats(state) {
   };
 }
 
-// Agregat label quote Jupiter dari posisi terbuka + trade tertutup sah.
-// Hanya statistik pembanding fill; tidak masuk expectancy/kesiapan.
+// Agregat quote Jupiter (fill entry/exit) dari posisi terbuka +
+// trade tertutup sah: selisih quote vs observasi pemicu.
 export function quoteStats(state) {
   const labels = [];
   for (const p of state.open || []) if (p.jupiterEntry) labels.push(p.jupiterEntry);
@@ -322,8 +366,11 @@ export function quoteStats(state) {
   // Label lama sebelum sanity (mis. exit -99,97%) tetap dikeluarkan
   // dari agregat walau ok:true di state, supaya rata-rata tidak
   // tercemar tanpa perlu reset data.
-  const ok = labels.filter(l => l.ok && quoteDiffSane(l.diffPct));
-  const invalid = labels.filter(l => l.invalid || (l.ok && !quoteDiffSane(l.diffPct)));
+  // Exit rugQuote (proceeds nyaris nol, selisih <= -95%) adalah fill
+  // sah definisi baru; label lama ok dengan selisih liar tanpa flag
+  // rugQuote tetap dikeluarkan.
+  const ok = labels.filter(l => l.ok && (quoteDiffSane(l.diffPct) || l.rugQuote));
+  const invalid = labels.filter(l => l.invalid || (l.ok && !quoteDiffSane(l.diffPct) && !l.rugQuote));
   const failed = labels.filter(l => !l.ok && !l.skipped && !l.invalid && !(l.ok === false && l.rawDiffPct != null));
   const avg = (arr) => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null;
   const entry = ok.filter(l => l.side === 'entry');

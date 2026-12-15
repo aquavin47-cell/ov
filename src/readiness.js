@@ -6,7 +6,7 @@
 
 export const READINESS = {
   minClosed: 100,        // [Kita] sampel minimum trade tertutup
-  minExpectancyPct: 0,   // expectancy net sesudah biaya model harus positif
+  minExpectancyPct: 0,   // expectancy net sesudah biaya sisa quote harus positif
   exTopN: 3,             // bertahan tanpa 3 trade terbaik
   minSessions: 3,        // trade tersebar di >=3 dari 4 sesi WIB
   minDays: 3,            // rentang sampel >=3 hari berbeda
@@ -38,7 +38,7 @@ export function readiness(state, cfg = READINESS) {
       detail: `${closed.length}/${cfg.minClosed} trade`,
     },
     {
-      key: 'expectancy', label: 'Expectancy positif sesudah biaya model',
+      key: 'expectancy', label: 'Expectancy positif sesudah biaya sisa quote',
       ok: expectancy != null && expectancy > cfg.minExpectancyPct,
       detail: expectancy == null ? 'belum ada trade' : `${expectancy >= 0 ? '+' : ''}${expectancy.toFixed(2)}%/trade`,
     },

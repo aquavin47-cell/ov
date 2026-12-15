@@ -15,7 +15,15 @@ export const CONFIG = {
   sizeSol: 0.05,                 // [Degen]
   maxPositions: 3,               // [Degen]
   dailyLossLimitSol: 0.15,       // [Kita] pengaman sampel, bukan aturan Charon
-  costPct: 2,                    // [Kita] model biaya round-trip; Degen memakai quote Jupiter
+  costPct: 2,                    // [Kita] definisi lama pra-quote, hanya untuk
+                                 // mengenali trade korup sampel lama
+  // Fill paper sekarang dari quote Jupiter: fee pool, price impact,
+  // dan fee router sudah tercermin di amount quote, jadi biaya model
+  // 2% lama tidak boleh dikurangkan lagi (dobel). Sisa yang belum ada
+  // di quote adalah fee jaringan/priority dua transaksi, transaksi
+  // gagal, dan deviasi eksekusi dari quote indikatif. [Kita] 1%
+  // round-trip untuk sisa itu, belum terukur live.
+  quoteResidualCostPct: 1,       // [Kita]
   cooldownMin: 30,               // [Kita] cegah entry berulang token sama
 
   mcMinUsd: 25_000,              // [Degen]
@@ -49,9 +57,10 @@ export const CONFIG = {
                                  // sah: tutup di harga sah terakhir (dibatasi
                                  // SL/TP), berlabel stale, bukan menggantung
   miniappPort: 8793,             // [Kita] 8792 Charon, 8791 terpakai di VPS user
-  // Validasi quote Jupiter [Kita]: label pembanding fill paper saja,
-  // bukan strategi/ambang/jalur live. Key kosong = mati, bot seperti
-  // sebelumnya. Nilai key sendiri tidak disimpan di config/log.
+  // Fill quote Jupiter [Kita]: entry/exit paper memakai amount quote
+  // eksekusi, bukan harga observasi. Key kosong = posisi tidak dibuka
+  // (tidak ada fill jujur tanpa quote). Nilai key tidak disimpan di
+  // config/log.
   jupiterQuoteEnabled: Boolean(process.env.JUPITER_API_KEY?.trim()),
   feeClaimEnabled: process.env.FEE_CLAIM_ENABLED !== 'false',
   wsUrl: process.env.SOLANA_WS_URL || 'wss://api.mainnet-beta.solana.com',

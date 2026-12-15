@@ -18,7 +18,15 @@ const good = {
   liquidityUsd: 12_000, volumeH1Usd: 20_000, pcM5: 5, pcH1: 40,
   buysH1: 120, sellsH1: 60, ageMin: 30, holdersProxy: 250,
   sources: ['fee_claim', 'graduated'], feeClaimSol: 3,
+  // Fill entry quote sintetis: 0,05 SOL -> 1.000 token.
+  jupiterEntry: {
+    ok: true, side: 'entry', tokenAmount: 1000, tokenAmountRaw: '1000000000',
+    decimals: 6, impliedPriceUsd: 0.00005, diffPct: 0,
+  },
 };
+const quoteExit = (proceedsSol, impliedPriceUsd = null, diffPct = 0) => ({
+  ok: true, side: 'exit', proceedsSol, impliedPriceUsd, diffPct,
+});
 
 check('kandidat overlap lolos', () => assert.equal(evaluate(good).pass, true));
 check('MC di atas 100K ditolak', () =>
@@ -83,34 +91,62 @@ check('exit TP/SL/trailing/time-stop', () => {
   const pos4 = openPosition(freshState(), good, ev, 0);
   assert.equal(exitDecision(pos4, good.priceUsd * 1.02, 31 * 60_000).reason, 'time_stop');
 });
-check('close net sesudah biaya model', () => {
+check('close PnL dari proceeds quote, biaya sisa 1% bukan dobel 2%', () => {
   const s = freshState(); const pos = openPosition(s, good, evaluate(good), 0);
-  const closed = closePosition(s, pos, good.priceUsd * 1.10, 55_000, 'time_stop', 60_000);
-  assert.ok(Math.abs(closed.netPct - 8) < 1e-9);
-  assert.ok(Math.abs(s.balanceSol - (0.5 + 0.05 * 0.08)) < 1e-9);
+  assert.equal(pos.tokenAmountRaw, '1000000000');
+  // Observasi +10%, quote exit jual 1.000 token -> 0,055 SOL.
+  const closed = closePosition(s, pos, good.priceUsd * 1.10, 55_000, 'time_stop', 60_000,
+    quoteExit(0.055, good.priceUsd * 1.10));
+  assert.ok(Math.abs(closed.grossPct - 10) < 1e-9);
+  assert.ok(Math.abs(closed.netPct - 9) < 1e-9); // gross - biaya sisa 1%
+  assert.ok(Math.abs(s.balanceSol - (0.5 + 0.05 * 0.09)) < 1e-9);
+  assert.equal(closed.fillMode, 'jupiter_quote');
+  assert.equal(isCorruptClosed(closed), false);
 });
-check('kasus G20: TP tercatat level aturan, bukan harga liar +11929%', () => {
+check('fill quote wajib: tanpa quote entry tidak membuka, tanpa quote exit tidak menutup', () => {
+  const s = freshState();
+  assert.equal(openPosition(s, { ...good, jupiterEntry: null }, evaluate(good), 0), null);
+  assert.equal(openPosition(s, { ...good, jupiterEntry: { ok: false, error: 'HTTP 500' } }, evaluate(good), 0), null);
+  assert.equal(s.open.length, 0);
+  const pos = openPosition(s, good, evaluate(good), 0);
+  assert.equal(closePosition(s, pos, good.priceUsd * 1.1, 55_000, 'time_stop', 60_000, null), null);
+  assert.equal(closePosition(s, pos, good.priceUsd * 1.1, 55_000, 'time_stop', 60_000,
+    { ok: false, error: 'HTTP 429' }), null);
+  assert.equal(s.open.length, 1); // tetap terbuka, retry quote
+  assert.equal(s.closed.length, 0);
+  // Terminal tanpa rute: proceeds 0, net -101% (biaya sisa).
+  const closed = closePosition(s, pos, good.priceUsd * 0.01, 500, 'sl', 120_000,
+    { ok: false, terminalZero: true, proceedsSol: 0 });
+  assert.equal(closed.proceedsSol, 0);
+  assert.equal(closed.netPct, -101);
+  assert.equal(isCorruptClosed(closed), false);
+});
+check('kasus G20: pemicu observasi liar, PnL dari proceeds quote saja', () => {
   const s = freshState();
   const pos = openPosition(s, { ...good, symbol: 'G20', mcUsd: 65_541 }, evaluate(good), 0);
   const wildPrice = good.priceUsd * 120.2913; // observasi +11.929,13%
   const d = exitDecision(pos, wildPrice, 1471_000);
   assert.equal(d.reason, 'tp');
-  assert.equal(d.fillPct, 50);
-  const closed = closePosition(s, pos, wildPrice, 7_844_657, d.reason, 1471_000);
-  assert.equal(closed.grossPct, 50);
-  assert.equal(closed.netPct, 48); // sesudah biaya model 2%
-  assert.ok(Math.abs(closed.pnlSol - 0.024) < 1e-9);
+  // Quote exit menjual token amount entry -> 0,075 SOL (+50% gross).
+  const closed = closePosition(s, pos, wildPrice, 7_844_657, d.reason, 1471_000,
+    quoteExit(0.075, good.priceUsd * 1.5, -98.8));
+  assert.ok(Math.abs(closed.grossPct - 50) < 1e-9);
+  assert.ok(Math.abs(closed.netPct - 49) < 1e-9); // sesudah biaya sisa 1%
+  assert.ok(Math.abs(closed.pnlSol - 0.0245) < 1e-9);
   assert.ok(Math.abs(closed.exitMcUsd - 65_541 * 1.5) < 1e-6);
   assert.ok(closed.observedPct > 11_000); // observasi disimpan untuk audit
-  assert.equal(isCorruptClosed(closed), false);
+  assert.equal(isCorruptClosed(closed), false); // net 49 sah untuk fill quote
+  // Aritmetika proceeds tidak cocok = korup.
+  assert.equal(isCorruptClosed({ ...closed, netPct: 11_929 }), true);
 });
-check('audit data: gap SL/trailing fill observasi, TP tetap dibatasi', () => {
+check('audit data: gap SL/trailing pemicu observasi, fill proceeds quote', () => {
   const s = freshState();
   const pos = openPosition(s, good, evaluate(good), 0);
   const d = exitDecision(pos, good.priceUsd * 0.1, 60_000); // observasi -90%
   assert.equal(d.reason, 'sl');
-  const closed = closePosition(s, pos, good.priceUsd * 0.1, 5_000, d.reason, 60_000);
-  assert.equal(closed.netPct, -92); // gap -90% - biaya 2%, bukan fill SL persis -22%
+  const closed = closePosition(s, pos, good.priceUsd * 0.1, 5_000, d.reason, 60_000,
+    quoteExit(0.005, good.priceUsd * 0.1));
+  assert.ok(Math.abs(closed.netPct + 91) < 1e-9); // proceeds -90% - biaya sisa 1%, bukan SL persis
   assert.equal(isCorruptClosed(closed), false); // rug sah, bukan korup
   const pos2 = openPosition(freshState(), good, evaluate(good), 0);
   exitDecision(pos2, good.priceUsd * 1.20, 60_000); // peak +20
@@ -469,7 +505,7 @@ check('parse .env: komentar, quote, baris rusak diabaikan', () => {
 }
 {
   _resetJupiterForTest();
-  // Kegagalan quote tercatat, tidak throw (paper tidak terblokir),
+  // Kegagalan quote tercatat, tidak throw (entry tidak dibuka / exit retry),
   // dan 429 memicu cooldown request berikutnya.
   let calls = 0;
   const fetchImpl = async () => {
@@ -485,9 +521,10 @@ check('parse .env: komentar, quote, baris rusak diabaikan', () => {
     mint: 'Mint111', side: 'entry', sizeSol: 0.05, observedPriceUsd: 0.00005,
     env: { JUPITER_API_KEY: 'mock-key' }, fetchImpl, now: 1_001_000,
   });
-  n += 1; console.log('ok quote Jupiter gagal tercatat + cooldown 429, tidak memblokir');
+  n += 1; console.log('ok quote Jupiter gagal tercatat + cooldown 429, status terbawa');
   assert.equal(fail.ok, false);
   assert.ok(fail.error.includes('429'));
+  assert.equal(fail.status, 429);
   assert.equal(cooled.skipped, 'cooldown');
   assert.equal(calls, 1);
   _resetJupiterForTest();
@@ -507,8 +544,9 @@ check('agregat quote di ringkasan Mini App, trade korup tidak dihitung', () => {
   assert.equal(q.ok, 2);
   assert.equal(q.failed, 1);
   assert.equal(q.avgDiffPct, 1);
-  assert.ok(jupiterText(s).includes('2 cek sah'));
-  assert.ok(summaryText(s).includes('Quote Jupiter:'));
+  assert.ok(jupiterText(s).includes('2 fill sah'));
+  assert.ok(summaryText(s).includes('Fill quote Jupiter:'));
+  assert.ok(summaryText(s).includes('biaya sisa 1%'));
   assert.equal(publicState(s).jupiter.ok, 2);
   // SOL_MINT konsisten untuk quote entry/exit.
   assert.equal(SOL_MINT, 'So11111111111111111111111111111111111111112');
@@ -548,9 +586,8 @@ check('agregat quote di ringkasan Mini App, trade korup tidak dihitung', () => {
 }
 {
   _resetJupiterForTest();
-  // Selisih benar-benar tidak masuk akal (amount pun sampah) ->
-  // label tidak sah, diffPct null, tidak masuk agregat. Entry
-  // +11,50% seperti Ninof tetap sah: observasi basi bisa begitu.
+  // Exit proceeds nyaris nol = rug sah (amount fakta), diterima
+  // sebagai fill kerugian. Entry selisih liar tetap ditolak.
   const fetchImpl = async (url) => {
     if (String(url).includes('/price/v3')) {
       return { ok: true, json: async () => ({
@@ -568,11 +605,20 @@ check('agregat quote di ringkasan Mini App, trade korup tidak dihitung', () => {
     mint: 'Mint111', side: 'exit', sizeSol: 0.05, observedPriceUsd: 0.00007,
     tokenAmount: 50_000, env: { JUPITER_API_KEY: 'mock-key' }, fetchImpl,
   });
-  n += 1; console.log('ok quote Jupiter selisih tidak masuk akal: tidak sah, diffPct null');
-  assert.equal(bad.ok, false);
-  assert.equal(bad.invalid, 'selisih_tidak_masuk_akal');
-  assert.equal(bad.diffPct, null);
-  assert.ok(bad.rawDiffPct < -95);
+  n += 1; console.log('ok quote exit rug: proceeds nyaris nol diterima sebagai fill, entry liar ditolak');
+  assert.equal(bad.ok, true);
+  assert.equal(bad.rugQuote, true);
+  assert.ok(bad.diffPct < -95);
+  assert.equal(bad.proceedsSol, 0.000021);
+  const badEntry = await jupiterQuoteCheck({
+    mint: 'Mint111', side: 'entry', sizeSol: 0.05, observedPriceUsd: 0.00005,
+    env: { JUPITER_API_KEY: 'mock-key' },
+    fetchImpl: async (url) => String(url).includes('/price/v3')
+      ? { ok: true, json: async () => ({ Mint111: { decimals: 6, usdPrice: 0.000055 }, [SOL_MINT]: { decimals: 9, usdPrice: 55 } }) }
+      : { ok: true, json: async () => ({ router: 'metis', feeBps: 50, priceImpact: 0, inAmount: '50000000', outAmount: '1000', inUsdValue: 2.75, outUsdValue: 0.001 }) },
+  });
+  assert.equal(badEntry.ok, false);
+  assert.equal(badEntry.invalid, 'selisih_tidak_masuk_akal');
   _resetJupiterForTest();
 }
 check('agregat quote mengeluarkan label lama tidak masuk akal tanpa reset', () => {
@@ -586,7 +632,7 @@ check('agregat quote mengeluarkan label lama tidak masuk akal tanpa reset', () =
   assert.equal(q.ok, 1); // entry +11,50% sah, exit -99,97% dibuang
   assert.equal(q.invalid, 1);
   assert.equal(q.avgDiffPct, 11.5);
-  assert.ok(jupiterText(s).includes('1 tidak sah tidak dihitung'));
+  assert.ok(jupiterText(s).includes('1 tidak sah ditolak'));
 });
 
 // --- Label shadow (dicatat saja, bukan gerbang) ---
@@ -722,7 +768,8 @@ check('label shadow tidak mengubah PnL/expectancy utama', () => {
       ? { ...good, shadow: buildShadowLabel(good, evaluate(good), { rugcheck: parseRugcheckSecurity(rugReport) }) }
       : good;
     const pos = openPosition(s, c, evaluate(good), 0);
-    return closePosition(s, pos, good.priceUsd * 1.10, 55_000, 'time_stop', 60_000);
+    return closePosition(s, pos, good.priceUsd * 1.10, 55_000, 'time_stop', 60_000,
+      quoteExit(0.055, good.priceUsd * 1.10));
   };
   const plain = mk(false), labeled = mk(true);
   assert.equal(labeled.netPct, plain.netPct);
@@ -796,10 +843,12 @@ check('audit: open/close idempoten, mint sama dan maks posisi dijaga mesin', () 
   const pos = openPosition(s, good, ev, 0);
   assert.ok(pos);
   assert.equal(openPosition(s, good, ev, 1), null); // mint sama
-  const closed = closePosition(s, pos, good.priceUsd * 1.1, 55_000, 'time_stop', 60_000);
+  const closed = closePosition(s, pos, good.priceUsd * 1.1, 55_000, 'time_stop', 60_000,
+    quoteExit(0.055, good.priceUsd * 1.1));
   assert.ok(closed);
   const bal = s.balanceSol;
-  assert.equal(closePosition(s, pos, good.priceUsd * 1.1, 55_000, 'time_stop', 61_000), null);
+  assert.equal(closePosition(s, pos, good.priceUsd * 1.1, 55_000, 'time_stop', 61_000,
+    quoteExit(0.055, good.priceUsd * 1.1)), null);
   assert.equal(s.balanceSol, bal); // PnL tidak dobel
   assert.equal(s.closed.length, 1);
 });

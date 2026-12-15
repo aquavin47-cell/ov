@@ -1,15 +1,16 @@
-// Validasi quote Jupiter sebagai LABEL pembanding fill paper.
+// Fill paper dari quote Jupiter.
 //
 // Bukan jalur live: hanya GET quote (Swap API v2 /order TANPA taker,
 // sehingga response transaction=null), tidak ada swap/execute/signing,
-// tidak ada wallet/private key. Hasilnya tidak mengubah strategi,
-// ambang, harga entry/exit paper, atau PnL — hanya dicatat supaya
-// selisih harga observasi (DexScreener/GeckoTerminal) vs harga yang
-// benar-benar bisa dieksekusi di Jupiter terlihat di jurnal.
+// tidak ada wallet/private key. Entry menyimpan token amount persis
+// dari quote beli; exit menjual token amount yang sama dan PnL paper
+// dihitung dari SOL keluar vs SOL masuk. Harga observasi
+// DexScreener/GeckoTerminal hanya discovery/filter dan pemicu
+// TP/SL/trailing/time-stop, bukan harga fill.
 //
 // Key dibaca dari environment JUPITER_API_KEY (ditulis user di .env VPS).
-// Key kosong = fitur mati total, bot jalan persis seperti sebelumnya
-// (quote keyless Jupiter sengaja tidak dipakai). Key tidak pernah
+// Key kosong = tidak ada fill jujur, posisi tidak dibuka (quote
+// keyless Jupiter sengaja tidak dipakai). Key tidak pernah
 // dilog/dijurnal/dikirim ke Mini App.
 
 export const SOL_MINT = 'So11111111111111111111111111111111111111112';
@@ -59,10 +60,10 @@ async function mintInfo(mint, apiKey, fetchImpl, timeoutMs, now = Date.now()) {
 }
 
 // Quote satu arah. side 'entry': SOL -> mint sebesar sizeSol.
-// side 'exit': mint -> SOL sebesar tokenAmount (dari quote entry bila
-// ada; bila tidak, estimasi dari sizeSol dan harga observasi, dilabeli).
-// observedPriceUsd = harga paper yang sedang divalidasi.
-// Mengembalikan label; tidak pernah throw ke pemanggil.
+// side 'exit': mint -> SOL sebesar tokenAmountRaw persis dari quote
+// entry (wajib untuk fill; estimasi hanya untuk label lama).
+// observedPriceUsd = harga pemicu observasi, untuk sanity selisih.
+// Mengembalikan hasil quote; tidak pernah throw ke pemanggil.
 // Batas kewajaran selisih quote vs observasi [Kita]. Di luar ini label
 // ditandai tidak sah: slippage nyata size 0,05 SOL tidak menghasilkan
 // harga implisit 20x lipat atau 1/20 harga observasi; angka seperti
@@ -167,12 +168,20 @@ export async function jupiterQuoteCheck({
       observedPriceUsd,
     };
     if (!quoteDiffSane(diffPct)) {
-      // Selisih tidak masuk akal = label tidak sah. Angka mentahnya
-      // disimpan untuk audit, tapi tidak ditampilkan sebagai selisih
-      // dan tidak masuk agregat.
+      // Asimetri rug: exit yang proceeds-nya nyaris nol (selisih
+      // <= -95%) adalah fakta amount quote — token memang tidak
+      // bernilai lagi — dan harus tercatat sebagai kerugian, bukan
+      // ditolak sanity lalu posisi menggantung. PnL dihitung dari
+      // proceedsSol amount, bukan harga implisit/desimal, jadi
+      // artefak valuasi USD tidak bisa masuk. Sisi lain (entry
+      // selisih liar, exit jauh di atas observasi) tetap tidak sah:
+      // jangan membuka/menutup dari quote yang tidak masuk akal.
+      if (side === 'exit' && diffPct <= QUOTE_DIFF_MIN_PCT) {
+        return { ...label, ok: true, diffPct, rugQuote: true };
+      }
       return {
         ...label, ok: false, invalid: 'selisih_tidak_masuk_akal',
-        error: 'selisih quote tidak masuk akal, label tidak sah dan tidak dihitung',
+        error: 'selisih quote tidak masuk akal, fill ditolak',
         rawDiffPct: diffPct, diffPct: null,
       };
     }
@@ -182,7 +191,7 @@ export async function jupiterQuoteCheck({
       cooldownUntil = now + 10 * 60_000;
     }
     // Pesan error tidak memuat key (key hanya di header request).
-    return { ...base, ok: false, error: String(e.message || e).slice(0, 160) };
+    return { ...base, ok: false, status: e.status ?? null, error: String(e.message || e).slice(0, 160) };
   }
 }
 
