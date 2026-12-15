@@ -104,23 +104,24 @@ check('kasus G20: TP tercatat level aturan, bukan harga liar +11929%', () => {
   assert.ok(closed.observedPct > 11_000); // observasi disimpan untuk audit
   assert.equal(isCorruptClosed(closed), false);
 });
-check('SL dan trailing juga dibatasi level aturan', () => {
+check('audit data: gap SL/trailing fill observasi, TP tetap dibatasi', () => {
   const s = freshState();
   const pos = openPosition(s, good, evaluate(good), 0);
   const d = exitDecision(pos, good.priceUsd * 0.1, 60_000); // observasi -90%
   assert.equal(d.reason, 'sl');
   const closed = closePosition(s, pos, good.priceUsd * 0.1, 5_000, d.reason, 60_000);
-  assert.equal(closed.netPct, -22);
+  assert.equal(closed.netPct, -92); // gap -90% - biaya 2%, bukan fill SL persis -22%
+  assert.equal(isCorruptClosed(closed), false); // rug sah, bukan korup
   const pos2 = openPosition(freshState(), good, evaluate(good), 0);
   exitDecision(pos2, good.priceUsd * 1.20, 60_000); // peak +20
   const d2 = exitDecision(pos2, good.priceUsd * 0.5, 120_000); // jatuh liar
-  // Jatuh melewati SL sekaligus trailing: SL menang, fill -20.
+  // Jatuh melewati SL sekaligus trailing: SL menang, fill observasi.
   assert.equal(d2.reason, 'sl');
   const pos3 = openPosition(freshState(), good, evaluate(good), 0);
   exitDecision(pos3, good.priceUsd * 1.20, 60_000);
   const d3 = exitDecision(pos3, good.priceUsd * 1.05, 120_000);
   assert.equal(d3.reason, 'trailing');
-  assert.ok(Math.abs(d3.fillPct - 12) < 1e-9); // peak 20 - trail 8, bukan observasi +5
+  assert.ok(Math.abs(d3.fillPct - 5) < 1e-9); // observasi +5, bukan peak20-trail8=+12 persis
 });
 check('sanity: lonjakan liar satu poll ditahan, terkonfirmasi diterima, glitch dibuang', () => {
   const pos = openPosition(freshState(), good, evaluate(good), 0);
@@ -144,6 +145,16 @@ check('sanity: lonjakan liar satu poll ditahan, terkonfirmasi diterima, glitch d
     assert.equal(assessPrice(pos2, good.priceUsd * m, 50_000 * m, 30_000).accepted, true);
     pos2.lastPriceUsd = good.priceUsd * m;
   }
+});
+check('audit data: rug jatuh >3x tiap poll tidak menghindar dari SL', () => {
+  const pos = openPosition(freshState(), good, evaluate(good), 0);
+  assert.equal(assessPrice(pos, good.priceUsd * 0.3, 15_000, 30_000).accepted, false);
+  const second = assessPrice(pos, good.priceUsd * 0.08, 4_000, 60_000);
+  assert.equal(second.accepted, true);
+  assert.equal(second.reason, 'jatuh_terkonfirmasi');
+  const d = exitDecision(pos, good.priceUsd * 0.08, 60_000);
+  assert.equal(d.reason, 'sl');
+  assert.ok(Math.abs(d.fillPct + 92) < 1e-9);
 });
 check('sanity: MC menyiratkan supply beda ditandai, harga tetap dinilai dari rasio', () => {
   const pos = openPosition(freshState(), good, evaluate(good), 0);

@@ -195,6 +195,37 @@ async function pollCandidates() {
     else for (const r of ev.reasons) countReject(r);
     let block = ev.pass ? openBlockReason(state, mint, now) : null;
     let opened = ev.pass && !block;
+    if (opened) {
+      // Harga kandidat berasal dari enrichment awal siklus; loop
+      // kandidat berjalan sekuensial dengan await RugCheck/label,
+      // jadi harga itu bisa basi puluhan detik saat posisi dibuka.
+      // Membuka di harga basi adalah fill yang tidak pernah tersedia.
+      // Refresh pair yang sama dan evaluasi ulang tepat sebelum
+      // buka; gagal refresh = tidak membuka dari data basi.
+      const freshMap = await enrich([mint], null, new Map([[mint, candidate.pairAddress]]));
+      if (gen !== stateGeneration) return;
+      const fresh = freshMap.get(mint);
+      if (!fresh?.priceUsd) {
+        opened = false; block = 'harga_entry_basi';
+      } else {
+        Object.assign(candidate, {
+          symbol: fresh.symbol || candidate.symbol, priceUsd: fresh.priceUsd,
+          mcUsd: fresh.mcUsd, liquidityUsd: fresh.liquidityUsd,
+          volumeH1Usd: fresh.volumeH1Usd, pcM5: fresh.pcM5, pcH1: fresh.pcH1,
+          buysH1: fresh.buysH1, sellsH1: fresh.sellsH1,
+          pairAddress: fresh.pairAddress ?? candidate.pairAddress,
+          dexId: fresh.dexId ?? candidate.dexId,
+          quoteMint: fresh.quoteMint ?? candidate.quoteMint,
+          enrichmentSource: fresh.enrichmentSource || candidate.enrichmentSource,
+        });
+        const ageBaseFresh = Math.min(disc.poolCreatedAt || Infinity, fresh.oldestPairAt || Infinity);
+        if (Number.isFinite(ageBaseFresh)) {
+          candidate.ageMin = Math.max(0, (Date.now() - ageBaseFresh) / 60_000);
+        }
+        ev = evaluate(candidate);
+        if (!ev.pass) { opened = false; block = 'gugur_refresh_entry'; }
+      }
+    }
     // Catat sinyal yang relevan saja: lolos, atau overlap >=2 sumber.
     if (ev.pass || candidate.sources.length >= 2) {
       // Label shadow: dicatat, tidak mengubah keputusan di atas.
@@ -293,9 +324,13 @@ async function pollPositions() {
       // Harga basi: jangan exit buta, tapi juga jangan menggantung
       // melewati hold maks tanpa batas. Lewat grace, tutup di harga sah
       // terakhir (fill dijepit SL/TP) berlabel stale.
-      if (overdue && pos.lastPriceUsd > 0) {
-        const closed = await closeWithQuote(pos, pos.lastPriceUsd, pos.lastMcUsd, 'time_stop', now, true);
-        if (closed) log(`[close] ${closed.symbol} time_stop STALE (tanpa harga sah) net ${closed.netPct.toFixed(2)}% PnL ${closed.pnlSol.toFixed(4)} SOL`);
+      if (overdue) {
+        // Tanpa harga sah melewati grace: jangan tutup di harga sah
+        // terakhir (token hilang/rug bisa terlihat impas). Fill
+        // konservatif di level SL, berlabel stale.
+        const slPrice = pos.entryPriceUsd * (1 + CONFIG.slPct / 100);
+        const closed = await closeWithQuote(pos, slPrice, pos.entryMcUsd * (1 + CONFIG.slPct / 100), 'sl', now, true);
+        if (closed) log(`[close] ${closed.symbol} sl STALE (tanpa harga sah) net ${closed.netPct.toFixed(2)}% PnL ${closed.pnlSol.toFixed(4)} SOL`);
       }
       continue;
     }
@@ -305,14 +340,15 @@ async function pollPositions() {
     if (!sanity.accepted) {
       log(`[posisi] ${pos.symbol} harga tersangka ditahan (${sanity.reason}, rasio ${sanity.ratio?.toFixed(2)}x, pair ${e.pairAddress || '-'} vs entry ${pos.pairAddress || '-'})`);
       journal({ type: 'price_suspect', mint: pos.mint, symbol: pos.symbol, reason: sanity.reason, ratio: sanity.ratio, priceUsd: e.priceUsd, mcUsd: e.mcUsd, pairAddress: e.pairAddress ?? null, entryPairAddress: pos.pairAddress ?? null });
-      if (overdue && pos.lastPriceUsd > 0) {
-        const closed = await closeWithQuote(pos, pos.lastPriceUsd, pos.lastMcUsd, 'time_stop', now, true);
-        if (closed) log(`[close] ${closed.symbol} time_stop STALE (harga tersangka tak terkonfirmasi) net ${closed.netPct.toFixed(2)}% PnL ${closed.pnlSol.toFixed(4)} SOL`);
+      if (overdue) {
+        const slPrice = pos.entryPriceUsd * (1 + CONFIG.slPct / 100);
+        const closed = await closeWithQuote(pos, slPrice, pos.entryMcUsd * (1 + CONFIG.slPct / 100), 'sl', now, true);
+        if (closed) log(`[close] ${closed.symbol} sl STALE (harga tersangka tak terkonfirmasi) net ${closed.netPct.toFixed(2)}% PnL ${closed.pnlSol.toFixed(4)} SOL`);
       }
       continue;
     }
     if (sanity.reason === 'lonjakan_terkonfirmasi') {
-      log(`[posisi] ${pos.symbol} lonjakan harga terkonfirmasi dua poll, diterima; fill exit tetap level aturan`);
+      log(`[posisi] ${pos.symbol} gerak harga terkonfirmasi dua poll, diterima; fill TP dibatasi level aturan, SL/trailing mengikuti observasi`);
     }
     pos.lastPriceUsd = e.priceUsd;
     if (e.mcUsd && !sanity.mcSuspect) pos.lastMcUsd = e.mcUsd;

@@ -158,20 +158,27 @@ Perbaikannya, tanpa mengubah ambang strategi:
   persis pair entry.
 - Lonjakan harga >3x (atau jatuh <1/3) terhadap harga sah terakhir
   dalam satu poll 30 detik ditahan sebagai tersangka dan tidak
-  menyentuh peak/PnL; baru diterima bila poll berikutnya
-  mengonfirmasi level serupa. MC yang menyiratkan supply jauh beda
+  menyentuh peak/PnL; kenaikan baru diterima bila poll berikutnya
+  mengonfirmasi level serupa, sedangkan kejatuhan tersangka dua
+  poll berurutan diterima walau terus jatuh (rug tidak boleh
+  menghindar dari SL). MC yang menyiratkan supply jauh beda
   dari entry (FDV vs MC/pair lain) ditandai tersangka dan tidak
   dipakai; exit MC diturunkan dari entry MC.
-- Fill exit dicatat pada level aturan: TP tepat +50%, SL tepat -20%,
-  trailing tepat peak-8%, time-stop dijepit [-20%, +50%]. Harga/MC
-  observasi liar disimpan terpisah untuk audit, tidak masuk PnL.
-- Trade lama yang hasilnya di luar aturan exit (net > +48% atau
-  < -22% sesudah biaya model) ditandai **KORUP** saat state dimuat,
-  dikeluarkan dari saldo, expectancy, dan indikator kesiapan live,
-  tetap terlihat berlabel di Orders. Sampel tercemar tidak perlu
-  reset manual; posisi terbuka yang sah lanjut, dan lewat hold maks
-  + 5 menit tanpa harga sah posisi ditutup di harga sah terakhir
-  berlabel stale.
+- Fill exit konservatif terhadap latensi poll: TP tepat +50% (sisi
+  untung tidak menggelembung), tetapi SL/trailing mengikuti harga
+  observasi pertama yang melewati levelnya — gap ke -60% tercatat
+  -60%, bukan -20% persis, karena tidak ada order stop di DEX.
+  Harga entry di-refresh dari pair yang sama dan dievaluasi ulang
+  tepat sebelum posisi dibuka; harga awal siklus yang basi tidak
+  dipakai membuka posisi.
+- Trade lama yang hasilnya di luar aturan exit (net > +48% sesudah
+  biaya model, mis. G20 +11.929%) ditandai **KORUP** saat state
+  dimuat, dikeluarkan dari saldo, expectancy, dan indikator
+  kesiapan live, tetap terlihat berlabel di Orders. Kerugian gap
+  sampai -100% adalah sah, bukan korup. Sampel tercemar tidak
+  perlu reset manual; posisi terbuka yang sah lanjut, dan lewat
+  hold maks + 5 menit tanpa harga sah posisi ditutup konservatif
+  di level SL berlabel stale, bukan di harga sah terakhir.
 
 
 ## Validasi quote Jupiter (label pembanding fill)

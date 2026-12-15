@@ -99,6 +99,7 @@ export function assessPrice(pos, priceUsd, mcUsd, ts = Date.now(), cfg = CONFIG)
   }
   if (ratio <= cfg.maxPriceJumpRatio && ratio >= 1 / cfg.maxPriceJumpRatio) {
     pos.suspectPriceUsd = null; pos.suspectReason = null; pos.suspectAt = null;
+    pos.suspectCount = 0; pos.suspectDirection = null;
     return { accepted: true, suspect: false, reason: null, ratio, mcSuspect };
   }
   // Konfirmasi: tersangka sebelumnya pada level serupa (dalam faktor
@@ -106,30 +107,44 @@ export function assessPrice(pos, priceUsd, mcUsd, ts = Date.now(), cfg = CONFIG)
   // berarti geraknya nyata, bukan glitch satu poll. Exit tetap dibatasi
   // level aturan, jadi menerima harga ini tidak menggelembungkan PnL.
   const prev = pos.suspectPriceUsd;
+  const direction = ratio > 1 ? 'up' : 'down';
+  const consecutive = pos.suspectDirection === direction ? (pos.suspectCount || 1) + 1 : 1;
   if (prev > 0) {
     const confirmRatio = priceUsd / prev;
-    if (confirmRatio <= cfg.suspectConfirmRatio && confirmRatio >= 1 / cfg.suspectConfirmRatio) {
+    // Asimetri anti-inflasi: kenaikan liar tetap butuh level serupa
+    // (glitch naik tidak boleh jadi TP), tetapi kejatuhan tersangka
+    // dua poll berurutan diterima walau terus jatuh lebih dalam.
+    // Tanpa ini rug yang jatuh >3x tiap poll tidak pernah
+    // "terkonfirmasi" dan akhirnya ditutup di harga sah terakhir,
+    // menghapus kerugian dari sampel.
+    if ((confirmRatio <= cfg.suspectConfirmRatio && confirmRatio >= 1 / cfg.suspectConfirmRatio)
+      || (direction === 'down' && consecutive >= 2)) {
       pos.suspectPriceUsd = null; pos.suspectReason = null; pos.suspectAt = null;
-      return { accepted: true, suspect: false, reason: 'lonjakan_terkonfirmasi', ratio, mcSuspect };
+      pos.suspectCount = 0; pos.suspectDirection = null;
+      return { accepted: true, suspect: false, reason: direction === 'down' ? 'jatuh_terkonfirmasi' : 'lonjakan_terkonfirmasi', ratio, mcSuspect };
     }
   }
+  pos.suspectCount = consecutive;
+  pos.suspectDirection = direction;
   pos.suspectPriceUsd = priceUsd;
   pos.suspectReason = ratio > 1 ? 'lonjakan_harga_tersangka' : 'jatuh_harga_tersangka';
   pos.suspectAt = ts;
   return { accepted: false, suspect: true, reason: pos.suspectReason, ratio, mcSuspect };
 }
 
-// Level fill exit menurut aturan, bukan harga observasi sesudahnya.
-// TP tercatat tepat +tpPct walau poll melihat +11.929% (kasus G20);
-// SL tepat slPct walau harga sudah jauh di bawah; trailing tepat
-// peak-trail. Time-stop memakai pct observasi yang sudah lolos sanity,
-// tetap dijepit ke [slPct, tpPct] karena melewati batas itu seharusnya
-// sudah exit TP/SL lebih dulu.
+// Level fill exit yang konservatif terhadap latensi poll bot sendiri.
+// TP tercatat tepat +tpPct walau poll melihat +11.929% (kasus G20):
+// sisi untung tidak pernah menggelembung. Sebaliknya SL/trailing
+// BUKAN order stop di DEX; bot baru menjual saat poll 30 detik
+// melihatnya, jadi bila harga pertama terlihat sudah -60%, fill
+// paper adalah observasi -60%, bukan -20% persis. Mengasumsikan
+// fill persis level SL/trailing menggelembungkan expectancy.
+// Time-stop memakai observasi, dijepit hanya di sisi TP.
 export function exitFillPct(pos, reason, observedPct, cfg = CONFIG) {
   if (reason === 'tp') return cfg.tpPct;
-  if (reason === 'sl') return cfg.slPct;
-  if (reason === 'trailing') return pos.peakPct - cfg.trailingTrailPct;
-  return Math.min(cfg.tpPct, Math.max(cfg.slPct, observedPct));
+  if (reason === 'sl') return Math.min(cfg.slPct, observedPct);
+  if (reason === 'trailing') return Math.min(pos.peakPct - cfg.trailingTrailPct, observedPct);
+  return Math.min(cfg.tpPct, observedPct);
 }
 
 // Keputusan exit untuk satu posisi pada harga sekarang yang SUDAH lolos
@@ -178,15 +193,15 @@ export function closePosition(state, pos, priceUsd, mcUsd, reason, ts = Date.now
 }
 
 // Trade korup: hasil di luar yang mungkin dihasilkan aturan exit.
-// TP maks net tpPct-costPct, SL min slPct-costPct; di luar itu harga
-// observasi liar pasti sudah masuk PnL (kasus G20 +11.929%). Trade
-// seperti itu ditandai dan dikeluarkan dari expectancy, kesiapan live,
-// dan saldo — bukan dihapus diam-diam, tetap terlihat berlabel KORUP.
+// TP maks net tpPct-costPct (kasus G20 +11.929% di luar itu). Sisi
+// bawah sekarang sah sampai -100%-biaya: gap SL/rug yang pertama
+// terlihat jauh di bawah level SL adalah kerugian nyata, bukan
+// korup, dan tidak boleh dikarantina dari expectancy.
 export function isCorruptClosed(p, cfg = CONFIG) {
   if (p.corrupt) return true;
   if (!Number.isFinite(p.netPct)) return true;
   return p.netPct > cfg.tpPct - cfg.costPct + 0.01
-    || p.netPct < cfg.slPct - cfg.costPct - 0.01;
+    || p.netPct < -100 - cfg.costPct - 0.01;
 }
 
 // Bersihkan state lama saat dimuat: tandai trade korup, hitung ulang
