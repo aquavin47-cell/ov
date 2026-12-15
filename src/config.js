@@ -32,6 +32,16 @@ export const CONFIG = {
   overlapWindowMin: 30,          // [Kita] jendela tumpang tindih antar sumber
   pollSec: 60,                   // [Kita] hemat rate limit sumber publik
   positionPollSec: 30,           // [Kita]
+  // Sanity harga posisi [Kita], bukan ambang strategi: lonjakan >3x (atau
+  // jatuh <1/3) dalam satu poll 30 detik tidak langsung jadi PnL/peak;
+  // harus terkonfirmasi poll berikutnya pada level serupa (dalam faktor 2).
+  // Kasus G20 2026-12-15: exit TP tercatat +11.929% karena harga observasi
+  // liar dipakai apa adanya. Fill exit selalu dibatasi level aturan.
+  maxPriceJumpRatio: 3,          // [Kita]
+  suspectConfirmRatio: 2,        // [Kita]
+  staleExitGraceMin: 5,          // [Kita] lewat hold maks + grace tanpa harga
+                                 // sah: tutup di harga sah terakhir (dibatasi
+                                 // SL/TP), berlabel stale, bukan menggantung
   miniappPort: 8793,             // [Kita] 8792 Charon, 8791 terpakai di VPS user
   feeClaimEnabled: process.env.FEE_CLAIM_ENABLED !== 'false',
   wsUrl: process.env.SOLANA_WS_URL || 'wss://api.mainnet-beta.solana.com',

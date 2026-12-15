@@ -53,6 +53,14 @@ export function gtPoolEnrichment(pool) {
     buysH1: num(a.transactions?.h1?.buys),
     sellsH1: num(a.transactions?.h1?.sells),
     oldestPairAt: Number.isFinite(created) ? created : null,
+    // Identitas pair: alamat pool + dex + quote, supaya harga posisi
+    // bisa divalidasi pair-nya, bukan asal pair token sama.
+    pairAddress: a.address || null,
+    dexId: pool?.relationships?.dex?.data?.id || null,
+    quoteMint: (() => {
+      const id = pool?.relationships?.quote_token?.data?.id || '';
+      return id.startsWith('solana_') ? id.slice(7) : null;
+    })(),
     enrichmentSource: 'geckoterminal',
   };
 }
@@ -94,7 +102,7 @@ export function mergeEnrichment(ds, gt) {
   if (!gt) return ds ? { ...ds, enrichmentSource: ds.enrichmentSource || 'dexscreener' } : ds;
   if (!ds || !ds.priceUsd) return { ...gt };
   const out = { ...ds, enrichmentSource: 'dexscreener' };
-  for (const k of ['symbol', 'mcUsd', 'liquidityUsd', 'volumeH1Usd', 'pcM5', 'pcH1', 'buysH1', 'sellsH1']) {
+  for (const k of ['symbol', 'mcUsd', 'liquidityUsd', 'volumeH1Usd', 'pcM5', 'pcH1', 'buysH1', 'sellsH1', 'pairAddress', 'dexId', 'quoteMint']) {
     if (out[k] == null || out[k] === 0 || out[k] === '') out[k] = gt[k];
   }
   const oldest = [ds.oldestPairAt, gt.oldestPairAt].filter(Boolean);
@@ -102,30 +110,58 @@ export function mergeEnrichment(ds, gt) {
   return out;
 }
 
+// Quote yang diakui untuk harga posisi/kandidat. Pair berquote token
+// acak bisa membawa hargaUsd liar; pair seperti itu hanya dipakai bila
+// persis pair entry posisi (preferredPairs).
+export const KNOWN_QUOTES = new Set([
+  'So11111111111111111111111111111111111111112', // WSOL
+  'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', // USDC
+  'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', // USDT
+]);
+
+// Pilih pair DexScreener untuk satu mint dari daftar pair respons.
+// Identitas wajib: chain solana dan baseToken persis mint yang diminta.
+// Prioritas: pair entry posisi (preferred) bila masih ada; selain itu
+// pair berquote dikenal berlikuiditas terbesar. Memilih ulang pair
+// terbesar tiap poll tanpa identitas adalah akar harga posisi bisa
+// meloncat ke pool lain token sama (kasus G20).
+export function selectPair(pairs, mint, preferredPairAddress = null) {
+  const mine = (pairs || []).filter(p =>
+    p.chainId === 'solana' && p.baseToken?.address === mint
+    && Number(p.priceUsd) > 0);
+  if (!mine.length) return null;
+  if (preferredPairAddress) {
+    const pref = mine.find(p => p.pairAddress === preferredPairAddress);
+    if (pref) return pref;
+  }
+  const known = mine.filter(p => KNOWN_QUOTES.has(p.quoteToken?.address));
+  const pool = known.length ? known : [];
+  if (!pool.length) return null;
+  return pool.reduce((a, b) =>
+    ((b.liquidity?.usd || 0) > (a.liquidity?.usd || 0) ? b : a));
+}
+
 // Enrichment batch DexScreener (maks 30 mint per panggilan).
 // fallbacks: Map mint -> enrichment GeckoTerminal (dari fetchDiscovery),
 // dipakai bila DexScreener belum mengindeks mint tersebut.
-export async function enrich(mints, fallbacks = null) {
+// preferredPairs: Map mint -> pairAddress entry posisi; pair itu
+// diprioritaskan supaya harga posisi tidak berganti pool diam-diam.
+export async function enrich(mints, fallbacks = null, preferredPairs = null) {
   const out = new Map();
   for (let i = 0; i < mints.length; i += 30) {
     const batch = mints.slice(i, i + 30);
     const data = await getJson(DS + batch.join(','));
-    const best = new Map();
-    for (const pair of data.pairs || []) {
-      if (pair.chainId !== 'solana') continue;
-      const mint = pair.baseToken?.address;
-      if (!mint) continue;
-      const cur = best.get(mint);
-      if (!cur || (pair.liquidity?.usd || 0) > (cur.liquidity?.usd || 0)) best.set(mint, pair);
-      const oldest = out.get(mint)?.oldestPairAt;
-      const created = pair.pairCreatedAt || null;
-      if (created && (!oldest || created < oldest)) {
-        out.set(mint, { ...(out.get(mint) || {}), oldestPairAt: created });
+    for (const mint of batch) {
+      const oldest = (data.pairs || [])
+        .filter(p => p.chainId === 'solana' && p.baseToken?.address === mint && p.pairCreatedAt)
+        .reduce((a, p) => (a == null || p.pairCreatedAt < a ? p.pairCreatedAt : a), null);
+      const pair = selectPair(data.pairs, mint, preferredPairs?.get(mint) || null);
+      if (!pair) {
+        if (oldest) out.set(mint, { oldestPairAt: oldest });
+        continue;
       }
-    }
-    for (const [mint, pair] of best) {
       out.set(mint, {
-        ...(out.get(mint) || {}),
+        oldestPairAt: oldest,
         symbol: pair.baseToken?.symbol,
         priceUsd: Number(pair.priceUsd) || 0,
         mcUsd: pair.marketCap || pair.fdv || 0,
@@ -135,6 +171,9 @@ export async function enrich(mints, fallbacks = null) {
         pcH1: pair.priceChange?.h1 ?? null,
         buysH1: pair.txns?.h1?.buys || 0,
         sellsH1: pair.txns?.h1?.sells || 0,
+        pairAddress: pair.pairAddress || null,
+        dexId: pair.dexId || null,
+        quoteMint: pair.quoteToken?.address || null,
       });
     }
   }

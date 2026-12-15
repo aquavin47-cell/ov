@@ -1,7 +1,7 @@
 import assert from 'node:assert';
 import { evaluate, momentumScore, filterReasons, needsHolderMeasurement } from '../src/scoring.js';
-import { freshState, openPosition, exitDecision, closePosition, openBlockReason, stats } from '../src/paper.js';
-import { parseDistFees, base58, createFeeClaimDeduper, feeClaimKey, gtPoolEnrichment, mergeEnrichment, fetchDiscovery, parseHoldersProxy, holdersProxy } from '../src/sources.js';
+import { freshState, openPosition, exitDecision, closePosition, openBlockReason, stats, assessPrice, sanitizeState, isCorruptClosed } from '../src/paper.js';
+import { parseDistFees, base58, createFeeClaimDeduper, feeClaimKey, gtPoolEnrichment, mergeEnrichment, fetchDiscovery, parseHoldersProxy, holdersProxy, selectPair, KNOWN_QUOTES } from '../src/sources.js';
 import { readiness } from '../src/readiness.js';
 import { publicState, summaryText, funnelText } from '../src/miniapp.js';
 
@@ -83,6 +83,117 @@ check('close net sesudah biaya model', () => {
   const closed = closePosition(s, pos, good.priceUsd * 1.10, 55_000, 'time_stop', 60_000);
   assert.ok(Math.abs(closed.netPct - 8) < 1e-9);
   assert.ok(Math.abs(s.balanceSol - (0.5 + 0.05 * 0.08)) < 1e-9);
+});
+check('kasus G20: TP tercatat level aturan, bukan harga liar +11929%', () => {
+  const s = freshState();
+  const pos = openPosition(s, { ...good, symbol: 'G20', mcUsd: 65_541 }, evaluate(good), 0);
+  const wildPrice = good.priceUsd * 120.2913; // observasi +11.929,13%
+  const d = exitDecision(pos, wildPrice, 1471_000);
+  assert.equal(d.reason, 'tp');
+  assert.equal(d.fillPct, 50);
+  const closed = closePosition(s, pos, wildPrice, 7_844_657, d.reason, 1471_000);
+  assert.equal(closed.grossPct, 50);
+  assert.equal(closed.netPct, 48); // sesudah biaya model 2%
+  assert.ok(Math.abs(closed.pnlSol - 0.024) < 1e-9);
+  assert.ok(Math.abs(closed.exitMcUsd - 65_541 * 1.5) < 1e-6);
+  assert.ok(closed.observedPct > 11_000); // observasi disimpan untuk audit
+  assert.equal(isCorruptClosed(closed), false);
+});
+check('SL dan trailing juga dibatasi level aturan', () => {
+  const s = freshState();
+  const pos = openPosition(s, good, evaluate(good), 0);
+  const d = exitDecision(pos, good.priceUsd * 0.1, 60_000); // observasi -90%
+  assert.equal(d.reason, 'sl');
+  const closed = closePosition(s, pos, good.priceUsd * 0.1, 5_000, d.reason, 60_000);
+  assert.equal(closed.netPct, -22);
+  const pos2 = openPosition(freshState(), good, evaluate(good), 0);
+  exitDecision(pos2, good.priceUsd * 1.20, 60_000); // peak +20
+  const d2 = exitDecision(pos2, good.priceUsd * 0.5, 120_000); // jatuh liar
+  // Jatuh melewati SL sekaligus trailing: SL menang, fill -20.
+  assert.equal(d2.reason, 'sl');
+  const pos3 = openPosition(freshState(), good, evaluate(good), 0);
+  exitDecision(pos3, good.priceUsd * 1.20, 60_000);
+  const d3 = exitDecision(pos3, good.priceUsd * 1.05, 120_000);
+  assert.equal(d3.reason, 'trailing');
+  assert.ok(Math.abs(d3.fillPct - 12) < 1e-9); // peak 20 - trail 8, bukan observasi +5
+});
+check('sanity: lonjakan liar satu poll ditahan, terkonfirmasi diterima, glitch dibuang', () => {
+  const pos = openPosition(freshState(), good, evaluate(good), 0);
+  const wild = assessPrice(pos, good.priceUsd * 120, 7_844_657, 30_000);
+  assert.equal(wild.accepted, false);
+  assert.equal(wild.reason, 'lonjakan_harga_tersangka');
+  assert.equal(pos.peakPct, 0); // peak tidak tersentuh harga tersangka
+  // Poll berikut harga kembali normal: tersangka dibuang.
+  const back = assessPrice(pos, good.priceUsd * 1.05, 52_500, 60_000);
+  assert.equal(back.accepted, true);
+  assert.equal(pos.suspectPriceUsd, null);
+  // Lonjakan nyata dua poll berurutan level serupa: diterima.
+  pos.lastPriceUsd = good.priceUsd * 1.05;
+  assert.equal(assessPrice(pos, good.priceUsd * 10, 500_000, 90_000).accepted, false);
+  const conf = assessPrice(pos, good.priceUsd * 11, 550_000, 120_000);
+  assert.equal(conf.accepted, true);
+  assert.equal(conf.reason, 'lonjakan_terkonfirmasi');
+  // Gerak bertahap sah tidak pernah tersangka.
+  const pos2 = openPosition(freshState(), good, evaluate(good), 0);
+  for (const m of [1.4, 2.0, 2.8]) {
+    assert.equal(assessPrice(pos2, good.priceUsd * m, 50_000 * m, 30_000).accepted, true);
+    pos2.lastPriceUsd = good.priceUsd * m;
+  }
+});
+check('sanity: MC menyiratkan supply beda ditandai, harga tetap dinilai dari rasio', () => {
+  const pos = openPosition(freshState(), good, evaluate(good), 0);
+  const a = assessPrice(pos, good.priceUsd * 1.1, 5_000_000, 30_000);
+  assert.equal(a.accepted, true);
+  assert.equal(a.mcSuspect, true);
+});
+check('trade korup G20 dikarantina dari saldo, expectancy, kesiapan', () => {
+  const s = freshState();
+  s.closed = [
+    { symbol: 'G20', exitReason: 'tp', netPct: 11_929.13, pnlSol: 5.9646, closedAt: Date.now() },
+    { symbol: 'OK', exitReason: 'tp', netPct: 48, pnlSol: 0.024, closedAt: Date.now() },
+  ];
+  s.balanceSol = 0.5 + 5.9646 + 0.024;
+  s.realizedPnlSol = 5.9646 + 0.024;
+  const clean = sanitizeState(s);
+  assert.equal(clean.quarantined, 1);
+  assert.equal(s.closed[0].corrupt, true);
+  assert.ok(Math.abs(s.balanceSol - 0.524) < 1e-9);
+  const st = stats(s);
+  assert.equal(st.closed, 1);
+  assert.equal(st.corrupt, 1);
+  assert.equal(st.expectancyPct, 48);
+  assert.ok(summaryText(s).includes('1 trade KORUP dikarantina'));
+  // Kesiapan tidak menghitung trade korup sebagai sampel.
+  const s2 = freshState();
+  const base = Date.parse('2026-12-10T00:00:00+07:00');
+  for (let i = 0; i < 120; i++) {
+    s2.closed.push({ netPct: 11_929.13, pnlSol: 5.9646, closedAt: base + (i % 5) * 86_400_000 + (i % 4) * 6 * 3_600_000 });
+  }
+  sanitizeState(s2);
+  assert.equal(readiness(s2).ready, false);
+  assert.ok(readiness(s2).criteria[0].detail.startsWith('0/'));
+});
+check('selectPair: identitas mint, pair entry diprioritaskan, quote aneh ditolak', () => {
+  const sol = [...KNOWN_QUOTES][0];
+  const mk = (pairAddress, base, quote, liq, price) => ({
+    chainId: 'solana', pairAddress, dexId: 'pumpswap',
+    baseToken: { address: base, symbol: 'X' },
+    quoteToken: { address: quote, symbol: 'Q' },
+    liquidity: { usd: liq }, priceUsd: String(price),
+  });
+  const pairs = [
+    mk('PairEntry', 'Mint111', sol, 8_000, 0.00005),
+    mk('PairLiar', 'Mint111', sol, 900_000, 0.006), // likuiditas terbesar, harga 120x
+    mk('PairTokenLain', 'MintLain', sol, 5_000_000, 1),
+    mk('PairQuoteAneh', 'Mint111', 'QuoteAcak111', 5_000_000, 2),
+  ];
+  // Tanpa preferensi: quote aneh dan token lain tidak pernah dipilih.
+  assert.equal(selectPair(pairs, 'Mint111').pairAddress, 'PairLiar');
+  // Dengan pair entry: identitas entry menang atas likuiditas.
+  assert.equal(selectPair(pairs, 'Mint111', 'PairEntry').pairAddress, 'PairEntry');
+  // Hanya quote aneh: tidak ada harga sah.
+  assert.equal(selectPair([pairs[3]], 'Mint111'), null);
+  assert.equal(selectPair(pairs, 'MintTidakAda'), null);
 });
 check('maks 3 posisi dan batas rugi harian', () => {
   const s = freshState();
@@ -177,7 +288,7 @@ check('stats WR dan expectancy', () => {
 
 const gtPool = {
   attributes: {
-    name: 'FRESH / SOL', pool_created_at: '2026-12-15T05:00:00Z',
+    name: 'FRESH / SOL', address: 'PoolFresh111', pool_created_at: '2026-12-15T05:00:00Z',
     base_token_price_usd: '0.00005', fdv_usd: '50000', market_cap_usd: null,
     reserve_in_usd: '12000',
     volume_usd: { h1: '20000' },
@@ -186,6 +297,7 @@ const gtPool = {
   },
   relationships: {
     base_token: { data: { id: 'solana_FreshMint111' } },
+    quote_token: { data: { id: 'solana_So11111111111111111111111111111111111111112' } },
     dex: { data: { id: 'pumpswap' } },
   },
 };
@@ -197,6 +309,9 @@ check('enrichment cadangan GeckoTerminal untuk graduated segar', () => {
   assert.equal(gt.liquidityUsd, 12_000);
   assert.equal(gt.buysH1, 120);
   assert.equal(gt.enrichmentSource, 'geckoterminal');
+  assert.equal(gt.pairAddress, 'PoolFresh111');
+  assert.equal(gt.dexId, 'pumpswap');
+  assert.equal(gt.quoteMint, 'So11111111111111111111111111111111111111112');
   // DexScreener belum mengindeks: cadangan dipakai utuh, kandidat dievaluasi.
   const merged = mergeEnrichment(undefined, gt);
   assert.equal(merged.enrichmentSource, 'geckoterminal');

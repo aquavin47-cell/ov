@@ -119,6 +119,37 @@ State di `data/state.json` (atomik), jurnal sinyal/order di
 `data/overlap.jsonl`. Harga posisi dicek tiap 30 detik via DexScreener;
 harga basi tidak dipakai untuk exit buta.
 
+## Integritas harga posisi (perbaikan 15 Des 2026)
+
+Kasus G20: exit TP tercatat MC $65.541 → $7.844.657 (+11.929%, PnL
+5,9646 SOL) padahal TP +50%. Akar masalah: posisi tidak menyimpan
+identitas pair, tiap poll memilih ulang pair berlikuiditas terbesar
+token sama, dan PnL memakai harga observasi apa adanya tanpa batas
+aturan dan tanpa sanity lonjakan.
+
+Perbaikannya, tanpa mengubah ambang strategi:
+
+- Posisi menyimpan `pairAddress`/`dexId`/`quoteMint` entry; poll posisi
+  memprioritaskan pair yang sama. Pair DexScreener wajib baseToken
+  persis mint posisi dan berquote dikenal (SOL/USDC/USDT), kecuali
+  persis pair entry.
+- Lonjakan harga >3x (atau jatuh <1/3) terhadap harga sah terakhir
+  dalam satu poll 30 detik ditahan sebagai tersangka dan tidak
+  menyentuh peak/PnL; baru diterima bila poll berikutnya
+  mengonfirmasi level serupa. MC yang menyiratkan supply jauh beda
+  dari entry (FDV vs MC/pair lain) ditandai tersangka dan tidak
+  dipakai; exit MC diturunkan dari entry MC.
+- Fill exit dicatat pada level aturan: TP tepat +50%, SL tepat -20%,
+  trailing tepat peak-8%, time-stop dijepit [-20%, +50%]. Harga/MC
+  observasi liar disimpan terpisah untuk audit, tidak masuk PnL.
+- Trade lama yang hasilnya di luar aturan exit (net > +48% atau
+  < -22% sesudah biaya model) ditandai **KORUP** saat state dimuat,
+  dikeluarkan dari saldo, expectancy, dan indikator kesiapan live,
+  tetap terlihat berlabel di Orders. Sampel tercemar tidak perlu
+  reset manual; posisi terbuka yang sah lanjut, dan lewat hold maks
+  + 5 menit tanpa harga sah posisi ditutup di harga sah terakhir
+  berlabel stale.
+
 ## Deploy VPS (sesudah repo GitHub dibuat user)
 
 ```bash

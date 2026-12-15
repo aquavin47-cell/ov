@@ -29,7 +29,7 @@ export function summaryText(state, ts = Date.now()) {
   return [
     `Overlap PAPER — ${when} WIB`,
     `Saldo paper: ${fmt(state.balanceSol)} SOL · PnL total ${fmt(state.realizedPnlSol)} SOL · hari ini ${fmt(state.pnlTodaySol)} SOL (${state.tradesToday} trade)`,
-    `Trade tertutup: ${s.closed} (menang ${s.wins} / kalah ${s.losses}) · WR ${s.wr == null ? '–' : fmt(s.wr, 1) + '%'}`,
+    `Trade tertutup: ${s.closed} (menang ${s.wins} / kalah ${s.losses}) · WR ${s.wr == null ? '–' : fmt(s.wr, 1) + '%'}${s.corrupt ? ` · ${s.corrupt} trade KORUP dikarantina, tidak dihitung` : ''}`,
     `Expectancy: ${pct(s.expectancyPct)}/trade · ${s.expectancySol == null ? '–' : fmt(s.expectancySol) + ' SOL/trade'} · median ${pct(s.medianPct)}`,
     `Posisi terbuka: ${state.open.length} · sinyal hari ini: ${state.signalsToday}`,
     funnelText(state.feed?.lastFunnel),
@@ -108,6 +108,8 @@ function render(){ if(!data)return; const s=data.stats;
  +(data.open.map(p=>'<div class="row"><b>'+p.symbol+'</b> '+p.mint+'<br>sumber '+p.sources.join('+')
    +' · prescore '+p.prescore+' · momentum '+p.momentum+' · size '+p.sizeSol+' SOL · umur '+p.ageSec+'dtk</div>').join('')||'<div class="row">belum ada</div>')
  +'<h3>Closed</h3>'+(data.closed.map(p=>'<div class="row"><b>'+p.symbol+'</b> '+p.exitReason
+   +(p.corrupt?' · <span class="neg">KORUP — tidak dihitung</span>':'')
+   +(p.stalePrice?' · harga stale':'')
    +' · MC $'+Math.round(p.entryMcUsd).toLocaleString()+' → $'+Math.round(p.exitMcUsd||0).toLocaleString()
    +' · <span class="'+cls(p.netPct)+'">'+pc(p.netPct)+'</span> · '+f(p.pnlSol)+' SOL · hold '+p.holdSec+'dtk</div>').join('')||'<div class="row">belum ada</div>')
  +'<h3>Sinyal terakhir</h3>'+data.signals.map(x=>'<div class="row">'+x.symbol+' '+x.sources.join('+')

@@ -20,7 +20,9 @@ function wibDay(ts) {
 }
 
 export function readiness(state, cfg = READINESS) {
-  const closed = state.closed || [];
+  // Trade korup (hasil di luar aturan exit, mis. G20 +11.929%) tidak
+  // pernah dihitung ke kesiapan live.
+  const closed = (state.closed || []).filter(p => !p.corrupt);
   const nets = closed.map(p => p.netPct);
   const expectancy = nets.length ? nets.reduce((a, b) => a + b, 0) / nets.length : null;
   const sortedDesc = [...nets].sort((a, b) => b - a);

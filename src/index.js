@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { CONFIG } from './config.js';
 import { fetchDiscovery, enrich, holdersProxy, startFeeClaimStream } from './sources.js';
 import { evaluate, needsHolderMeasurement } from './scoring.js';
-import { freshState, rollDay, openBlockReason, openPosition, exitDecision, closePosition } from './paper.js';
+import { freshState, rollDay, openBlockReason, openPosition, exitDecision, closePosition, assessPrice, sanitizeState } from './paper.js';
 import { startMiniApp, funnelText } from './miniapp.js';
 
 // Overlap paper: Charon Degen versi sumber sendiri. PAPER dipaksa —
@@ -17,7 +17,16 @@ const log = (...a) => console.log(new Date().toISOString(), ...a);
 
 let state = freshState();
 if (existsSync(STATE_PATH)) {
-  try { state = { ...freshState(), ...JSON.parse(readFileSync(STATE_PATH, 'utf8')) }; }
+  try {
+    state = { ...freshState(), ...JSON.parse(readFileSync(STATE_PATH, 'utf8')) };
+    // Karantina trade korup lama (hasil di luar aturan exit, mis. G20
+    // +11.929%): ditandai, dikeluarkan dari saldo/expectancy/kesiapan,
+    // posisi terbuka sah lanjut — reset manual tidak perlu.
+    const clean = sanitizeState(state);
+    if (clean.quarantined) {
+      log(`[state] ${clean.quarantined} trade korup dikarantina, tidak dihitung ke saldo/expectancy/kesiapan live`);
+    }
+  }
   catch (e) { log('[state] gagal baca, mulai bersih:', e.message); }
 }
 function save() {
@@ -92,6 +101,8 @@ async function pollCandidates() {
       ageMin: Number.isFinite(ageBase) ? (now - ageBase) / 60_000 : null,
       holdersProxy: undefined, // belum diukur
       sources: [...disc.sources],
+      pairAddress: e.pairAddress ?? null, dexId: e.dexId ?? null,
+      quoteMint: e.quoteMint ?? null, enrichmentSource: e.enrichmentSource || 'dexscreener',
       feeClaimSol: feeClaims.get(mint)?.distributedSol ?? null,
     };
     // RugCheck hanya untuk kandidat yang sudah dekat lolos (hemat request).
@@ -135,17 +146,50 @@ async function pollCandidates() {
 
 async function pollPositions() {
   if (!state.open.length) return;
-  const enriched = await enrich(state.open.map(p => p.mint));
+  const now = Date.now();
+  // Pair entry diprioritaskan: harga posisi tidak berganti pool diam-diam.
+  const preferred = new Map(state.open.map(p => [p.mint, p.pairAddress]));
+  const enriched = await enrich(state.open.map(p => p.mint), null, preferred);
   for (const pos of [...state.open]) {
     const e = enriched.get(pos.mint);
-    if (!e?.priceUsd) continue; // harga basi: jangan exit buta, tunggu poll berikut
+    const overdue = now - pos.openedAt
+      >= (CONFIG.maxHoldMin + CONFIG.staleExitGraceMin) * 60_000;
+    if (!e?.priceUsd) {
+      // Harga basi: jangan exit buta, tapi juga jangan menggantung
+      // melewati hold maks tanpa batas. Lewat grace, tutup di harga sah
+      // terakhir (fill dijepit SL/TP) berlabel stale.
+      if (overdue && pos.lastPriceUsd > 0) {
+        const closed = closePosition(state, pos, pos.lastPriceUsd, pos.lastMcUsd, 'time_stop', now);
+        closed.stalePrice = true;
+        journal({ type: 'close', ...closed });
+        log(`[close] ${closed.symbol} time_stop STALE (tanpa harga sah) net ${closed.netPct.toFixed(2)}% PnL ${closed.pnlSol.toFixed(4)} SOL`);
+      }
+      continue;
+    }
+    // Sanity dulu: lonjakan liar satu poll tidak menyentuh peak/PnL
+    // sebelum terkonfirmasi poll berikutnya.
+    const sanity = assessPrice(pos, e.priceUsd, e.mcUsd, now);
+    if (!sanity.accepted) {
+      log(`[posisi] ${pos.symbol} harga tersangka ditahan (${sanity.reason}, rasio ${sanity.ratio?.toFixed(2)}x, pair ${e.pairAddress || '-'} vs entry ${pos.pairAddress || '-'})`);
+      journal({ type: 'price_suspect', mint: pos.mint, symbol: pos.symbol, reason: sanity.reason, ratio: sanity.ratio, priceUsd: e.priceUsd, mcUsd: e.mcUsd, pairAddress: e.pairAddress ?? null, entryPairAddress: pos.pairAddress ?? null });
+      if (overdue && pos.lastPriceUsd > 0) {
+        const closed = closePosition(state, pos, pos.lastPriceUsd, pos.lastMcUsd, 'time_stop', now);
+        closed.stalePrice = true;
+        journal({ type: 'close', ...closed });
+        log(`[close] ${closed.symbol} time_stop STALE (harga tersangka tak terkonfirmasi) net ${closed.netPct.toFixed(2)}% PnL ${closed.pnlSol.toFixed(4)} SOL`);
+      }
+      continue;
+    }
+    if (sanity.reason === 'lonjakan_terkonfirmasi') {
+      log(`[posisi] ${pos.symbol} lonjakan harga terkonfirmasi dua poll, diterima; fill exit tetap level aturan`);
+    }
     pos.lastPriceUsd = e.priceUsd;
-    pos.lastMcUsd = e.mcUsd || pos.lastMcUsd;
-    const d = exitDecision(pos, e.priceUsd);
+    if (e.mcUsd && !sanity.mcSuspect) pos.lastMcUsd = e.mcUsd;
+    const d = exitDecision(pos, e.priceUsd, now);
     if (d.exit) {
-      const closed = closePosition(state, pos, e.priceUsd, e.mcUsd, d.reason);
+      const closed = closePosition(state, pos, e.priceUsd, e.mcUsd, d.reason, now);
       journal({ type: 'close', ...closed });
-      log(`[close] ${closed.symbol} ${closed.exitReason} net ${closed.netPct.toFixed(2)}% PnL ${closed.pnlSol.toFixed(4)} SOL`);
+      log(`[close] ${closed.symbol} ${closed.exitReason} net ${closed.netPct.toFixed(2)}% (observasi ${closed.observedPct.toFixed(2)}%) PnL ${closed.pnlSol.toFixed(4)} SOL`);
     }
   }
   save();

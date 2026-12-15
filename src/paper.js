@@ -34,7 +34,7 @@ export function openBlockReason(state, mint, ts = Date.now(), cfg = CONFIG) {
   if (state.pnlTodaySol <= -cfg.dailyLossLimitSol) return 'batas_rugi_harian';
   const exposure = state.open.reduce((a, p) => a + p.sizeSol, 0);
   if (state.balanceSol - exposure < cfg.sizeSol) return 'saldo_tidak_cukup';
-  const last = [...state.closed].reverse().find(p => p.mint === mint);
+  const last = [...state.closed].reverse().find(p => p.mint === mint && !p.corrupt);
   if (last && ts - last.closedAt < cfg.cooldownMin * 60_000) return 'cooldown';
   return null;
 }
@@ -47,6 +47,13 @@ export function openPosition(state, c, ev, ts = Date.now(), cfg = CONFIG) {
     lastPriceUsd: c.priceUsd, lastMcUsd: c.mcUsd,
     sizeSol: cfg.sizeSol, openedAt: ts,
     sources: [...new Set(c.sources || [])],
+    // Identitas pair harga masuk: poll posisi memprioritaskan pair yang
+    // sama, bukan memilih ulang pair berlikuiditas terbesar tiap 30 detik
+    // (pair bisa berganti ke pool lain token sama dengan harga liar).
+    pairAddress: c.pairAddress ?? null,
+    dexId: c.dexId ?? null,
+    quoteMint: c.quoteMint ?? null,
+    enrichmentSource: c.enrichmentSource ?? null,
     feeClaimSol: c.feeClaimSol ?? null,
     prescore: ev.prescore, momentum: ev.momentum.score, momentumParts: ev.momentum.parts,
     peakPct: 0, trailingArmed: false,
@@ -56,27 +63,91 @@ export function openPosition(state, c, ev, ts = Date.now(), cfg = CONFIG) {
   return pos;
 }
 
-// Keputusan exit untuk satu posisi pada harga sekarang.
-// Mengembalikan { exit, reason, pct } — pct kotor sebelum biaya model.
+// Sanity harga posisi sebelum harga observasi boleh menyentuh peak/PnL.
+// Lonjakan >maxPriceJumpRatio (atau jatuh di bawah kebalikannya) terhadap
+// harga sah terakhir dalam satu poll dianggap tersangka: bisa salah pair,
+// pool dimanipulasi, atau glitch enrichment. Harga tersangka harus
+// terkonfirmasi poll berikutnya pada level serupa sebelum diterima; bila
+// harga kembali normal, tersangka dibuang. Gerak sah bertahap tidak kena
+// karena tiap poll 30 detik dibandingkan ke harga sah terakhir.
+// MC yang menyiratkan supply jauh beda dari entry (FDV vs MC, pair lain)
+// hanya menandai MC tersangka — PnL dihitung dari harga, dan exitMcUsd
+// diturunkan dari entryMc, bukan MC observasi.
+export function assessPrice(pos, priceUsd, mcUsd, ts = Date.now(), cfg = CONFIG) {
+  if (!Number.isFinite(priceUsd) || priceUsd <= 0) {
+    return { accepted: false, suspect: true, reason: 'harga_tidak_valid' };
+  }
+  const ref = pos.lastPriceUsd > 0 ? pos.lastPriceUsd : pos.entryPriceUsd;
+  const ratio = priceUsd / ref;
+  let mcSuspect = false;
+  if (mcUsd > 0 && pos.entryMcUsd > 0 && pos.entryPriceUsd > 0) {
+    const supplyRatio = (mcUsd / priceUsd) / (pos.entryMcUsd / pos.entryPriceUsd);
+    mcSuspect = supplyRatio > 4 || supplyRatio < 0.25;
+  }
+  if (ratio <= cfg.maxPriceJumpRatio && ratio >= 1 / cfg.maxPriceJumpRatio) {
+    pos.suspectPriceUsd = null; pos.suspectReason = null; pos.suspectAt = null;
+    return { accepted: true, suspect: false, reason: null, ratio, mcSuspect };
+  }
+  // Konfirmasi: tersangka sebelumnya pada level serupa (dalam faktor
+  // suspectConfirmRatio) dan masih tersangka terhadap harga sah terakhir
+  // berarti geraknya nyata, bukan glitch satu poll. Exit tetap dibatasi
+  // level aturan, jadi menerima harga ini tidak menggelembungkan PnL.
+  const prev = pos.suspectPriceUsd;
+  if (prev > 0) {
+    const confirmRatio = priceUsd / prev;
+    if (confirmRatio <= cfg.suspectConfirmRatio && confirmRatio >= 1 / cfg.suspectConfirmRatio) {
+      pos.suspectPriceUsd = null; pos.suspectReason = null; pos.suspectAt = null;
+      return { accepted: true, suspect: false, reason: 'lonjakan_terkonfirmasi', ratio, mcSuspect };
+    }
+  }
+  pos.suspectPriceUsd = priceUsd;
+  pos.suspectReason = ratio > 1 ? 'lonjakan_harga_tersangka' : 'jatuh_harga_tersangka';
+  pos.suspectAt = ts;
+  return { accepted: false, suspect: true, reason: pos.suspectReason, ratio, mcSuspect };
+}
+
+// Level fill exit menurut aturan, bukan harga observasi sesudahnya.
+// TP tercatat tepat +tpPct walau poll melihat +11.929% (kasus G20);
+// SL tepat slPct walau harga sudah jauh di bawah; trailing tepat
+// peak-trail. Time-stop memakai pct observasi yang sudah lolos sanity,
+// tetap dijepit ke [slPct, tpPct] karena melewati batas itu seharusnya
+// sudah exit TP/SL lebih dulu.
+export function exitFillPct(pos, reason, observedPct, cfg = CONFIG) {
+  if (reason === 'tp') return cfg.tpPct;
+  if (reason === 'sl') return cfg.slPct;
+  if (reason === 'trailing') return pos.peakPct - cfg.trailingTrailPct;
+  return Math.min(cfg.tpPct, Math.max(cfg.slPct, observedPct));
+}
+
+// Keputusan exit untuk satu posisi pada harga sekarang yang SUDAH lolos
+// assessPrice. Mengembalikan { exit, reason, pct, fillPct } — pct
+// observasi, fillPct level aturan tempat PnL dicatat.
 export function exitDecision(pos, priceUsd, ts = Date.now(), cfg = CONFIG) {
   const pct = (priceUsd / pos.entryPriceUsd - 1) * 100;
   pos.peakPct = Math.max(pos.peakPct, pct);
   if (pct >= cfg.trailingActivatePct) pos.trailingArmed = true;
-  if (pct >= cfg.tpPct) return { exit: true, reason: 'tp', pct };
-  if (pct <= cfg.slPct) return { exit: true, reason: 'sl', pct };
-  if (pos.trailingArmed && pct <= pos.peakPct - cfg.trailingTrailPct) {
-    return { exit: true, reason: 'trailing', pct };
-  }
-  if (ts - pos.openedAt >= cfg.maxHoldMin * 60_000) return { exit: true, reason: 'time_stop', pct };
-  return { exit: false, reason: null, pct };
+  let reason = null;
+  if (pct >= cfg.tpPct) reason = 'tp';
+  else if (pct <= cfg.slPct) reason = 'sl';
+  else if (pos.trailingArmed && pct <= pos.peakPct - cfg.trailingTrailPct) reason = 'trailing';
+  else if (ts - pos.openedAt >= cfg.maxHoldMin * 60_000) reason = 'time_stop';
+  if (!reason) return { exit: false, reason: null, pct, fillPct: null };
+  return { exit: true, reason, pct, fillPct: exitFillPct(pos, reason, pct, cfg) };
 }
 
 export function closePosition(state, pos, priceUsd, mcUsd, reason, ts = Date.now(), cfg = CONFIG) {
-  const grossPct = (priceUsd / pos.entryPriceUsd - 1) * 100;
+  const observedPct = (priceUsd / pos.entryPriceUsd - 1) * 100;
+  const grossPct = exitFillPct(pos, reason, observedPct, cfg);
   const netPct = grossPct - cfg.costPct;
   const pnlSol = pos.sizeSol * netPct / 100;
   const closed = {
-    ...pos, exitPriceUsd: priceUsd, exitMcUsd: mcUsd ?? null,
+    ...pos,
+    // Harga/MC exit tercatat pada level aturan; observasi liar disimpan
+    // terpisah untuk audit, tidak masuk PnL.
+    exitPriceUsd: pos.entryPriceUsd * (1 + grossPct / 100),
+    exitMcUsd: pos.entryMcUsd > 0 ? pos.entryMcUsd * (1 + grossPct / 100) : (mcUsd ?? null),
+    observedExitPriceUsd: priceUsd, observedExitMcUsd: mcUsd ?? null,
+    observedPct,
     closedAt: ts, holdSec: Math.round((ts - pos.openedAt) / 1000),
     exitReason: reason, grossPct, netPct, pnlSol,
   };
@@ -90,19 +161,60 @@ export function closePosition(state, pos, priceUsd, mcUsd, reason, ts = Date.now
   return closed;
 }
 
+// Trade korup: hasil di luar yang mungkin dihasilkan aturan exit.
+// TP maks net tpPct-costPct, SL min slPct-costPct; di luar itu harga
+// observasi liar pasti sudah masuk PnL (kasus G20 +11.929%). Trade
+// seperti itu ditandai dan dikeluarkan dari expectancy, kesiapan live,
+// dan saldo — bukan dihapus diam-diam, tetap terlihat berlabel KORUP.
+export function isCorruptClosed(p, cfg = CONFIG) {
+  if (p.corrupt) return true;
+  if (!Number.isFinite(p.netPct)) return true;
+  return p.netPct > cfg.tpPct - cfg.costPct + 0.01
+    || p.netPct < cfg.slPct - cfg.costPct - 0.01;
+}
+
+// Bersihkan state lama saat dimuat: tandai trade korup, hitung ulang
+// saldo/PnL hanya dari trade sah, jepit peak posisi terbuka yang sudah
+// melewati TP (seharusnya sudah exit; peak liar tidak boleh mengarm
+// trailing). Dengan ini sampel tercemar tidak perlu reset manual:
+// trade korup terkarantina, posisi terbuka sah lanjut.
+export function sanitizeState(state, cfg = CONFIG) {
+  let quarantined = 0;
+  for (const p of state.closed || []) {
+    if (!p.corrupt && isCorruptClosed(p, cfg)) {
+      p.corrupt = true;
+      p.corruptReason = 'hasil_di_luar_aturan_exit';
+      quarantined += 1;
+    }
+  }
+  const valid = (state.closed || []).filter(p => !p.corrupt);
+  state.realizedPnlSol = valid.reduce((a, p) => a + (p.pnlSol || 0), 0);
+  state.balanceSol = cfg.paperBalanceSol + state.realizedPnlSol;
+  rollDay(state);
+  state.pnlTodaySol = valid
+    .filter(p => wibDay(p.closedAt) === state.day)
+    .reduce((a, p) => a + (p.pnlSol || 0), 0);
+  for (const pos of state.open || []) {
+    if (pos.peakPct > cfg.tpPct) pos.peakPct = cfg.tpPct;
+  }
+  return { quarantined, validClosed: valid.length };
+}
+
 export function stats(state) {
-  const closed = state.closed;
+  const closed = state.closed.filter(p => !p.corrupt);
+  const corrupt = state.closed.length - closed.length;
   const wins = closed.filter(p => p.netPct > 0).length;
   const losses = closed.filter(p => p.netPct < 0).length;
   const nets = closed.map(p => p.netPct).sort((a, b) => a - b);
   const median = nets.length
     ? (nets.length % 2 ? nets[(nets.length - 1) / 2] : (nets[nets.length / 2 - 1] + nets[nets.length / 2]) / 2)
     : null;
+  const validPnlSol = closed.reduce((a, p) => a + (p.pnlSol || 0), 0);
   return {
-    closed: closed.length, wins, losses,
+    closed: closed.length, corrupt, wins, losses,
     wr: closed.length ? wins / closed.length * 100 : null,
     expectancyPct: closed.length ? nets.reduce((a, b) => a + b, 0) / closed.length : null,
-    expectancySol: closed.length ? state.realizedPnlSol / closed.length : null,
+    expectancySol: closed.length ? validPnlSol / closed.length : null,
     medianPct: median,
   };
 }
