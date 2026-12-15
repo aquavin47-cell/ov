@@ -26,7 +26,10 @@ export function funnelText(f) {
   const top = Object.entries(f.rejectReasons || {})
     .sort((a, b) => b[1] - a[1]).slice(0, 3)
     .map(([k, v]) => `${k}=${v}`).join(', ') || '–';
-  return `Corong siklus terakhir: discovery ${f.discovery} (${by}) · ter-enrich ${f.enriched} (cadangan GeckoTerminal ${f.enrichmentFallback || 0}) · dievaluasi ${f.evaluated} · lolos ${f.passed} · dibuka ${f.opened} · tolak terbanyak: ${top}`;
+  const gt = f.gt
+    ? ` · request GT siklus ini discovery ${f.gt.discovery} + OHLCV label ${f.gt.ohlcv} (cache ${f.gt.ohlcvCacheHits || 0}, dilewati anggaran ${f.gt.skippedBudget || 0}, cooldown ${f.gt.skippedCooldown || 0}${f.gt.rateLimited ? `, kena 429 x${f.gt.rateLimited}` : ''}${f.gt.cooldownSec ? `, cooldown label sisa ${f.gt.cooldownSec}dtk` : ''})`
+    : '';
+  return `Corong siklus terakhir: discovery ${f.discovery} (${by}) · ter-enrich ${f.enriched} (cadangan GeckoTerminal ${f.enrichmentFallback || 0}) · dievaluasi ${f.evaluated} · lolos ${f.passed} · dibuka ${f.opened} · tolak terbanyak: ${top}${gt}`;
 }
 
 export function jupiterText(state) {
@@ -149,7 +152,15 @@ function render(){ if(!data)return; const s=data.stats;
      +' · ter-enrich '+data.feed.lastFunnel.enriched+' (cadangan GT '+(data.feed.lastFunnel.enrichmentFallback||0)+')'
      +' · dievaluasi '+data.feed.lastFunnel.evaluated+' · lolos '+data.feed.lastFunnel.passed
      +' · dibuka '+data.feed.lastFunnel.opened
-     +'<br>tolak terbanyak: '+(Object.entries(data.feed.lastFunnel.rejectReasons||{}).sort((a,b)=>b[1]-a[1]).slice(0,3).map(x=>x[0]+'='+x[1]).join(', ')||'–'))
+     +'<br>tolak terbanyak: '+(Object.entries(data.feed.lastFunnel.rejectReasons||{}).sort((a,b)=>b[1]-a[1]).slice(0,3).map(x=>x[0]+'='+x[1]).join(', ')||'–')
+     +(data.feed.lastFunnel.gt?('<br>request GT siklus ini discovery '+data.feed.lastFunnel.gt.discovery
+       +' + OHLCV label '+data.feed.lastFunnel.gt.ohlcv
+       +' (cache '+(data.feed.lastFunnel.gt.ohlcvCacheHits||0)
+       +', dilewati anggaran '+(data.feed.lastFunnel.gt.skippedBudget||0)
+       +', cooldown '+(data.feed.lastFunnel.gt.skippedCooldown||0)
+       +(data.feed.lastFunnel.gt.rateLimited?', kena 429 x'+data.feed.lastFunnel.gt.rateLimited:'')
+       +(data.feed.lastFunnel.gt.cooldownSec?', cooldown label sisa '+data.feed.lastFunnel.gt.cooldownSec+'dtk':'')+')'):'')
+     )
      :'corong siklus terakhir belum ada')+'</div>'
  +'<h3>Label shadow</h3><div class="row">berlabel '+data.shadow.labeled+'/'+data.shadow.validClosed+' trade sah'
    +(data.shadow.unlabeled?' · '+data.shadow.unlabeled+' lama belum berlabel':'')

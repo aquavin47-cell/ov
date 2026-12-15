@@ -20,8 +20,80 @@ const RC = 'https://api.rugcheck.xyz/v1/tokens/';
 
 async function getJson(url, timeoutMs = 15_000) {
   const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: 'application/json' } });
-  if (!res.ok) throw new Error(`HTTP ${res.status} ${url.split('?')[0]}`);
+  if (!res.ok) {
+    const err = new Error(`HTTP ${res.status} ${url.split('?')[0]}`);
+    err.status = res.status;
+    // Retry-After (detik atau tanggal HTTP) dihormati untuk cooldown
+    // label GeckoTerminal; tanpa header dipakai bawaan di bawah.
+    const retryAfter = res.headers?.get?.('retry-after');
+    if (retryAfter) {
+      const secs = Number(retryAfter);
+      const ms = Number.isFinite(secs) ? secs * 1000 : Date.parse(retryAfter) - Date.now();
+      if (Number.isFinite(ms) && ms > 0) err.retryAfterMs = ms;
+    }
+    throw err;
+  }
   return res.json();
+}
+
+// --- Anggaran request GeckoTerminal (perbaikan 429, operasional saja) ---
+// Hitungan sebelum perbaikan, per menit poll 60 detik:
+//   discovery trending + new_pools = 2 request tetap, ditambah OHLCV
+//   high60m untuk SETIAP sinyal tercatat (lolos atau overlap >=2 sumber)
+//   yang pool-nya tidak ada di cache 2 menit — tanpa batas jumlah.
+//   R sinyal tercatat berpool beda dalam satu siklus = 2 + R request
+//   dalam menit itu (mis. R=10 -> 12, R=20 -> 22), dan pool yang sama
+//   tercatat tiap poll meledak serempak tiap cache 2 menit kedaluwarsa.
+// Sesudah perbaikan total GeckoTerminal bot ini <= 8/menit:
+//   discovery tetap 2/menit (inti, tidak pernah di-cache/dilewati —
+//   posisi tidak boleh dibuka dari discovery basi), OHLCV label maks
+//   6 per 60 detik bergulir, sinyal non-prioritas (overlap tapi tidak
+//   lolos) maks memakai 3 di antaranya supaya kandidat lolos selalu
+//   kebagian sisa. Kelebihan = label tidak_terukur, bukan request.
+//   Sesudah 429 GeckoTerminal mana pun, request OHLCV opsional berhenti
+//   sementara (cooldown); discovery inti tetap dicoba tiap poll dan
+//   kegagalan sebagian sumber tetap tidak membuang siklus.
+// Ini hanya mengatur request label/discovery: ambang strategi, PnL,
+// dan kesiapan live tidak disentuh.
+export const GT_LIMITS = Object.freeze({
+  discoveryPerPoll: 2,
+  ohlcvMaxPerMinute: 6,
+  ohlcvNonPriorityMaxPerMinute: 3,
+  highCacheMs: 5 * 60_000, // sukses; label saja, high bisa basi s.d. 5 menit
+  highFailCacheMs: 2 * 60_000,
+  cooldownMs: 2 * 60_000, // bawaan bila 429 tanpa Retry-After
+  cooldownMinMs: 60_000,
+  cooldownMaxMs: 10 * 60_000,
+});
+let gtOhlcvWindow = []; // timestamp request OHLCV 60 detik terakhir
+let gtCooldownUntil = 0;
+const gtStats = {
+  discoveryRequests: 0, ohlcvRequests: 0, ohlcvCacheHits: 0,
+  ohlcvSkippedBudget: 0, ohlcvSkippedCooldown: 0,
+  rateLimited: 0, lastRateLimitedAt: null,
+};
+export function gtRateStats(now = Date.now()) {
+  gtOhlcvWindow = gtOhlcvWindow.filter(t => now - t < 60_000);
+  return {
+    ...gtStats,
+    ohlcvLastMinute: gtOhlcvWindow.length,
+    cooldownUntil: gtCooldownUntil || null,
+    cooldownRemainingMs: Math.max(0, gtCooldownUntil - now),
+  };
+}
+export function _resetGtRateForTest() {
+  gtOhlcvWindow = [];
+  gtCooldownUntil = 0;
+  for (const k of Object.keys(gtStats)) gtStats[k] = k === 'lastRateLimitedAt' ? null : 0;
+  highCache.clear();
+}
+function noteGtRateLimited(err, now) {
+  if (err?.status !== 429 && !/HTTP 429\b/.test(err?.message || '')) return;
+  const wanted = err.retryAfterMs || GT_LIMITS.cooldownMs;
+  const cooldown = Math.min(GT_LIMITS.cooldownMaxMs, Math.max(GT_LIMITS.cooldownMinMs, wanted));
+  gtCooldownUntil = Math.max(gtCooldownUntil, now + cooldown);
+  gtStats.rateLimited += 1;
+  gtStats.lastRateLimitedAt = now;
 }
 
 function poolMint(pool) {
@@ -67,7 +139,7 @@ export function gtPoolEnrichment(pool) {
 
 // Mengembalikan Map mint -> { sources:Set, poolCreatedAt, gt }
 // gt = enrichment cadangan dari pool GeckoTerminal berreserve terbesar.
-export async function fetchDiscovery() {
+export async function fetchDiscovery(now = Date.now()) {
   const found = new Map();
   const add = (pool, source) => {
     const mint = poolMint(pool);
@@ -88,18 +160,24 @@ export async function fetchDiscovery() {
   // found.errors supaya terlihat di log/feed, bukan diam. Dua-duanya
   // gagal baru throw (siklus error, funnel lama tetap tampil).
   const errors = [];
+  // Discovery inti selalu dicoba segar tiap poll, termasuk selama
+  // cooldown label sesudah 429: tidak ada cache discovery, jadi posisi
+  // tidak pernah dibuka dari data discovery basi. 429 di sini hanya
+  // menghentikan request OHLCV opsional, bukan discovery berikutnya.
   try {
+    gtStats.discoveryRequests += 1;
     const trending = await getJson(`${GT}/trending_pools?page=1&duration=5m`);
     for (const p of trending.data || []) add(p, 'trending');
-  } catch (e) { errors.push(`trending: ${e.message}`); }
+  } catch (e) { noteGtRateLimited(e, now); errors.push(`trending: ${e.message}`); }
   try {
+    gtStats.discoveryRequests += 1;
     const fresh = await getJson(`${GT}/new_pools?page=1`);
     for (const p of fresh.data || []) {
       const dex = p.relationships?.dex?.data?.id || '';
       // Pool PumpSwap baru = token baru graduated dari bonding curve.
       if (dex.includes('pumpswap')) add(p, 'graduated');
     }
-  } catch (e) { errors.push(`graduated: ${e.message}`); }
+  } catch (e) { noteGtRateLimited(e, now); errors.push(`graduated: ${e.message}`); }
   if (errors.length === 2) throw new Error(errors.join('; '));
   found.errors = errors;
   return found;
@@ -337,12 +415,28 @@ export function parseOhlcvHigh(data, now = Date.now(), windowMin = 60) {
 }
 
 const highCache = new Map(); // pool -> { at, value }
-// Cache 2 menit: sinyal token sama berulang tiap poll tidak membakar
-// rate limit GeckoTerminal (~30/menit) untuk label yang sama.
-export async function poolHighUsd(poolAddress, now = Date.now()) {
+// Cache sukses 5 menit (sebelumnya 2): sinyal token sama berulang tiap
+// poll tidak membakar rate limit GeckoTerminal untuk label yang sama.
+// Konsekuensi jujur: high yang dipakai bisa basi sampai 5 menit (jendela
+// 60 menitnya berakhir saat request terakhir, bukan saat sinyal ini) —
+// definisi kesegaran label berubah, strategi/PnL tidak. Gagal hanya
+// di-cache 2 menit supaya gangguan sesaat tidak lama jadi tidak_terukur.
+// priority=true untuk kandidat lolos (calon posisi/trade, labelnya yang
+// masuk ringkasan shadow); non-prioritas dibatasi lebih ketat di atas.
+export async function poolHighUsd(poolAddress, now = Date.now(), { priority = false } = {}) {
   if (!poolAddress) return null;
   const hit = highCache.get(poolAddress);
-  if (hit && now - hit.at < 2 * 60_000) return hit.value;
+  const ttl = hit?.value != null ? GT_LIMITS.highCacheMs : GT_LIMITS.highFailCacheMs;
+  if (hit && now - hit.at < ttl) { gtStats.ohlcvCacheHits += 1; return hit.value; }
+  // Cooldown sesudah 429: label berhenti menembak, discovery tetap jalan.
+  // Hasil lewati tidak di-cache, jadi sesudah cooldown bisa dicoba lagi.
+  if (now < gtCooldownUntil) { gtStats.ohlcvSkippedCooldown += 1; return null; }
+  gtOhlcvWindow = gtOhlcvWindow.filter(t => now - t < 60_000);
+  const cap = priority ? GT_LIMITS.ohlcvMaxPerMinute : GT_LIMITS.ohlcvNonPriorityMaxPerMinute;
+  if (gtOhlcvWindow.length >= cap) { gtStats.ohlcvSkippedBudget += 1; return null; }
+  // Request gagal pun menghabiskan kuota server, jadi dihitung di muka.
+  gtOhlcvWindow.push(now);
+  gtStats.ohlcvRequests += 1;
   let value = null;
   try {
     const data = await getJson(
@@ -350,10 +444,10 @@ export async function poolHighUsd(poolAddress, now = Date.now()) {
       10_000,
     );
     value = parseOhlcvHigh(data, now);
-  } catch { value = null; }
+  } catch (e) { noteGtRateLimited(e, now); value = null; }
   highCache.set(poolAddress, { at: now, value });
   if (highCache.size > 500) {
-    for (const [k, v] of highCache) if (now - v.at >= 2 * 60_000) highCache.delete(k);
+    for (const [k, v] of highCache) if (now - v.at >= GT_LIMITS.highCacheMs) highCache.delete(k);
     while (highCache.size > 500) highCache.delete(highCache.keys().next().value);
   }
   return value;

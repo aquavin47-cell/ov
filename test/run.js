@@ -1,7 +1,7 @@
 import assert from 'node:assert';
 import { evaluate, momentumScore, filterReasons, needsHolderMeasurement } from '../src/scoring.js';
 import { freshState, openPosition, exitDecision, closePosition, openBlockReason, stats, assessPrice, sanitizeState, isCorruptClosed, quoteStats, normalizeState } from '../src/paper.js';
-import { parseDistFees, base58, createFeeClaimDeduper, feeClaimKey, gtPoolEnrichment, mergeEnrichment, fetchDiscovery, parseHoldersProxy, holdersProxy, selectPair, KNOWN_QUOTES, parseRugcheckSecurity, rugcheckSecurity, parseOhlcvHigh, poolHighUsd, enrich, startFeeClaimStream } from '../src/sources.js';
+import { parseDistFees, base58, createFeeClaimDeduper, feeClaimKey, gtPoolEnrichment, mergeEnrichment, fetchDiscovery, parseHoldersProxy, holdersProxy, selectPair, KNOWN_QUOTES, parseRugcheckSecurity, rugcheckSecurity, parseOhlcvHigh, poolHighUsd, gtRateStats, _resetGtRateForTest, GT_LIMITS, enrich, startFeeClaimStream } from '../src/sources.js';
 import { readiness } from '../src/readiness.js';
 import { publicState, summaryText, funnelText, jupiterText, shadowText, escapeHtml } from '../src/miniapp.js';
 import { buildShadowLabel, shadowStats } from '../src/shadow.js';
@@ -961,5 +961,143 @@ check('audit: quoteStats label tidak sah tidak dobel dihitung gagal', () => {
   assert.equal(q.failed, 0);
 });
 
+
+{
+  // Anggaran OHLCV label: non-prioritas maks 3/menit, total maks 6/menit,
+  // sisa dicadangkan kandidat lolos (prioritas). Kelebihan = null
+  // (tidak_terukur) tanpa request, bukan menembak GeckoTerminal lagi.
+  _resetGtRateForTest();
+  const realFetch = globalThis.fetch;
+  const urls = [];
+  const t0 = Date.parse('2026-12-15T09:00:00Z');
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    return { ok: true, json: async () => ({
+      data: { attributes: { ohlcv_list: [[t0 / 1000 - 60, 1, 0.00008, 1, 1, 1]] } },
+    }) };
+  };
+  try {
+    for (let i = 0; i < 3; i += 1) assert.ok(await poolHighUsd(`BudgetPool${i}`, t0));
+    assert.equal(await poolHighUsd('BudgetPool3', t0), null); // non-prioritas ke-4 dilewati
+    assert.equal(urls.length, 3);
+    for (let i = 0; i < 3; i += 1) {
+      assert.ok(await poolHighUsd(`BudgetPrio${i}`, t0, { priority: true }));
+    }
+    assert.equal(urls.length, 6); // total mentok 6/menit
+    assert.equal(await poolHighUsd('BudgetPrio3', t0, { priority: true }), null);
+    assert.equal(urls.length, 6);
+    const st = gtRateStats(t0);
+    assert.equal(st.ohlcvRequests, 6);
+    assert.equal(st.ohlcvSkippedBudget, 2);
+    assert.equal(st.ohlcvLastMinute, 6);
+    // Jendela bergulir: sesudah 61 detik request baru boleh lagi.
+    assert.ok(await poolHighUsd('BudgetPoolBaru', t0 + 61_000));
+    assert.equal(urls.length, 7);
+    n += 1; console.log('ok 429: anggaran OHLCV 6/menit, non-prioritas 3, prioritas lolos dicadangkan');
+  } finally { globalThis.fetch = realFetch; _resetGtRateForTest(); }
+}
+{
+  // Cache high sukses 5 menit: pool sama tidak request ulang sebelum itu.
+  _resetGtRateForTest();
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  const t0 = Date.parse('2026-12-15T09:10:00Z');
+  globalThis.fetch = async () => {
+    calls += 1;
+    return { ok: true, json: async () => ({
+      data: { attributes: { ohlcv_list: [[t0 / 1000 - 60, 1, 0.00008, 1, 1, 1]] } },
+    }) };
+  };
+  try {
+    assert.ok(await poolHighUsd('CachePool5m', t0));
+    assert.ok(await poolHighUsd('CachePool5m', t0 + 4 * 60_000)); // dari cache
+    assert.equal(calls, 1);
+    assert.ok(await poolHighUsd('CachePool5m', t0 + GT_LIMITS.highCacheMs + 1000));
+    assert.equal(calls, 2);
+    assert.equal(gtRateStats(t0).ohlcvCacheHits, 1);
+    n += 1; console.log('ok 429: cache high60m sukses 5 menit');
+  } finally { globalThis.fetch = realFetch; _resetGtRateForTest(); }
+}
+{
+  // 429 OHLCV memicu cooldown label (Retry-After dihormati): request
+  // label berikutnya dilewati tanpa fetch, tapi discovery inti tetap
+  // dicoba segar dan kegagalan sebagian tidak membuang siklus.
+  _resetGtRateForTest();
+  const realFetch = globalThis.fetch;
+  const urls = [];
+  const t0 = Date.parse('2026-12-15T09:20:00Z');
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    urls.push(u);
+    if (u.includes('/ohlcv/') && u.includes('CooldownPoolA')) {
+      return { ok: false, status: 429, statusText: 'Too Many Requests',
+        headers: { get: (h) => (h === 'retry-after' ? '180' : null) },
+        json: async () => ({}) };
+    }
+    if (u.includes('/ohlcv/')) {
+      return { ok: true, json: async () => ({
+        data: { attributes: { ohlcv_list: [[t0 / 1000 - 60, 1, 0.00008, 1, 1, 1]] } },
+      }) };
+    }
+    return { ok: true, json: async () => ({ data: [] }) }; // discovery
+  };
+  try {
+    assert.equal(await poolHighUsd('CooldownPoolA', t0, { priority: true }), null);
+    let st = gtRateStats(t0);
+    assert.equal(st.rateLimited, 1);
+    assert.equal(st.cooldownRemainingMs, 180_000);
+    // Selama cooldown label dilewati tanpa request, termasuk prioritas.
+    assert.equal(await poolHighUsd('CooldownPoolB', t0 + 1000, { priority: true }), null);
+    assert.equal(urls.filter(u => u.includes('/ohlcv/')).length, 1);
+    assert.equal(gtRateStats(t0).ohlcvSkippedCooldown, 1);
+    // Discovery inti tetap dicoba dua-duanya selama cooldown label.
+    const found = await fetchDiscovery(t0 + 2000);
+    assert.equal(found.errors.length, 0);
+    assert.equal(urls.filter(u => u.includes('trending_pools')).length, 1);
+    assert.equal(urls.filter(u => u.includes('new_pools')).length, 1);
+    assert.equal(gtRateStats(t0).discoveryRequests, 2);
+    // Sesudah cooldown lewat label boleh request lagi.
+    assert.ok(await poolHighUsd('CooldownPoolB', t0 + 181_000, { priority: true }));
+    st = gtRateStats(t0 + 181_000);
+    assert.equal(st.cooldownRemainingMs, 0);
+    n += 1; console.log('ok 429: cooldown label hormati Retry-After, discovery inti tetap dicoba');
+  } finally { globalThis.fetch = realFetch; _resetGtRateForTest(); }
+}
+{
+  // 429 discovery (graduated) tidak membuang sumber lain dan ikut
+  // menghentikan label OHLCV sementara; funnel menampilkan hitungan GT.
+  _resetGtRateForTest();
+  const realFetch = globalThis.fetch;
+  const t0 = Date.parse('2026-12-15T09:30:00Z');
+  let ohlcvCalls = 0;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('new_pools')) {
+      return { ok: false, status: 429, statusText: 'Too Many Requests',
+        headers: { get: () => null }, json: async () => ({}) };
+    }
+    if (u.includes('/ohlcv/')) { ohlcvCalls += 1; }
+    return { ok: true, json: async () => ({ data: [] }) };
+  };
+  try {
+    const found = await fetchDiscovery(t0);
+    assert.equal(found.errors.length, 1);
+    assert.ok(found.errors[0].includes('graduated'));
+    assert.ok(found.errors[0].includes('429'));
+    // Cooldown bawaan 2 menit berlaku untuk label.
+    assert.equal(gtRateStats(t0).cooldownRemainingMs, GT_LIMITS.cooldownMs);
+    assert.equal(await poolHighUsd('SesudahDiscovery429', t0 + 1000, { priority: true }), null);
+    assert.equal(ohlcvCalls, 0);
+    const text = funnelText({
+      discovery: 10, bySource: { trending: 10 }, enriched: 9, enrichmentFallback: 1,
+      evaluated: 9, passed: 1, opened: 1, rejectReasons: {},
+      gt: { discovery: 2, ohlcv: 3, ohlcvCacheHits: 2, skippedBudget: 1, skippedCooldown: 0, rateLimited: 1, cooldownSec: 120 },
+    });
+    assert.ok(text.includes('request GT siklus ini discovery 2 + OHLCV label 3'));
+    assert.ok(text.includes('kena 429 x1'));
+    assert.ok(text.includes('cooldown label sisa 120dtk'));
+    n += 1; console.log('ok 429: discovery sebagian gagal tidak membuang siklus, funnel tampilkan GT');
+  } finally { globalThis.fetch = realFetch; _resetGtRateForTest(); }
+}
 
 console.log(`\n${n} check PASS`);

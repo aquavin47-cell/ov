@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync, appendFileSync, exi
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG } from './config.js';
-import { fetchDiscovery, enrich, rugcheckSecurity, poolHighUsd, startFeeClaimStream } from './sources.js';
+import { fetchDiscovery, enrich, rugcheckSecurity, poolHighUsd, gtRateStats, startFeeClaimStream } from './sources.js';
 import { buildShadowLabel } from './shadow.js';
 import { evaluate, needsHolderMeasurement } from './scoring.js';
 import { freshState, rollDay, openBlockReason, openPosition, exitDecision, closePosition, assessPrice, sanitizeState, normalizeState } from './paper.js';
@@ -94,6 +94,7 @@ function onFeeClaim(claim) {
 async function pollCandidates() {
   const gen = stateGeneration;
   rollDay(state);
+  const gtStart = gtRateStats();
   const discovery = await fetchDiscovery();
   if (gen !== stateGeneration) return; // reset di tengah siklus
   if (discovery.errors?.length) {
@@ -128,6 +129,18 @@ async function pollCandidates() {
     funnel.rejectReasons[key] = (funnel.rejectReasons[key] || 0) + 1;
   };
   const finishFunnel = () => {
+    // Request GeckoTerminal siklus ini terlihat di log/Mini App supaya
+    // 429 dan efek anggaran OHLCV bisa diverifikasi, bukan ditebak.
+    const gt = gtRateStats();
+    funnel.gt = {
+      discovery: gt.discoveryRequests - gtStart.discoveryRequests,
+      ohlcv: gt.ohlcvRequests - gtStart.ohlcvRequests,
+      ohlcvCacheHits: gt.ohlcvCacheHits - gtStart.ohlcvCacheHits,
+      skippedBudget: gt.ohlcvSkippedBudget - gtStart.ohlcvSkippedBudget,
+      skippedCooldown: gt.ohlcvSkippedCooldown - gtStart.ohlcvSkippedCooldown,
+      rateLimited: gt.rateLimited - gtStart.rateLimited,
+      cooldownSec: Math.ceil(gt.cooldownRemainingMs / 1000),
+    };
     state.feed.lastFunnel = funnel;
     log(`[funnel] ${funnelText(funnel)}`);
   };
@@ -183,7 +196,10 @@ async function pollCandidates() {
           candidate.holdersProxy = candidate.rugcheck?.holdersProxy ?? null;
         }
       }
-      const high = await poolHighUsd(candidate.pairAddress, now);
+      // Kandidat lolos diprioritaskan dalam anggaran OHLCV label:
+      // labelnya yang menempel ke posisi/trade dan masuk ringkasan
+      // shadow. Urutan evaluasi/pembukaan posisi tidak diubah.
+      const high = await poolHighUsd(candidate.pairAddress, now, { priority: ev.pass });
       candidate.shadow = buildShadowLabel(candidate, ev, {
         rugcheck: candidate.rugcheck, high, now,
       });

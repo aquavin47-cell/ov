@@ -232,8 +232,40 @@ Yang dicatat per sinyal/posisi/trade:
 
 Keamanan dan high hanya diminta untuk sinyal yang tercatat (lolos
 atau overlap >= 2 sumber), dengan cache RugCheck 30 menit dan cache
-high 2 menit, jadi request tambahan terbatas. Kegagalan keduanya
-tidak memblokir posisi paper.
+high 5 menit (gagal 2 menit). Kegagalan keduanya tidak memblokir
+posisi paper.
+
+### Anggaran request GeckoTerminal (429)
+
+Hitungan sebelum perbaikan per menit poll 60 detik: discovery
+trending + new_pools = 2 request tetap, ditambah OHLCV high60m untuk
+setiap sinyal tercatat yang pool-nya tidak ada di cache 2 menit,
+tanpa batas jumlah (R sinyal berpool beda = 2 + R request dalam menit
+itu; pool sama yang tercatat tiap poll meledak serempak tiap cache
+kedaluwarsa). Itu yang membuat endpoint graduated kena HTTP 429
+walaupun siklus tidak dibuang.
+
+Sekarang total GeckoTerminal bot ini maks 8 request/menit: discovery
+tetap 2/menit dan selalu segar (tidak di-cache/dilewati, posisi tidak
+pernah dibuka dari discovery basi), OHLCV label maks 6 per 60 detik
+bergulir dengan sinyal non-prioritas (overlap tapi tidak lolos) maks
+memakai 3 di antaranya — sisa dicadangkan kandidat lolos yang
+labelnya menempel ke posisi/trade. Kelebihan anggaran dan masa
+cooldown menghasilkan label `tidak_terukur`, bukan request tambahan.
+Sesudah 429 GeckoTerminal mana pun (discovery atau OHLCV), request
+label berhenti sementara 2 menit (atau mengikuti `Retry-After`
+server, dijepit 1–10 menit); discovery inti tetap dicoba tiap poll
+dan kegagalan sebagian sumber tetap tidak membuang siklus. Request
+GT per siklus (discovery, OHLCV, cache, dilewati anggaran/cooldown,
+kena 429, sisa cooldown) tampil di log `[funnel]` dan Mini App.
+
+Konsekuensi jujur ke label: high60m bisa basi sampai 5 menit (cache
+sukses diperpanjang dari 2 menit) dan lebih sering `tidak_terukur`
+saat anggaran/cooldown aktif, terutama sinyal overlap yang tidak
+lolos. Definisi kesegaran/cakupan label berubah sejak deploy ini;
+label sebelum/sesudah jangan dibaca sebagai definisi persis sama.
+Ambang strategi, PnL, dan kesiapan live tidak berubah, sampel paper
+tidak perlu reset.
 
 Mini App menampilkan ringkasan shadow di dashboard dan keterangan
 ringkas: hasil trade tertutup **sah** dipecah per sumber tunggal vs
