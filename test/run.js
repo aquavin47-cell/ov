@@ -407,7 +407,7 @@ check('parse .env: komentar, quote, baris rusak diabaikan', () => {
   const fetchImpl = async (url, opts) => {
     seen.push({ url: String(url), key: opts.headers['x-api-key'] });
     if (String(url).includes('/price/v3')) {
-      return { ok: true, json: async () => ({ Mint111: { decimals: 6, usdPrice: 0.000055 } }) };
+      return { ok: true, json: async () => ({ Mint111: { decimals: 6, usdPrice: 0.000055 }, [SOL_MINT]: { decimals: 9, usdPrice: 55 } }) };
     }
     assert.ok(String(url).includes('/swap/v2/order?'));
     assert.ok(!String(url).includes('taker='), 'quote saja, tanpa taker/swap');
@@ -434,7 +434,7 @@ check('parse .env: komentar, quote, baris rusak diabaikan', () => {
   // harga implisit $0,000077 vs observasi exit $0,00007 = +10%.
   const fetchImpl = async (url) => {
     if (String(url).includes('/price/v3')) {
-      return { ok: true, json: async () => ({ Mint111: { decimals: 6, usdPrice: 0.000077 } }) };
+      return { ok: true, json: async () => ({ Mint111: { decimals: 6, usdPrice: 0.000077 }, [SOL_MINT]: { decimals: 9, usdPrice: 55 } }) };
     }
     assert.ok(String(url).includes('amount=50000000000'));
     return { ok: true, json: async () => ({
@@ -500,6 +500,80 @@ check('agregat quote di ringkasan Mini App, trade korup tidak dihitung', () => {
   assert.equal(SOL_MINT, 'So11111111111111111111111111111111111111112');
 });
 
+
+{
+  _resetJupiterForTest();
+  // Regresi Ninof: token desimal 9, valuasi USD Jupiter sampah
+  // (outUsdValue nyaris nol) tapi amount quote sehat. Harga implisit
+  // harus dari amount + harga SOL, bukan outUsdValue, jadi selisih
+  // exit wajar, bukan -99,97%.
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/price/v3')) {
+      return { ok: true, json: async () => ({
+        Mint999: { decimals: 9, usdPrice: 0.000055 },
+        [SOL_MINT]: { decimals: 9, usdPrice: 55 },
+      }) };
+    }
+    // Jual 50.000 token (raw 5e13) -> 0,07 SOL; outUsdValue sampah.
+    assert.ok(String(url).includes('amount=50000000000000'));
+    return { ok: true, json: async () => ({
+      router: 'metis', feeBps: 50, priceImpact: 0.3, transaction: null,
+      inAmount: '50000000000000', outAmount: '70000000',
+      inUsdValue: 3.85, outUsdValue: 0.001,
+    }) };
+  };
+  const label = await jupiterQuoteCheck({
+    mint: 'Mint999', side: 'exit', sizeSol: 0.05, observedPriceUsd: 0.00007,
+    tokenAmountRaw: '50000000000000',
+    env: { JUPITER_API_KEY: 'mock-key' }, fetchImpl,
+  });
+  n += 1; console.log('ok quote Jupiter desimal 9 + outUsd sampah: selisih dari amount, bukan -99,97%');
+  assert.equal(label.ok, true);
+  assert.ok(Math.abs(label.diffPct - 10) < 1e-9, String(label.diffPct));
+  assert.equal(label.quoteCostPct, null);
+}
+{
+  _resetJupiterForTest();
+  // Selisih benar-benar tidak masuk akal (amount pun sampah) ->
+  // label tidak sah, diffPct null, tidak masuk agregat. Entry
+  // +11,50% seperti Ninof tetap sah: observasi basi bisa begitu.
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/price/v3')) {
+      return { ok: true, json: async () => ({
+        Mint111: { decimals: 6, usdPrice: 0.000055 },
+        [SOL_MINT]: { decimals: 9, usdPrice: 55 },
+      }) };
+    }
+    return { ok: true, json: async () => ({
+      router: 'metis', feeBps: 50, priceImpact: 0.3, transaction: null,
+      inAmount: '50000000000', outAmount: '21000', // proceeds 0,000021 SOL
+      inUsdValue: 3.85, outUsdValue: 0.001,
+    }) };
+  };
+  const bad = await jupiterQuoteCheck({
+    mint: 'Mint111', side: 'exit', sizeSol: 0.05, observedPriceUsd: 0.00007,
+    tokenAmount: 50_000, env: { JUPITER_API_KEY: 'mock-key' }, fetchImpl,
+  });
+  n += 1; console.log('ok quote Jupiter selisih tidak masuk akal: tidak sah, diffPct null');
+  assert.equal(bad.ok, false);
+  assert.equal(bad.invalid, 'selisih_tidak_masuk_akal');
+  assert.equal(bad.diffPct, null);
+  assert.ok(bad.rawDiffPct < -95);
+  _resetJupiterForTest();
+}
+check('agregat quote mengeluarkan label lama tidak masuk akal tanpa reset', () => {
+  const s = freshState();
+  s.closed = [
+    { netPct: 48, pnlSol: 0.024, closedAt: Date.now(),
+      jupiterEntry: { ok: true, side: 'entry', diffPct: 11.5, quoteCostPct: -1 },
+      jupiterExit: { ok: true, side: 'exit', diffPct: -99.97, quoteCostPct: -99 } },
+  ];
+  const q = quoteStats(s);
+  assert.equal(q.ok, 1); // entry +11,50% sah, exit -99,97% dibuang
+  assert.equal(q.invalid, 1);
+  assert.equal(q.avgDiffPct, 11.5);
+  assert.ok(jupiterText(s).includes('1 tidak sah tidak dihitung'));
+});
 
 // --- Label shadow (dicatat saja, bukan gerbang) ---
 const rugReport = {

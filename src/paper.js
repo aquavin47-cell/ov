@@ -1,4 +1,5 @@
 import { CONFIG } from './config.js';
+import { quoteDiffSane } from './jupiter.js';
 
 // Mesin paper murni: tidak ada wallet, tidak ada private key, tidak ada
 // jalur live. Harga masuk/keluar dari DexScreener, biaya model CONFIG.costPct.
@@ -236,13 +237,17 @@ export function quoteStats(state) {
     if (p.jupiterEntry) labels.push(p.jupiterEntry);
     if (p.jupiterExit) labels.push(p.jupiterExit);
   }
-  const ok = labels.filter(l => l.ok && Number.isFinite(l.diffPct));
+  // Label lama sebelum sanity (mis. exit -99,97%) tetap dikeluarkan
+  // dari agregat walau ok:true di state, supaya rata-rata tidak
+  // tercemar tanpa perlu reset data.
+  const ok = labels.filter(l => l.ok && quoteDiffSane(l.diffPct));
+  const invalid = labels.filter(l => l.invalid || (l.ok && !quoteDiffSane(l.diffPct)));
   const failed = labels.filter(l => !l.ok && !l.skipped);
   const avg = (arr) => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null;
   const entry = ok.filter(l => l.side === 'entry');
   const exit = ok.filter(l => l.side === 'exit');
   return {
-    checks: labels.length, ok: ok.length, failed: failed.length,
+    checks: labels.length, ok: ok.length, failed: failed.length, invalid: invalid.length,
     entryChecks: entry.length, exitChecks: exit.length,
     avgDiffPct: avg(ok.map(l => l.diffPct)),
     avgAbsDiffPct: avg(ok.map(l => Math.abs(l.diffPct))),

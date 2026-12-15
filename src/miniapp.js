@@ -32,7 +32,7 @@ export function jupiterText(state) {
   if (!q.ok) {
     return `Quote Jupiter: aktif, ${q.checks} cek, ${q.failed} gagal, belum ada selisih terukur (label pembanding fill, bukan PnL)`;
   }
-  return `Quote Jupiter: ${q.ok} cek sah (entry ${q.entryChecks}, exit ${q.exitChecks}), ${q.failed} gagal · selisih quote vs observasi rata-rata ${pct(q.avgDiffPct)} (abs ${pct(q.avgAbsDiffPct)}) · entry ${pct(q.avgEntryDiffPct)} · exit ${pct(q.avgExitDiffPct)} · biaya quote rata-rata ${pct(q.avgQuoteCostPct)} (label pembanding fill, bukan PnL)`;
+  return `Quote Jupiter: ${q.ok} cek sah (entry ${q.entryChecks}, exit ${q.exitChecks}), ${q.failed} gagal${q.invalid ? `, ${q.invalid} tidak sah tidak dihitung` : ''} · selisih quote vs observasi rata-rata ${pct(q.avgDiffPct)} (abs ${pct(q.avgAbsDiffPct)}) · entry ${pct(q.avgEntryDiffPct)} · exit ${pct(q.avgExitDiffPct)} · biaya quote rata-rata ${pct(q.avgQuoteCostPct)} (label pembanding fill, bukan PnL)`;
 }
 
 // Ringkasan label shadow: hasil trade tertutup sah dipecah per sumber,
@@ -124,6 +124,12 @@ function shLine(p){const s=p&&p.shadow;if(!s)return '';
   +' · score '+(r.scoreNormalised==null?(r.score==null?'tidak terukur':r.score):r.scoreNormalised)
   +'</small>'}
 function shGroup(label,x){return label+' n='+x.n+' exp '+pc(x.expectancyPct)+' WR '+(x.wr==null?'–':f(x.wr,0)+'%')}
+// Label quote tidak masuk akal (termasuk label lama sebelum sanity)
+// tidak ditampilkan sebagai angka selisih.
+function qLine(l,side){if(!l)return '';
+ if(l.ok&&l.diffPct>-95&&l.diffPct<1900)return '<br>quote Jupiter '+side+' selisih '+pc(l.diffPct);
+ if(l.invalid||(l.ok&&!(l.diffPct>-95&&l.diffPct<1900)))return '<br>quote Jupiter '+side+' tidak sah (selisih tidak masuk akal, tidak dihitung)';
+ return '<br>quote Jupiter '+side+' gagal: '+(l.error||l.skipped||'-')}
 function render(){ if(!data)return; const s=data.stats;
  document.getElementById('dash').innerHTML='<div class="grid">'
  +card('Saldo paper',f(data.balanceSol)+' SOL')+card('PnL hari ini',f(data.pnlTodaySol)+' SOL')
@@ -162,7 +168,7 @@ function render(){ if(!data)return; const s=data.stats;
  +(data.open.map(p=>'<div class="row"><b>'+p.symbol+'</b> '+p.mint+'<br>sumber '+p.sources.join('+')
    +' · prescore '+p.prescore+' · momentum '+p.momentum+' · size '+p.sizeSol+' SOL · umur '+p.ageSec+'dtk'
    +shLine(p)
-   +(p.jupiterEntry?(p.jupiterEntry.ok?'<br>quote Jupiter entry selisih '+pc(p.jupiterEntry.diffPct):'<br>quote Jupiter entry gagal: '+(p.jupiterEntry.error||p.jupiterEntry.skipped||'-')):'')
+   +qLine(p.jupiterEntry,'entry')
    +'</div>').join('')||'<div class="row">belum ada</div>')
  +'<h3>Closed</h3>'+(data.closed.map(p=>'<div class="row"><b>'+p.symbol+'</b> '+p.exitReason
    +(p.corrupt?' · <span class="neg">KORUP — tidak dihitung</span>':'')
@@ -170,8 +176,8 @@ function render(){ if(!data)return; const s=data.stats;
    +' · MC $'+Math.round(p.entryMcUsd).toLocaleString()+' → $'+Math.round(p.exitMcUsd||0).toLocaleString()
    +' · <span class="'+cls(p.netPct)+'">'+pc(p.netPct)+'</span> · '+f(p.pnlSol)+' SOL · hold '+p.holdSec+'dtk'
    +shLine(p)
-   +(p.jupiterEntry&&p.jupiterEntry.ok?'<br>quote Jupiter entry selisih '+pc(p.jupiterEntry.diffPct):'')
-   +(p.jupiterExit?(p.jupiterExit.ok?'<br>quote Jupiter exit selisih '+pc(p.jupiterExit.diffPct):'<br>quote Jupiter exit gagal: '+(p.jupiterExit.error||p.jupiterExit.skipped||'-')):'')
+   +qLine(p.jupiterEntry,'entry')
+   +qLine(p.jupiterExit,'exit')
    +'</div>').join('')||'<div class="row">belum ada</div>')
  +'<h3>Sinyal terakhir</h3>'+data.signals.map(x=>'<div class="row">'+x.symbol+' '+x.sources.join('+')
    +' · '+(x.opened?'DIBUKA':x.reasons.join(', '))+shLine(x)+'</div>').join('');

@@ -203,6 +203,7 @@ async function closeWithQuote(pos, priceUsd, mcUsd, reason, now, stale = false) 
     mint: pos.mint, side: 'exit', sizeSol: pos.sizeSol,
     observedPriceUsd: closed.observedExitPriceUsd,
     tokenAmount: pos.jupiterEntry?.ok ? pos.jupiterEntry.tokenAmount : null,
+    tokenAmountRaw: pos.jupiterEntry?.ok ? pos.jupiterEntry.tokenAmountRaw ?? null : null,
     entryPriceUsd: pos.entryPriceUsd, now,
   });
   logQuote(closed.symbol, closed.jupiterExit);

@@ -190,6 +190,17 @@ Log startup harus memuat `[jupiter] validasi quote AKTIF`. Sampel
 paper tidak perlu reset: label hanya menempel pada posisi/trade
 berikutnya, definisi strategi dan PnL tidak berubah.
 
+Harga implisit diturunkan dari amount quote (token/SOL) × harga SOL,
+bukan dari `inUsdValue`/`outUsdValue` Jupiter — valuasi USD token
+baru/illiquid di sisi Jupiter bisa sampah (kasus Ninof 2026-12-15:
+exit terbaca −99,97% padahal TP sah). Jumlah token exit memakai raw
+amount persis dari quote entry. Selisih di luar −95% s.d. +1900%
+[buatan kita] ditandai tidak sah: tidak ditampilkan sebagai angka
+selisih dan tidak masuk agregat, termasuk label lama sebelum sanity
+ini ada, jadi agregat lama bersih tanpa reset data. Entry +11,50%
+seperti Ninof tetap sah — harga observasi yang basi memang bisa
+berjarak sejauh itu dari quote.
+
 ## Label shadow (dicatat saja, bukan gerbang)
 
 Setiap sinyal tercatat, posisi, dan trade tertutup ditempeli label

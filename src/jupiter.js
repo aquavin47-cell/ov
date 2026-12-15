@@ -58,8 +58,18 @@ async function mintInfo(mint, apiKey, fetchImpl, timeoutMs) {
 // ada; bila tidak, estimasi dari sizeSol dan harga observasi, dilabeli).
 // observedPriceUsd = harga paper yang sedang divalidasi.
 // Mengembalikan label; tidak pernah throw ke pemanggil.
+// Batas kewajaran selisih quote vs observasi [Kita]. Di luar ini label
+// ditandai tidak sah: slippage nyata size 0,05 SOL tidak menghasilkan
+// harga implisit 20x lipat atau 1/20 harga observasi; angka seperti
+// -99,97% adalah artefak satuan/desimal/valuasi USD Jupiter, bukan fill.
+export const QUOTE_DIFF_MIN_PCT = -95;
+export const QUOTE_DIFF_MAX_PCT = 1900;
+export function quoteDiffSane(diffPct) {
+  return Number.isFinite(diffPct) && diffPct > QUOTE_DIFF_MIN_PCT && diffPct < QUOTE_DIFF_MAX_PCT;
+}
+
 export async function jupiterQuoteCheck({
-  mint, side, sizeSol, observedPriceUsd, tokenAmount = null, entryPriceUsd = null,
+  mint, side, sizeSol, observedPriceUsd, tokenAmount = null, tokenAmountRaw = null, entryPriceUsd = null,
   env = process.env, fetchImpl = globalThis.fetch, timeoutMs = 8_000,
   now = Date.now(),
 } = {}) {
@@ -72,6 +82,14 @@ export async function jupiterQuoteCheck({
   const apiKey = String(env.JUPITER_API_KEY).trim();
   try {
     const { decimals, usdPrice } = await mintInfo(mint, apiKey, fetchImpl, timeoutMs);
+    if (!(decimals >= 0 && decimals <= 18)) throw new Error(`desimal mint tidak masuk akal: ${decimals}`);
+    // Harga SOL untuk menurunkan harga implisit dari AMOUNT quote.
+    // inUsdValue/outUsdValue Jupiter tidak dipakai sebagai sumber harga:
+    // valuasi USD token baru/illiquid di sisi Jupiter bisa sampah
+    // (kasus Ninof exit -99,97% padahal TP sah), sedangkan amount
+    // token/SOL dari quote adalah fakta rutenya.
+    const sol = await mintInfo(SOL_MINT, apiKey, fetchImpl, timeoutMs);
+    if (!(sol.usdPrice > 0)) throw new Error('harga SOL Jupiter tidak ada');
     let inputMint; let outputMint; let amountRaw; let amountEstimated = false;
     if (side === 'entry') {
       inputMint = SOL_MINT; outputMint = mint;
@@ -79,18 +97,21 @@ export async function jupiterQuoteCheck({
     } else {
       inputMint = mint; outputMint = SOL_MINT;
       let tokens = tokenAmount;
-      if (!(tokens > 0)) {
+      if (tokenAmountRaw != null && String(tokenAmountRaw).match(/^\d+$/) && Number(tokenAmountRaw) > 0) {
+        // Jumlah raw persis dari quote entry: tidak diturunkan ulang
+        // lewat desimal, jadi kesalahan desimal tidak berlipat.
+        amountRaw = Number(tokenAmountRaw);
+        tokens = amountRaw / 10 ** decimals;
+      } else if (!(tokens > 0)) {
         // Tanpa quote entry, jumlah token paper tidak diketahui persis.
         // Estimasi berlabel: nilai USD sizeSol pada harga SOL Jupiter
         // sekarang dibagi harga observasi entry. Cukup untuk label
         // selisih, bukan untuk PnL.
         if (!(entryPriceUsd > 0)) throw new Error('jumlah token exit tidak diketahui (quote entry tidak ada)');
-        const sol = await mintInfo(SOL_MINT, apiKey, fetchImpl, timeoutMs);
-        if (!(sol.usdPrice > 0)) throw new Error('harga SOL Jupiter tidak ada untuk estimasi amount exit');
         tokens = sizeSol * sol.usdPrice / entryPriceUsd;
         amountEstimated = true;
       }
-      amountRaw = Math.round(tokens * 10 ** decimals);
+      if (amountRaw == null) amountRaw = Math.round(tokens * 10 ** decimals);
     }
     if (!(amountRaw > 0)) throw new Error('amount quote nol');
     const params = new URLSearchParams({
@@ -102,33 +123,53 @@ export async function jupiterQuoteCheck({
     if (!(outRaw > 0)) throw new Error('outAmount quote kosong');
     const inUsd = Number(q.inUsdValue) || null;
     const outUsd = Number(q.outUsdValue) || null;
+    // Harga implisit dari amount + harga SOL, BUKAN inUsd/outUsd Jupiter.
     let impliedPriceUsd; let tokens; let proceedsSol = null;
     if (side === 'entry') {
       tokens = outRaw / 10 ** decimals;
-      impliedPriceUsd = inUsd ? inUsd / tokens : null;
+      impliedPriceUsd = sizeSol * sol.usdPrice / tokens;
     } else {
       tokens = amountRaw / 10 ** decimals;
       proceedsSol = outRaw / 1e9;
-      impliedPriceUsd = outUsd ? outUsd / tokens : null;
+      impliedPriceUsd = proceedsSol * sol.usdPrice / tokens;
     }
-    if (!(impliedPriceUsd > 0)) throw new Error('harga implisit quote tidak terhitung');
-    return {
-      ...base, ok: true,
+    if (!(impliedPriceUsd > 0) || !Number.isFinite(impliedPriceUsd)) {
+      throw new Error('harga implisit quote tidak terhitung');
+    }
+    // Positif = quote Jupiter lebih mahal dari harga observasi paper
+    // (entry paper terlalu optimistis); negatif sebaliknya.
+    const diffPct = (impliedPriceUsd / observedPriceUsd - 1) * 100;
+    const label = {
+      ...base,
       router: q.router ?? null,
       feeBps: q.feeBps ?? null,
       priceImpactPct: Number(q.priceImpact) || 0,
       tokenAmount: tokens,
+      tokenAmountRaw: side === 'entry' ? String(q.outAmount) : String(amountRaw),
+      decimals,
       amountEstimated,
       proceedsSol,
       inUsdValue: inUsd, outUsdValue: outUsd,
-      quoteCostPct: inUsd && outUsd ? (outUsd / inUsd - 1) * 100 : null,
+      // Biaya quote hanya bila valuasi USD Jupiter konsisten dengan
+      // amount-nya sendiri; bila tidak, null daripada angka sampah.
+      quoteCostPct: inUsd && outUsd && quoteDiffSane((outUsd / inUsd - 1) * 100)
+        ? (outUsd / inUsd - 1) * 100 : null,
       impliedPriceUsd,
       jupiterUsdPrice: usdPrice,
+      solUsdPrice: sol.usdPrice,
       observedPriceUsd,
-      // Positif = quote Jupiter lebih mahal dari harga observasi paper
-      // (entry paper terlalu optimistis); negatif sebaliknya.
-      diffPct: (impliedPriceUsd / observedPriceUsd - 1) * 100,
     };
+    if (!quoteDiffSane(diffPct)) {
+      // Selisih tidak masuk akal = label tidak sah. Angka mentahnya
+      // disimpan untuk audit, tapi tidak ditampilkan sebagai selisih
+      // dan tidak masuk agregat.
+      return {
+        ...label, ok: false, invalid: 'selisih_tidak_masuk_akal',
+        error: 'selisih quote tidak masuk akal, label tidak sah dan tidak dihitung',
+        rawDiffPct: diffPct, diffPct: null,
+      };
+    }
+    return { ...label, ok: true, diffPct };
   } catch (e) {
     if (e.status === 401 || e.status === 403 || e.status === 429) {
       cooldownUntil = now + 10 * 60_000;
