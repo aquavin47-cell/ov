@@ -14,7 +14,10 @@ export function freshState(cfg = CONFIG) {
     open: [], closed: [], signals: [],
     day: wibDay(), pnlTodaySol: 0, tradesToday: 0, signalsToday: 0,
     lastResetAt: null,
-    feed: { feeClaims: 0, polls: 0, lastPollAt: null, lastError: null, lastFunnel: null },
+    feed: {
+      feeClaims: 0, polls: 0, lastPollAt: null, lastError: null, lastFunnel: null,
+      jupiter: { checks: 0, ok: 0, failed: 0, lastCheckAt: null, lastError: null },
+    },
   };
 }
 
@@ -216,5 +219,31 @@ export function stats(state) {
     expectancyPct: closed.length ? nets.reduce((a, b) => a + b, 0) / closed.length : null,
     expectancySol: closed.length ? validPnlSol / closed.length : null,
     medianPct: median,
+  };
+}
+
+// Agregat label quote Jupiter dari posisi terbuka + trade tertutup sah.
+// Hanya statistik pembanding fill; tidak masuk expectancy/kesiapan.
+export function quoteStats(state) {
+  const labels = [];
+  for (const p of state.open || []) if (p.jupiterEntry) labels.push(p.jupiterEntry);
+  for (const p of state.closed || []) {
+    if (p.corrupt) continue;
+    if (p.jupiterEntry) labels.push(p.jupiterEntry);
+    if (p.jupiterExit) labels.push(p.jupiterExit);
+  }
+  const ok = labels.filter(l => l.ok && Number.isFinite(l.diffPct));
+  const failed = labels.filter(l => !l.ok && !l.skipped);
+  const avg = (arr) => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null;
+  const entry = ok.filter(l => l.side === 'entry');
+  const exit = ok.filter(l => l.side === 'exit');
+  return {
+    checks: labels.length, ok: ok.length, failed: failed.length,
+    entryChecks: entry.length, exitChecks: exit.length,
+    avgDiffPct: avg(ok.map(l => l.diffPct)),
+    avgAbsDiffPct: avg(ok.map(l => Math.abs(l.diffPct))),
+    avgEntryDiffPct: avg(entry.map(l => l.diffPct)),
+    avgExitDiffPct: avg(exit.map(l => l.diffPct)),
+    avgQuoteCostPct: avg(ok.map(l => l.quoteCostPct).filter(Number.isFinite)),
   };
 }

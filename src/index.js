@@ -6,6 +6,7 @@ import { fetchDiscovery, enrich, holdersProxy, startFeeClaimStream } from './sou
 import { evaluate, needsHolderMeasurement } from './scoring.js';
 import { freshState, rollDay, openBlockReason, openPosition, exitDecision, closePosition, assessPrice, sanitizeState } from './paper.js';
 import { startMiniApp, funnelText } from './miniapp.js';
+import { jupiterQuoteCheck } from './jupiter.js';
 
 // Overlap paper: Charon Degen versi sumber sendiri. PAPER dipaksa —
 // tidak ada wallet, private key, atau jalur live di file mana pun.
@@ -33,6 +34,30 @@ function save() {
   mkdirSync(dirname(STATE_PATH), { recursive: true });
   writeFileSync(`${STATE_PATH}.tmp`, JSON.stringify(state));
   renameSync(`${STATE_PATH}.tmp`, STATE_PATH);
+}
+// Label quote Jupiter: dicatat, tidak pernah memblokir/mengubah paper.
+// Key kosong -> skipped tanpa request, bot persis seperti sebelumnya.
+async function quoteLabel(args) {
+  const label = await jupiterQuoteCheck(args);
+  if (!label.skipped) {
+    state.feed.jupiter ??= { checks: 0, ok: 0, failed: 0, lastCheckAt: null, lastError: null };
+    state.feed.jupiter.checks += 1;
+    state.feed.jupiter.lastCheckAt = label.at;
+    if (label.ok) state.feed.jupiter.ok += 1;
+    else {
+      state.feed.jupiter.failed += 1;
+      state.feed.jupiter.lastError = label.error || label.skipped || 'gagal';
+    }
+  }
+  return label;
+}
+function logQuote(symbol, label) {
+  if (label.skipped === 'tanpa_key') return;
+  if (label.ok) {
+    log(`[jupiter] ${symbol} ${label.side} selisih quote vs observasi ${label.diffPct >= 0 ? '+' : ''}${label.diffPct.toFixed(2)}% (router ${label.router || '-'}, impact ${label.priceImpactPct.toFixed(2)}%)`);
+  } else {
+    log(`[jupiter] ${symbol} ${label.side} quote gagal (paper lanjut): ${label.error || label.skipped}`);
+  }
 }
 function journal(entry) {
   mkdirSync(dirname(LOG_PATH), { recursive: true });
@@ -137,11 +162,32 @@ async function pollCandidates() {
     }
     if (opened) {
       const pos = openPosition(state, candidate, ev, now);
+      pos.jupiterEntry = await quoteLabel({
+        mint, side: 'entry', sizeSol: pos.sizeSol,
+        observedPriceUsd: candidate.priceUsd, now,
+      });
+      logQuote(pos.symbol, pos.jupiterEntry);
       journal({ type: 'open', ...pos });
     }
   }
   finishFunnel();
   save();
+}
+
+// Tutup paper persis seperti sebelumnya, lalu tempel label quote exit.
+// Quote gagal/lambat tidak mengubah hasil paper yang sudah tercatat.
+async function closeWithQuote(pos, priceUsd, mcUsd, reason, now, stale = false) {
+  const closed = closePosition(state, pos, priceUsd, mcUsd, reason, now);
+  if (stale) closed.stalePrice = true;
+  closed.jupiterExit = await quoteLabel({
+    mint: pos.mint, side: 'exit', sizeSol: pos.sizeSol,
+    observedPriceUsd: closed.observedExitPriceUsd,
+    tokenAmount: pos.jupiterEntry?.ok ? pos.jupiterEntry.tokenAmount : null,
+    entryPriceUsd: pos.entryPriceUsd, now,
+  });
+  logQuote(closed.symbol, closed.jupiterExit);
+  journal({ type: 'close', ...closed });
+  return closed;
 }
 
 async function pollPositions() {
@@ -159,9 +205,7 @@ async function pollPositions() {
       // melewati hold maks tanpa batas. Lewat grace, tutup di harga sah
       // terakhir (fill dijepit SL/TP) berlabel stale.
       if (overdue && pos.lastPriceUsd > 0) {
-        const closed = closePosition(state, pos, pos.lastPriceUsd, pos.lastMcUsd, 'time_stop', now);
-        closed.stalePrice = true;
-        journal({ type: 'close', ...closed });
+        const closed = await closeWithQuote(pos, pos.lastPriceUsd, pos.lastMcUsd, 'time_stop', now, true);
         log(`[close] ${closed.symbol} time_stop STALE (tanpa harga sah) net ${closed.netPct.toFixed(2)}% PnL ${closed.pnlSol.toFixed(4)} SOL`);
       }
       continue;
@@ -173,9 +217,7 @@ async function pollPositions() {
       log(`[posisi] ${pos.symbol} harga tersangka ditahan (${sanity.reason}, rasio ${sanity.ratio?.toFixed(2)}x, pair ${e.pairAddress || '-'} vs entry ${pos.pairAddress || '-'})`);
       journal({ type: 'price_suspect', mint: pos.mint, symbol: pos.symbol, reason: sanity.reason, ratio: sanity.ratio, priceUsd: e.priceUsd, mcUsd: e.mcUsd, pairAddress: e.pairAddress ?? null, entryPairAddress: pos.pairAddress ?? null });
       if (overdue && pos.lastPriceUsd > 0) {
-        const closed = closePosition(state, pos, pos.lastPriceUsd, pos.lastMcUsd, 'time_stop', now);
-        closed.stalePrice = true;
-        journal({ type: 'close', ...closed });
+        const closed = await closeWithQuote(pos, pos.lastPriceUsd, pos.lastMcUsd, 'time_stop', now, true);
         log(`[close] ${closed.symbol} time_stop STALE (harga tersangka tak terkonfirmasi) net ${closed.netPct.toFixed(2)}% PnL ${closed.pnlSol.toFixed(4)} SOL`);
       }
       continue;
@@ -187,8 +229,7 @@ async function pollPositions() {
     if (e.mcUsd && !sanity.mcSuspect) pos.lastMcUsd = e.mcUsd;
     const d = exitDecision(pos, e.priceUsd, now);
     if (d.exit) {
-      const closed = closePosition(state, pos, e.priceUsd, e.mcUsd, d.reason, now);
-      journal({ type: 'close', ...closed });
+      const closed = await closeWithQuote(pos, e.priceUsd, e.mcUsd, d.reason, now);
       log(`[close] ${closed.symbol} ${closed.exitReason} net ${closed.netPct.toFixed(2)}% (observasi ${closed.observedPct.toFixed(2)}%) PnL ${closed.pnlSol.toFixed(4)} SOL`);
     }
   }
@@ -289,6 +330,9 @@ if (mode === '--demo') { await demo(); }
 else if (mode === '--smoke') { await smoke(); }
 else {
   log(`[overlap] PAPER dipaksa, tanpa jalur live. MC $${CONFIG.mcMinUsd}-${CONFIG.mcMaxUsd}, umur <=${CONFIG.maxAgeMin}m, size ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions} posisi, TP +${CONFIG.tpPct}% SL ${CONFIG.slPct}% trailing +${CONFIG.trailingActivatePct}%/${CONFIG.trailingTrailPct}% hold maks ${CONFIG.maxHoldMin}m`);
+  log(CONFIG.jupiterQuoteEnabled
+    ? '[jupiter] validasi quote AKTIF (label pembanding fill paper, bukan jalur live/swap)'
+    : '[jupiter] validasi quote mati (JUPITER_API_KEY kosong), bot jalan seperti sebelumnya');
   startFeeClaimStream(onFeeClaim);
   startMiniApp(() => state, resetData);
   const cycle = async (fn, name) => { try { await fn(); } catch (e) { state.feed.lastError = `${name}: ${e.message}`; log(`[${name}] error:`, e.message); } };

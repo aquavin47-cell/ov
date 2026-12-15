@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { CONFIG } from './config.js';
-import { stats } from './paper.js';
+import { stats, quoteStats } from './paper.js';
 import { readiness } from './readiness.js';
 
 // Mini App read-only + reset data (ketik RESET). Tidak ada tombol live,
@@ -23,6 +23,17 @@ export function funnelText(f) {
   return `Corong siklus terakhir: discovery ${f.discovery} (${by}) · ter-enrich ${f.enriched} (cadangan GeckoTerminal ${f.enrichmentFallback || 0}) · dievaluasi ${f.evaluated} · lolos ${f.passed} · dibuka ${f.opened} · tolak terbanyak: ${top}`;
 }
 
+export function jupiterText(state) {
+  const q = quoteStats(state);
+  if (!CONFIG.jupiterQuoteEnabled && !q.checks) {
+    return 'Quote Jupiter: mati (JUPITER_API_KEY kosong), label validasi fill tidak dicatat';
+  }
+  if (!q.ok) {
+    return `Quote Jupiter: aktif, ${q.checks} cek, ${q.failed} gagal, belum ada selisih terukur (label pembanding fill, bukan PnL)`;
+  }
+  return `Quote Jupiter: ${q.ok} cek sah (entry ${q.entryChecks}, exit ${q.exitChecks}), ${q.failed} gagal · selisih quote vs observasi rata-rata ${pct(q.avgDiffPct)} (abs ${pct(q.avgAbsDiffPct)}) · entry ${pct(q.avgEntryDiffPct)} · exit ${pct(q.avgExitDiffPct)} · biaya quote rata-rata ${pct(q.avgQuoteCostPct)} (label pembanding fill, bukan PnL)`;
+}
+
 export function summaryText(state, ts = Date.now()) {
   const s = stats(state);
   const when = new Date(ts).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -33,6 +44,7 @@ export function summaryText(state, ts = Date.now()) {
     `Expectancy: ${pct(s.expectancyPct)}/trade · ${s.expectancySol == null ? '–' : fmt(s.expectancySol) + ' SOL/trade'} · median ${pct(s.medianPct)}`,
     `Posisi terbuka: ${state.open.length} · sinyal hari ini: ${state.signalsToday}`,
     funnelText(state.feed?.lastFunnel),
+    jupiterText(state),
     `Kesiapan live: ${readiness(state).status} (kriteria buatan kita, bukan janji profit)`,
     `Catatan: paper, net sesudah biaya model ${CONFIG.costPct}%, exit TP +${CONFIG.tpPct}%/SL ${CONFIG.slPct}%/trailing/hold maks ${CONFIG.maxHoldMin} menit, bukan uang sungguhan.`,
   ].join('\n');
@@ -46,6 +58,7 @@ export function publicState(state, ts = Date.now()) {
     pnlTodaySol: state.pnlTodaySol, tradesToday: state.tradesToday,
     signalsToday: state.signalsToday, lastResetAt: state.lastResetAt,
     feed: state.feed, stats: s, readiness: readiness(state),
+    jupiter: { enabled: CONFIG.jupiterQuoteEnabled, ...quoteStats(state) },
     open: state.open.map(p => ({
       ...p, ageSec: Math.round((ts - p.openedAt) / 1000),
       pctNow: (p.lastPriceUsd / p.entryPriceUsd - 1) * 100,
@@ -106,12 +119,17 @@ function render(){ if(!data)return; const s=data.stats;
  document.getElementById('sum').textContent=data.summary;
  document.getElementById('orders').innerHTML='<h3>Open</h3>'
  +(data.open.map(p=>'<div class="row"><b>'+p.symbol+'</b> '+p.mint+'<br>sumber '+p.sources.join('+')
-   +' · prescore '+p.prescore+' · momentum '+p.momentum+' · size '+p.sizeSol+' SOL · umur '+p.ageSec+'dtk</div>').join('')||'<div class="row">belum ada</div>')
+   +' · prescore '+p.prescore+' · momentum '+p.momentum+' · size '+p.sizeSol+' SOL · umur '+p.ageSec+'dtk'
+   +(p.jupiterEntry?(p.jupiterEntry.ok?'<br>quote Jupiter entry selisih '+pc(p.jupiterEntry.diffPct):'<br>quote Jupiter entry gagal: '+(p.jupiterEntry.error||p.jupiterEntry.skipped||'-')):'')
+   +'</div>').join('')||'<div class="row">belum ada</div>')
  +'<h3>Closed</h3>'+(data.closed.map(p=>'<div class="row"><b>'+p.symbol+'</b> '+p.exitReason
    +(p.corrupt?' · <span class="neg">KORUP — tidak dihitung</span>':'')
    +(p.stalePrice?' · harga stale':'')
    +' · MC $'+Math.round(p.entryMcUsd).toLocaleString()+' → $'+Math.round(p.exitMcUsd||0).toLocaleString()
-   +' · <span class="'+cls(p.netPct)+'">'+pc(p.netPct)+'</span> · '+f(p.pnlSol)+' SOL · hold '+p.holdSec+'dtk</div>').join('')||'<div class="row">belum ada</div>')
+   +' · <span class="'+cls(p.netPct)+'">'+pc(p.netPct)+'</span> · '+f(p.pnlSol)+' SOL · hold '+p.holdSec+'dtk'
+   +(p.jupiterEntry&&p.jupiterEntry.ok?'<br>quote Jupiter entry selisih '+pc(p.jupiterEntry.diffPct):'')
+   +(p.jupiterExit?(p.jupiterExit.ok?'<br>quote Jupiter exit selisih '+pc(p.jupiterExit.diffPct):'<br>quote Jupiter exit gagal: '+(p.jupiterExit.error||p.jupiterExit.skipped||'-')):'')
+   +'</div>').join('')||'<div class="row">belum ada</div>')
  +'<h3>Sinyal terakhir</h3>'+data.signals.map(x=>'<div class="row">'+x.symbol+' '+x.sources.join('+')
    +' · '+(x.opened?'DIBUKA':x.reasons.join(', '))+'</div>').join('');
 }

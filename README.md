@@ -11,7 +11,9 @@ Token muda yang kena beberapa sumber sekaligus (overlap), disaring,
 diberi skor momentum aturan terukur, lalu posisi paper dibuka dengan
 exit mekanis.
 
-Sumber sinyal (semua publik gratis, tanpa API key):
+Sumber sinyal (semua publik gratis, tanpa API key). Satu-satunya key
+optional adalah Jupiter untuk label validasi quote di bawah; tanpa
+key itu bot jalan persis seperti sebelumnya:
 
 1. **fee_claim** — event distribusi fee pump.fun dibaca on-chain lewat
    `logsSubscribe` program pump + PumpSwap di RPC publik
@@ -149,6 +151,44 @@ Perbaikannya, tanpa mengubah ambang strategi:
   reset manual; posisi terbuka yang sah lanjut, dan lewat hold maks
   + 5 menit tanpa harga sah posisi ditutup di harga sah terakhir
   berlabel stale.
+
+
+## Validasi quote Jupiter (label pembanding fill)
+
+Bila `JUPITER_API_KEY` terisi di `.env` VPS (ditulis user sendiri,
+tidak pernah masuk repo/chat/log), setiap posisi paper yang dibuka dan
+ditutup ditempeli label quote Jupiter: GET Swap API v2 `/order` **tanpa
+taker** (quote saja, `transaction=null`) untuk size yang sama, lalu
+selisih harga implisit quote vs harga observasi paper dicatat di
+jurnal, Orders, dan keterangan ringkas Mini App (rata-rata selisih
+entry/exit, biaya quote, jumlah gagal).
+
+Ini **bukan jalur live/swap**: tidak ada execute, signing, wallet,
+atau private key, dan labelnya tidak mengubah strategi, ambang, harga
+entry/exit paper, PnL, expectancy, atau indikator kesiapan live.
+Tujuannya jujur mengukur apakah harga observasi DexScreener/
+GeckoTerminal yang dipakai paper realistis terhadap harga yang
+benar-benar bisa dieksekusi, termasuk price impact dan fee quote
+(token <24 jam kena fee platform Jupiter lebih tinggi). Kegagalan
+quote (termasuk 401/429, lalu cooldown 10 menit) dicatat dan tidak
+memblokir posisi paper. Key kosong = fitur mati total; quote keyless
+Jupiter sengaja tidak dipakai supaya perilaku tanpa key tidak berubah.
+
+Pasang di VPS:
+
+```bash
+cd ~/ov
+printf 'JUPITER_API_KEY=' > .env
+# tempel key sesudah tanda = di editor/terminal VPS sendiri, simpan,
+# jangan tampilkan ke chat/screenshot
+chmod 600 .env
+pm2 restart overlap
+pm2 logs overlap --lines 50 --nostream
+```
+
+Log startup harus memuat `[jupiter] validasi quote AKTIF`. Sampel
+paper tidak perlu reset: label hanya menempel pada posisi/trade
+berikutnya, definisi strategi dan PnL tidak berubah.
 
 ## Deploy VPS (sesudah repo GitHub dibuat user)
 

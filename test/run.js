@@ -1,9 +1,11 @@
 import assert from 'node:assert';
 import { evaluate, momentumScore, filterReasons, needsHolderMeasurement } from '../src/scoring.js';
-import { freshState, openPosition, exitDecision, closePosition, openBlockReason, stats, assessPrice, sanitizeState, isCorruptClosed } from '../src/paper.js';
+import { freshState, openPosition, exitDecision, closePosition, openBlockReason, stats, assessPrice, sanitizeState, isCorruptClosed, quoteStats } from '../src/paper.js';
 import { parseDistFees, base58, createFeeClaimDeduper, feeClaimKey, gtPoolEnrichment, mergeEnrichment, fetchDiscovery, parseHoldersProxy, holdersProxy, selectPair, KNOWN_QUOTES } from '../src/sources.js';
 import { readiness } from '../src/readiness.js';
-import { publicState, summaryText, funnelText } from '../src/miniapp.js';
+import { publicState, summaryText, funnelText, jupiterText } from '../src/miniapp.js';
+import { jupiterQuoteCheck, jupiterEnabled, _resetJupiterForTest, SOL_MINT } from '../src/jupiter.js';
+import { parseDotEnv } from '../src/env.js';
 
 let n = 0;
 const check = (name, fn) => { fn(); n += 1; console.log('ok', name); };
@@ -375,5 +377,127 @@ check('ringkasan corong memuat sumber, enrich, dan tolak terbanyak', () => {
     assert.ok(!urls[0].includes('summary'), urls[0]);
   } finally { globalThis.fetch = realFetch; }
 }
+
+// --- Validasi quote Jupiter (mock, tanpa key asli) ---
+check('parse .env: komentar, quote, baris rusak diabaikan', () => {
+  const env = parseDotEnv('# komentar\nJUPITER_API_KEY=abc123\nFEE_CLAIM_ENABLED="false"\nbaris rusak\n=tanpa-key\n');
+  assert.equal(env.JUPITER_API_KEY, 'abc123');
+  assert.equal(env.FEE_CLAIM_ENABLED, 'false');
+  assert.equal(Object.keys(env).length, 2);
+});
+{
+  _resetJupiterForTest();
+  let calls = 0;
+  const label = await jupiterQuoteCheck({
+    mint: 'Mint111', side: 'entry', sizeSol: 0.05, observedPriceUsd: 0.00005,
+    env: {}, fetchImpl: async () => { calls += 1; throw new Error('tidak boleh dipanggil'); },
+  });
+  n += 1; console.log('ok quote Jupiter tanpa key: mati, nol request');
+  assert.equal(jupiterEnabled({}), false);
+  assert.equal(label.skipped, 'tanpa_key');
+  assert.equal(calls, 0);
+}
+{
+  _resetJupiterForTest();
+  const seen = [];
+  // Mint desimal 6, harga Jupiter $0,000055. Quote entry 0,05 SOL
+  // (inUsd $2,75) dapat 50.000 token -> harga implisit $0,000055,
+  // selisih +10% vs observasi $0,00005.
+  const fetchImpl = async (url, opts) => {
+    seen.push({ url: String(url), key: opts.headers['x-api-key'] });
+    if (String(url).includes('/price/v3')) {
+      return { ok: true, json: async () => ({ Mint111: { decimals: 6, usdPrice: 0.000055 } }) };
+    }
+    assert.ok(String(url).includes('/swap/v2/order?'));
+    assert.ok(!String(url).includes('taker='), 'quote saja, tanpa taker/swap');
+    return { ok: true, json: async () => ({
+      router: 'metis', feeBps: 50, priceImpact: 0.4, transaction: null,
+      inAmount: '50000000', outAmount: '50000000000',
+      inUsdValue: 2.75, outUsdValue: 2.70,
+    }) };
+  };
+  const label = await jupiterQuoteCheck({
+    mint: 'Mint111', side: 'entry', sizeSol: 0.05, observedPriceUsd: 0.00005,
+    env: { JUPITER_API_KEY: 'mock-key' }, fetchImpl,
+  });
+  n += 1; console.log('ok quote Jupiter entry: selisih vs observasi terhitung, key hanya di header');
+  assert.equal(label.ok, true);
+  assert.ok(Math.abs(label.diffPct - 10) < 1e-9, String(label.diffPct));
+  assert.equal(label.tokenAmount, 50_000);
+  assert.ok(seen.every(x => x.key === 'mock-key'));
+  assert.ok(!JSON.stringify(label).includes('mock-key'));
+}
+{
+  _resetJupiterForTest();
+  // Exit: jual 50.000 token, proceeds 0,07 SOL, outUsd $3,85 ->
+  // harga implisit $0,000077 vs observasi exit $0,00007 = +10%.
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/price/v3')) {
+      return { ok: true, json: async () => ({ Mint111: { decimals: 6, usdPrice: 0.000077 } }) };
+    }
+    assert.ok(String(url).includes('amount=50000000000'));
+    return { ok: true, json: async () => ({
+      router: 'metis', feeBps: 50, priceImpact: 0.3, transaction: null,
+      inAmount: '50000000000', outAmount: '70000000',
+      inUsdValue: 3.85, outUsdValue: 3.85,
+    }) };
+  };
+  const label = await jupiterQuoteCheck({
+    mint: 'Mint111', side: 'exit', sizeSol: 0.05, observedPriceUsd: 0.00007,
+    tokenAmount: 50_000, env: { JUPITER_API_KEY: 'mock-key' }, fetchImpl,
+  });
+  n += 1; console.log('ok quote Jupiter exit: proceeds dan selisih terhitung');
+  assert.equal(label.ok, true);
+  assert.ok(Math.abs(label.diffPct - 10) < 1e-9);
+  assert.equal(label.proceedsSol, 0.07);
+  assert.equal(label.amountEstimated, false);
+}
+{
+  _resetJupiterForTest();
+  // Kegagalan quote tercatat, tidak throw (paper tidak terblokir),
+  // dan 429 memicu cooldown request berikutnya.
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls += 1;
+    return { ok: false, status: 429, statusText: 'Too Many Requests',
+      json: async () => ({ error: 'rate limited' }) };
+  };
+  const fail = await jupiterQuoteCheck({
+    mint: 'Mint111', side: 'entry', sizeSol: 0.05, observedPriceUsd: 0.00005,
+    env: { JUPITER_API_KEY: 'mock-key' }, fetchImpl, now: 1_000_000,
+  });
+  const cooled = await jupiterQuoteCheck({
+    mint: 'Mint111', side: 'entry', sizeSol: 0.05, observedPriceUsd: 0.00005,
+    env: { JUPITER_API_KEY: 'mock-key' }, fetchImpl, now: 1_001_000,
+  });
+  n += 1; console.log('ok quote Jupiter gagal tercatat + cooldown 429, tidak memblokir');
+  assert.equal(fail.ok, false);
+  assert.ok(fail.error.includes('429'));
+  assert.equal(cooled.skipped, 'cooldown');
+  assert.equal(calls, 1);
+  _resetJupiterForTest();
+}
+check('agregat quote di ringkasan Mini App, trade korup tidak dihitung', () => {
+  const s = freshState();
+  s.closed = [
+    { netPct: 10, pnlSol: 0.005, closedAt: Date.now(),
+      jupiterEntry: { ok: true, side: 'entry', diffPct: 4, quoteCostPct: -1.8 },
+      jupiterExit: { ok: true, side: 'exit', diffPct: -2, quoteCostPct: -1.5 } },
+    { netPct: 11_929, pnlSol: 5.9, corrupt: true, closedAt: Date.now(),
+      jupiterEntry: { ok: true, side: 'entry', diffPct: 900, quoteCostPct: 0 } },
+    { netPct: -5, pnlSol: -0.0025, closedAt: Date.now(),
+      jupiterEntry: { ok: false, side: 'entry', error: 'HTTP 500' } },
+  ];
+  const q = quoteStats(s);
+  assert.equal(q.ok, 2);
+  assert.equal(q.failed, 1);
+  assert.equal(q.avgDiffPct, 1);
+  assert.ok(jupiterText(s).includes('2 cek sah'));
+  assert.ok(summaryText(s).includes('Quote Jupiter:'));
+  assert.equal(publicState(s).jupiter.ok, 2);
+  // SOL_MINT konsisten untuk quote entry/exit.
+  assert.equal(SOL_MINT, 'So11111111111111111111111111111111111111112');
+});
+
 
 console.log(`\n${n} check PASS`);

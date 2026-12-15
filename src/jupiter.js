@@ -1,0 +1,144 @@
+// Validasi quote Jupiter sebagai LABEL pembanding fill paper.
+//
+// Bukan jalur live: hanya GET quote (Swap API v2 /order TANPA taker,
+// sehingga response transaction=null), tidak ada swap/execute/signing,
+// tidak ada wallet/private key. Hasilnya tidak mengubah strategi,
+// ambang, harga entry/exit paper, atau PnL — hanya dicatat supaya
+// selisih harga observasi (DexScreener/GeckoTerminal) vs harga yang
+// benar-benar bisa dieksekusi di Jupiter terlihat di jurnal.
+//
+// Key dibaca dari environment JUPITER_API_KEY (ditulis user di .env VPS).
+// Key kosong = fitur mati total, bot jalan persis seperti sebelumnya
+// (quote keyless Jupiter sengaja tidak dipakai). Key tidak pernah
+// dilog/dijurnal/dikirim ke Mini App.
+
+export const SOL_MINT = 'So11111111111111111111111111111111111111112';
+const BASE = 'https://api.jup.ag';
+
+let cooldownUntil = 0; // 401/429: berhenti menembak, jangan memperparah
+const decimalsCache = new Map();
+
+export function jupiterEnabled(env = process.env) {
+  return Boolean(env.JUPITER_API_KEY && String(env.JUPITER_API_KEY).trim());
+}
+
+async function getJson(url, apiKey, fetchImpl, timeoutMs) {
+  const res = await fetchImpl(url, {
+    headers: { 'x-api-key': apiKey, accept: 'application/json' },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  let body = null;
+  try { body = await res.json(); } catch { /* body bukan JSON */ }
+  if (!res.ok) {
+    const msg = body?.error || body?.message || res.statusText || '';
+    const err = new Error(`HTTP ${res.status}${msg ? ` ${String(msg).slice(0, 120)}` : ''}`);
+    err.status = res.status;
+    throw err;
+  }
+  return body;
+}
+
+// Desimal mint dari Price API v3 (sekalian harga USD Jupiter sebagai
+// pembanding kedua). Cache per mint; desimal token tidak berubah.
+async function mintInfo(mint, apiKey, fetchImpl, timeoutMs) {
+  if (decimalsCache.has(mint)) return decimalsCache.get(mint);
+  const body = await getJson(
+    `${BASE}/price/v3?ids=${encodeURIComponent(mint)}`, apiKey, fetchImpl, timeoutMs);
+  const info = body?.[mint];
+  if (!info || !Number.isInteger(info.decimals)) {
+    throw new Error('desimal mint tidak ada di Price API Jupiter');
+  }
+  const out = { decimals: info.decimals, usdPrice: info.usdPrice ?? null };
+  decimalsCache.set(mint, out);
+  return out;
+}
+
+// Quote satu arah. side 'entry': SOL -> mint sebesar sizeSol.
+// side 'exit': mint -> SOL sebesar tokenAmount (dari quote entry bila
+// ada; bila tidak, estimasi dari sizeSol dan harga observasi, dilabeli).
+// observedPriceUsd = harga paper yang sedang divalidasi.
+// Mengembalikan label; tidak pernah throw ke pemanggil.
+export async function jupiterQuoteCheck({
+  mint, side, sizeSol, observedPriceUsd, tokenAmount = null, entryPriceUsd = null,
+  env = process.env, fetchImpl = globalThis.fetch, timeoutMs = 8_000,
+  now = Date.now(),
+} = {}) {
+  const base = { side, at: now, source: 'jupiter_quote' };
+  if (!jupiterEnabled(env)) return { ...base, ok: false, skipped: 'tanpa_key' };
+  if (now < cooldownUntil) return { ...base, ok: false, skipped: 'cooldown', error: 'quote Jupiter cooldown sesudah 401/429' };
+  if (!mint || !(observedPriceUsd > 0) || !(sizeSol > 0)) {
+    return { ...base, ok: false, error: 'input quote tidak valid' };
+  }
+  const apiKey = String(env.JUPITER_API_KEY).trim();
+  try {
+    const { decimals, usdPrice } = await mintInfo(mint, apiKey, fetchImpl, timeoutMs);
+    let inputMint; let outputMint; let amountRaw; let amountEstimated = false;
+    if (side === 'entry') {
+      inputMint = SOL_MINT; outputMint = mint;
+      amountRaw = Math.round(sizeSol * 1e9);
+    } else {
+      inputMint = mint; outputMint = SOL_MINT;
+      let tokens = tokenAmount;
+      if (!(tokens > 0)) {
+        // Tanpa quote entry, jumlah token paper tidak diketahui persis.
+        // Estimasi berlabel: nilai USD sizeSol pada harga SOL Jupiter
+        // sekarang dibagi harga observasi entry. Cukup untuk label
+        // selisih, bukan untuk PnL.
+        if (!(entryPriceUsd > 0)) throw new Error('jumlah token exit tidak diketahui (quote entry tidak ada)');
+        const sol = await mintInfo(SOL_MINT, apiKey, fetchImpl, timeoutMs);
+        if (!(sol.usdPrice > 0)) throw new Error('harga SOL Jupiter tidak ada untuk estimasi amount exit');
+        tokens = sizeSol * sol.usdPrice / entryPriceUsd;
+        amountEstimated = true;
+      }
+      amountRaw = Math.round(tokens * 10 ** decimals);
+    }
+    if (!(amountRaw > 0)) throw new Error('amount quote nol');
+    const params = new URLSearchParams({
+      inputMint, outputMint, amount: String(amountRaw), slippageBps: '100',
+    });
+    // Tanpa taker: quote saja, transaction=null, tidak bisa dieksekusi.
+    const q = await getJson(`${BASE}/swap/v2/order?${params}`, apiKey, fetchImpl, timeoutMs);
+    const outRaw = Number(q?.outAmount);
+    if (!(outRaw > 0)) throw new Error('outAmount quote kosong');
+    const inUsd = Number(q.inUsdValue) || null;
+    const outUsd = Number(q.outUsdValue) || null;
+    let impliedPriceUsd; let tokens; let proceedsSol = null;
+    if (side === 'entry') {
+      tokens = outRaw / 10 ** decimals;
+      impliedPriceUsd = inUsd ? inUsd / tokens : null;
+    } else {
+      tokens = amountRaw / 10 ** decimals;
+      proceedsSol = outRaw / 1e9;
+      impliedPriceUsd = outUsd ? outUsd / tokens : null;
+    }
+    if (!(impliedPriceUsd > 0)) throw new Error('harga implisit quote tidak terhitung');
+    return {
+      ...base, ok: true,
+      router: q.router ?? null,
+      feeBps: q.feeBps ?? null,
+      priceImpactPct: Number(q.priceImpact) || 0,
+      tokenAmount: tokens,
+      amountEstimated,
+      proceedsSol,
+      inUsdValue: inUsd, outUsdValue: outUsd,
+      quoteCostPct: inUsd && outUsd ? (outUsd / inUsd - 1) * 100 : null,
+      impliedPriceUsd,
+      jupiterUsdPrice: usdPrice,
+      observedPriceUsd,
+      // Positif = quote Jupiter lebih mahal dari harga observasi paper
+      // (entry paper terlalu optimistis); negatif sebaliknya.
+      diffPct: (impliedPriceUsd / observedPriceUsd - 1) * 100,
+    };
+  } catch (e) {
+    if (e.status === 401 || e.status === 403 || e.status === 429) {
+      cooldownUntil = now + 10 * 60_000;
+    }
+    // Pesan error tidak memuat key (key hanya di header request).
+    return { ...base, ok: false, error: String(e.message || e).slice(0, 160) };
+  }
+}
+
+export function _resetJupiterForTest() {
+  cooldownUntil = 0;
+  decimalsCache.clear();
+}

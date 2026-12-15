@@ -1,3 +1,9 @@
+import { loadDotEnv } from './env.js';
+
+// .env VPS (ditulis user sendiri) dimuat sebelum config dibaca.
+// JUPITER_API_KEY hanya dari environment/.env, tidak pernah di repo.
+loadDotEnv();
+
 // Semua ambang diberi label provenance:
 // [Degen]  = diambil dari strategi Degen Kaiser.charon yang jalan di VPS user
 // [Kita]   = buatan kita, belum terukur, kandidat shadow sesudah sampel paper
@@ -43,6 +49,10 @@ export const CONFIG = {
                                  // sah: tutup di harga sah terakhir (dibatasi
                                  // SL/TP), berlabel stale, bukan menggantung
   miniappPort: 8793,             // [Kita] 8792 Charon, 8791 terpakai di VPS user
+  // Validasi quote Jupiter [Kita]: label pembanding fill paper saja,
+  // bukan strategi/ambang/jalur live. Key kosong = mati, bot seperti
+  // sebelumnya. Nilai key sendiri tidak disimpan di config/log.
+  jupiterQuoteEnabled: Boolean(process.env.JUPITER_API_KEY?.trim()),
   feeClaimEnabled: process.env.FEE_CLAIM_ENABLED !== 'false',
   wsUrl: process.env.SOLANA_WS_URL || 'wss://api.mainnet-beta.solana.com',
 };
