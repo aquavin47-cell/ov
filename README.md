@@ -50,9 +50,20 @@ key itu tidak ada fill jujur dan posisi tidak dibuka:
    `recent_jupiter` dan dievaluasi penuh; newborn lain tidak
    membanjiri funnel dan tidak memberi poin overlap gratis. Label
    sumber dibedakan di sinyal/posisi/trade/funnel supaya sampel bisa
-   dipecah. **Universe berubah saat trenches_gmgn aktif menggantikan
-   trending_gecko: reset sampel Mini App wajib sesudah deploy +
-   memasang key, dan expectancy sebelum/sesudah GMGN tidak dicampur.**
+   dipecah. Filter server trenches disamakan dengan filter Degen
+   lokal atas perintah user 2026-12-15 (universe berlabel
+   `trenches_gmgn_filter_degen`): `min_marketcap=25000`,
+   `max_marketcap=100000`, `min_liquidity=6000`,
+   `min_holder_count=30`, `max_created=60m`. Yang tidak bisa
+   dipetakan sama persis tetap disaring lokal: flow 1 jam (pcH1 tidak
+   negatif + net buyer ratio 1 jam >= 0,2; GMGN hanya net buy
+   24 jam), harga > 0, prescore, momentum. Definisi holder/umur
+   server juga beda (holder_count GMGN vs proksi RugCheck termasuk
+   saldo nol; created_timestamp token vs pair tertua) — gerbang
+   lokal tetap jalan penuh, tidak dilonggarkan. **Universe berubah
+   saat trenches_gmgn aktif dan lagi saat filter server ini aktif:
+   reset sampel Mini App wajib sesudah deploy, expectancy
+   sebelum/sesudah tidak dicampur.**
    Ambang Degen/prescore/momentum/exit/fill quote tidak berubah.
 3. **graduated** — GeckoTerminal new pools di PumpSwap (pool baru =
    token baru migrasi dari bonding curve).
@@ -258,9 +269,14 @@ keduanya tidak dilog, dijurnal, masuk Mini App, atau masuk repo
 (`*.pem` di-gitignore).
 
 Body trenches v2 hanya kategori `completed` dengan daftar platform
-Solana bawaan server, **tanpa** filter server-side tambahan (mis.
-`min_smart_degen_count`) supaya universe tidak disaring diam-diam di
-luar ambang Degen kita. Rate limit GMGN leaky bucket per plan (Free
+Solana bawaan server + filter server yang disamakan dengan Degen
+lokal (`min_marketcap=25000`, `max_marketcap=100000`,
+`min_liquidity=6000`, `min_holder_count=30`, `max_created=60m`),
+**tanpa** filter tambahan di luar Degen (mis.
+`min_smart_degen_count`). Flow 1 jam/prescore/momentum tidak punya
+padanan server yang sama dan tetap disaring lokal; funnel mencatat
+filter server yang dipakai dan universe
+`trenches_gmgn_filter_degen`. Rate limit GMGN leaky bucket per plan (Free
 5/5; trenches bobot 2, token info/security bobot 1): pemakaian kita
 trenches 1 request/menit dan label token hanya sinyal tercatat
 (cache 30 menit), jauh di bawah limit. 401/403/429 memicu backoff
@@ -283,9 +299,11 @@ rendah (<30%) vs tinggi (>=30%, pengelompokan buatan kita).
 
 Deploy: pasang `GMGN_API_KEY` + `GMGN_PRIVATE_KEY_PATH` di `.env` VPS
 dan file private key chmod 600 (user sendiri, tanpa chat), `git pull`,
-restart, verifikasi log `[gmgn] trenches completed AKTIF`, lalu
-**reset data Mini App (ketik RESET)** — universe berubah dari
-trending_gecko ke trenches_gmgn, sampel lama tidak dicampur.
+restart, verifikasi log `[gmgn] trenches completed AKTIF` +
+`filter server GMGN=Degen`, lalu
+**reset data Mini App (ketik RESET)** — universe berubah ke
+`trenches_gmgn_filter_degen`, sampel trenches tanpa filter server
+tidak dicampur.
 
 ## Label shadow (dicatat saja, bukan gerbang)
 

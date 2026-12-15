@@ -11,6 +11,7 @@ import { createCycleRunner } from '../src/scheduler.js';
 import { generateKeyPairSync, verify as cryptoVerify } from 'node:crypto';
 import { writeFileSync, unlinkSync } from 'node:fs';
 import { gmgnStatus, gmgnSign, gmgnSignMessage, gmgnSortedQuery, gmgnTrenchesBody,
+  gmgnServerFilters, GMGN_SERVER_FILTERS,
   parseGmgnSecurity, gmgnTrenchesEnrichment, gmgnTokenLabel, gmgnStats,
   _resetGmgnForTest } from '../src/gmgn.js';
 
@@ -1350,10 +1351,21 @@ check('salin keterangan: clipboard aman, fallback HTTP, kotak manual terpilih', 
       const msg = gmgnSignMessage('/v1/trenches', params, body, params.timestamp);
       assert.equal(msg, '/v1/trenches:chain=sol&client_id=uuid-uji&timestamp=1700000000:{"version":"v2"}:1700000000');
       assert.ok(cryptoVerify(null, Buffer.from(msg), publicKey, Buffer.from(sig, 'base64')));
-      // Body trenches tanpa filter server-side yang menyaring diam-diam.
+      // Body trenches: filter server disamakan dengan Degen lokal,
+      // tanpa filter tambahan di luar Degen (smart degen dsb.).
       const trenchesBody = gmgnTrenchesBody();
       assert.equal(trenchesBody.completed.min_smart_degen_count, undefined);
       assert.ok(trenchesBody.completed.launchpad_platform.includes('Pump.fun'));
+      assert.deepEqual(gmgnServerFilters(), {
+        min_marketcap: 25_000, max_marketcap: 100_000,
+        min_liquidity: 6_000, min_holder_count: 30, max_created: '60m',
+      });
+      for (const [k, v] of Object.entries(GMGN_SERVER_FILTERS)) {
+        assert.equal(trenchesBody.completed[k], v, `body trenches ${k}`);
+      }
+      // Flow 1 jam/prescore/momentum tidak dipetakan ke server
+      // (GMGN hanya net buy 24 jam): tetap disaring lokal.
+      assert.equal(trenchesBody.completed.min_net_buy_24h, undefined);
     });
     check('GMGN aktivasi butuh API key + file private key Ed25519 sah', () => {
       assert.deepEqual(gmgnStatus({}), { enabled: false, reason: 'tanpa_api_key' });
@@ -1405,7 +1417,7 @@ check('salin keterangan: clipboard aman, fallback HTTP, kotak manual terpilih', 
     // GT tetap, label menempel, funnel terbaca.
     _resetGtRateForTest(); _resetGmgnForTest();
     const realFetch = globalThis.fetch;
-    const urls = []; const seenHeaders = [];
+    const urls = []; const seenHeaders = []; const seenBodies = [];
     const t0 = Date.parse('2026-12-15T16:00:00Z');
     const row = {
       address: 'GmgnMint11111111111111111111111111111111111', symbol: 'GM',
@@ -1419,6 +1431,7 @@ check('salin keterangan: clipboard aman, fallback HTTP, kotak manual terpilih', 
     };
     globalThis.fetch = async (url, init) => {
       const u = String(url); urls.push(u); seenHeaders.push(init?.headers || {});
+      if (init?.body) seenBodies.push(JSON.parse(init.body));
       if (u.includes('openapi.gmgn.ai/v1/trenches')) {
         assert.equal(init.method, 'POST');
         assert.equal(init.headers['X-APIKEY'], 'test-key');
@@ -1432,7 +1445,15 @@ check('salin keterangan: clipboard aman, fallback HTTP, kotak manual terpilih', 
       const found = await fetchDiscovery(t0, {
         force: true, sleep: noSleep, random: () => 0, env: gmgnEnv,
       });
-      assert.equal(found.universe, 'trenches_gmgn');
+      assert.equal(found.universe, 'trenches_gmgn_filter_degen');
+      // Body request mock membawa filter server = Degen lokal.
+      const sent = seenBodies.find(b => b.completed);
+      assert.equal(sent.completed.min_marketcap, 25_000);
+      assert.equal(sent.completed.max_marketcap, 100_000);
+      assert.equal(sent.completed.min_liquidity, 6_000);
+      assert.equal(sent.completed.min_holder_count, 30);
+      assert.equal(sent.completed.max_created, '60m');
+      assert.deepEqual(found.gmgnMeta.serverFilters, { ...GMGN_SERVER_FILTERS });
       assert.ok(!urls.some(u => u.includes('trending_pools')), 'trending_gecko digantikan');
       assert.ok(urls.some(u => u.includes('new_pools')), 'graduated GT tetap');
       const entry = found.get(row.address);
@@ -1442,11 +1463,14 @@ check('salin keterangan: clipboard aman, fallback HTTP, kotak manual terpilih', 
       assert.equal(found.gmgnMeta.seen, 1);
       assert.equal(found.gmgnMeta.requests, 1);
       const text = funnelText({
-        discovery: 1, bySource: { trenches_gmgn: 1 }, enriched: 1,
+        discovery: 1, bySource: { trenches_gmgn: 1 }, universe: found.universe,
+        enriched: 1,
         enrichmentFallback: 1, evaluated: 1, passed: 0, opened: 0,
         rejectReasons: {}, gmgn: { ...found.gmgnMeta, labelRequests: 2 },
       });
       assert.ok(text.includes('GMGN trenches request 1 terlihat 1 masuk 1 label token request 2'));
+      assert.ok(text.includes('universe trenches_gmgn_filter_degen'));
+      assert.ok(text.includes('filter server=Degen MC $25000-100000 liq>=$6000 holder>=30 umur<=60m'));
       // Kadens 1 menit: siklus berikut cache hanya label, bukan kandidat.
       const found2 = await fetchDiscovery(t0 + 30_000, {
         sleep: noSleep, random: () => 0, env: gmgnEnv,

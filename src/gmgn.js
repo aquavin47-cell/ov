@@ -26,6 +26,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { createPrivateKey, createPublicKey, randomUUID, sign, verify } from 'node:crypto';
+import { CONFIG } from './config.js';
 
 const BASE = 'https://openapi.gmgn.ai';
 
@@ -257,10 +258,36 @@ async function gmgnRequest(path, {
   return payload;
 }
 
-// Body trenches v2 persis client resmi: hanya kategori completed,
-// tanpa filter server-side tambahan (min smart degen dsb.) supaya
-// universe tidak disaring diam-diam di luar ambang Degen kita.
-export function gmgnTrenchesBody(limit = GMGN_LIMITS.limit) {
+// Filter server trenches disamakan sedekat mungkin dengan filter
+// Degen lokal atas perintah user 2026-12-15. Field resmi GMGN
+// (dokumentasi gmgn-market): min/max_marketcap, min_liquidity,
+// min_holder_count, max_created (durasi umur token, mis. "60m").
+// Yang TIDAK bisa dipetakan sama persis dan tetap disaring lokal:
+// flow 1 jam (pcH1 tidak negatif + net buyer ratio 1 jam >= 0,2;
+// GMGN hanya net buy/buys/sells 24 jam), harga > 0, prescore, dan
+// momentum. Definisi holder juga beda: server memakai holder_count
+// GMGN, gerbang lokal tetap proksi RugCheck totalHolders (termasuk
+// saldo nol) — ambang lokal tidak dilonggarkan. Umur server dari
+// created_timestamp token, lokal dari pair tertua; keduanya dicek.
+// Tanpa filter tambahan di luar Degen (mis. min_smart_degen_count).
+export function gmgnServerFilters(cfg = CONFIG) {
+  return {
+    min_marketcap: cfg.mcMinUsd,
+    max_marketcap: cfg.mcMaxUsd,
+    min_liquidity: cfg.minLiquidityUsd,
+    min_holder_count: cfg.minHoldersProxy,
+    max_created: `${cfg.maxAgeMin}m`,
+  };
+}
+
+export const GMGN_SERVER_FILTERS = Object.freeze(gmgnServerFilters());
+
+export function gmgnServerFilterText(filters = GMGN_SERVER_FILTERS) {
+  return `filter server GMGN=Degen MC $${filters.min_marketcap}-${filters.max_marketcap} liq>=$${filters.min_liquidity} holder>=${filters.min_holder_count} umur<=${filters.max_created}`;
+}
+
+// Body trenches v2: hanya kategori completed + filter server di atas.
+export function gmgnTrenchesBody(limit = GMGN_LIMITS.limit, cfg = CONFIG) {
   return {
     version: 'v2',
     completed: {
@@ -268,6 +295,7 @@ export function gmgnTrenchesBody(limit = GMGN_LIMITS.limit) {
       launchpad_platform: [...GMGN_SOL_PLATFORMS],
       quote_address_type: [...QUOTE_ADDRESS_TYPES],
       launchpad_platform_v2: true,
+      ...gmgnServerFilters(cfg),
       limit,
     },
   };
@@ -360,7 +388,7 @@ export async function fetchGmgnDiscovery(now = Date.now(), opts = {}) {
   const meta = {
     enabled: status.enabled, reason: status.reason, fetched: false,
     skipped: null, requests: 0, rateLimited: 0, cooldownSec: 0,
-    seen: 0, fit: 0,
+    seen: 0, fit: 0, serverFilters: { ...GMGN_SERVER_FILTERS },
   };
   const entries = new Map();
   const errors = [];

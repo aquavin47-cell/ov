@@ -1,6 +1,6 @@
 import { CONFIG, PUMP_PROGRAM, PUMP_AMM, DISC_DIST_FEES_HEX } from './config.js';
 import { jupiterEnabled } from './jupiter.js';
-import { fetchGmgnDiscovery, gmgnEnabled, GMGN_LIMITS } from './gmgn.js';
+import { fetchGmgnDiscovery, gmgnEnabled, GMGN_LIMITS, GMGN_SERVER_FILTERS } from './gmgn.js';
 
 // Sumber sinyal sendiri, semua publik gratis:
 // 1. fee_claim  — logsSubscribe program pump/PumpSwap di RPC publik,
@@ -328,7 +328,8 @@ export async function fetchDiscovery(now = Date.now(), opts = {}) {
   const useJupiter = jupiterEnabled(env);
   const useGmgn = gmgnEnabled(env, opts);
   let gmgnMeta = { enabled: useGmgn, fetched: false, skipped: null,
-    requests: 0, rateLimited: 0, cooldownSec: 0, seen: 0, fit: 0 };
+    requests: 0, rateLimited: 0, cooldownSec: 0, seen: 0, fit: 0,
+    serverFilters: { ...GMGN_SERVER_FILTERS } };
   let gmgnCacheState = null;
   if (useGmgn) {
     const gmgn = await fetchGmgnDiscovery(now, opts);
@@ -502,7 +503,9 @@ export async function fetchDiscovery(now = Date.now(), opts = {}) {
   found.cachedSources = cachedSources;
   found.jupiterMeta = jupiterMeta;
   found.gmgnMeta = gmgnMeta;
-  const mainSource = useGmgn ? 'trenches_gmgn' : 'trending_gecko';
+  // Universe berlabel filter server: trenches tanpa filter server
+  // (sampel sebelum perubahan ini) tidak dicampur dengan yang ini.
+  const mainSource = useGmgn ? 'trenches_gmgn_filter_degen' : 'trending_gecko';
   found.universe = useJupiter ? `${mainSource}+recent_jupiter` : mainSource;
   found.gtMeta = {
     fetched, skipped,

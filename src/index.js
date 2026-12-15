@@ -9,7 +9,7 @@ import { freshState, rollDay, openBlockReason, openPosition, exitDecision, close
 import { createCycleRunner } from './scheduler.js';
 import { startMiniApp, funnelText } from './miniapp.js';
 import { jupiterQuoteCheck } from './jupiter.js';
-import { gmgnStatus, gmgnStats, gmgnTokenLabel } from './gmgn.js';
+import { gmgnStatus, gmgnStats, gmgnTokenLabel, gmgnServerFilterText } from './gmgn.js';
 
 // Overlap paper: Charon Degen versi sumber sendiri. PAPER dipaksa —
 // tidak ada wallet Solana atau jalur live/trading di file mana pun.
@@ -571,7 +571,7 @@ else {
   log(`[overlap] PAPER dipaksa, tanpa jalur live. MC $${CONFIG.mcMinUsd}-${CONFIG.mcMaxUsd}, umur <=${CONFIG.maxAgeMin}m, size ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions} posisi, TP +${CONFIG.tpPct}% SL ${CONFIG.slPct}% trailing +${CONFIG.trailingActivatePct}%/${CONFIG.trailingTrailPct}% hold maks ${CONFIG.maxHoldMin}m`);
   const gmgnBoot = gmgnStatus();
   log(gmgnBoot.enabled
-    ? '[gmgn] trenches completed AKTIF sebagai sumber utama trenches_gmgn menggantikan trending_gecko; label keamanan GMGN shadow saja bukan gerbang; universe berubah, RESET sampel wajib, jangan campur sampel sebelum GMGN'
+    ? `[gmgn] trenches completed AKTIF sebagai sumber utama trenches_gmgn menggantikan trending_gecko; ${gmgnServerFilterText()}; flow 1jam/prescore/momentum tetap disaring lokal; label keamanan GMGN shadow saja bukan gerbang; universe trenches_gmgn_filter_degen berubah, RESET sampel wajib, jangan campur sampel trenches tanpa filter server`
     : `[gmgn] mati (${gmgnBoot.reason}): sumber utama trending_gecko seperti lama`);
   log(CONFIG.jupiterQuoteEnabled
     ? '[jupiter] fill paper dari quote Jupiter AKTIF: entry menyimpan token amount quote, exit PnL dari proceeds quote, DexScreener hanya pemicu TP/SL/trailing/time-stop, biaya sisa 1% (fee pool/impact sudah di quote); definisi fill berubah sejak deploy ini, RESET sampel wajib, jangan campur sampel lama'
