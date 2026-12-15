@@ -2,7 +2,10 @@ import { CONFIG } from './config.js';
 
 // Kandidat ternormalisasi dari sumber mana pun:
 // { mint, symbol, priceUsd, mcUsd, liquidityUsd, volumeH1Usd, pcM5, pcH1,
-//   buysH1, sellsH1, ageMin, holdersProxy|null, sources[], feeClaimSol|null }
+//   buysH1, sellsH1, ageMin, holdersProxy, sources[], feeClaimSol|null }
+// holdersProxy: undefined = belum diukur (RugCheck hanya diminta untuk
+// kandidat dekat lolos, hemat request), null = sudah dicoba dan gagal
+// terukur, angka = totalHolders RugCheck (termasuk saldo nol).
 
 export function netBuyerRatio(c) {
   const total = (c.buysH1 || 0) + (c.sellsH1 || 0);
@@ -17,8 +20,11 @@ export function filterReasons(c, cfg = CONFIG) {
   if (c.ageMin == null) r.push('umur_tidak_terukur');
   else if (c.ageMin > cfg.maxAgeMin) r.push('umur_lewat_1jam');
   if (!(c.liquidityUsd >= cfg.minLiquidityUsd)) r.push('likuiditas_kurang');
-  if (c.holdersProxy == null) r.push('holder_tidak_terukur');
-  else if (c.holdersProxy < cfg.minHoldersProxy) r.push('holder_kurang');
+  // undefined = belum diukur, bukan alasan tolak; null = gagal terukur.
+  // Tanpa beda ini funnel menghitung holder_tidak_terukur untuk semua
+  // kandidat yang memang sengaja tidak dimintakan RugCheck.
+  if (c.holdersProxy === null) r.push('holder_tidak_terukur');
+  else if (c.holdersProxy !== undefined && c.holdersProxy < cfg.minHoldersProxy) r.push('holder_kurang');
   if (c.pcH1 != null && c.pcH1 < 0) r.push('flow_dumping_1jam');
   if (netBuyerRatio(c) < cfg.minNetBuyerRatio) r.push('tekanan_beli_kurang');
   if (!(c.priceUsd > 0)) r.push('harga_tidak_ada');
@@ -64,5 +70,15 @@ export function evaluate(c, cfg = CONFIG) {
   if (pre < cfg.prescoreMin) reasons.push(`prescore_${pre}_di_bawah_${cfg.prescoreMin}`);
   const mom = momentumScore(c);
   if (mom.score < cfg.momentumMin) reasons.push(`momentum_${mom.score}_di_bawah_${cfg.momentumMin}`);
-  return { pass: reasons.length === 0, reasons, prescore: pre, momentum: mom };
+  // Lolos hanya bila holder benar-benar terukur; belum diukur bukan lolos.
+  const pass = reasons.length === 0 && c.holdersProxy !== undefined;
+  return { pass, reasons, prescore: pre, momentum: mom };
+}
+
+// Perlu minta RugCheck? Hanya bila tidak ada alasan tolak lain selain
+// prescore (poin holder maks 20 bisa menyelamatkan prescore). Kandidat
+// yang gugur MC/umur/momentum dll tidak membakar request RugCheck dan
+// tidak dihitung holder_tidak_terukur di funnel.
+export function needsHolderMeasurement(ev) {
+  return ev.reasons.every(r => r.startsWith('prescore_'));
 }

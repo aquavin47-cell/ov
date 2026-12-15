@@ -1,7 +1,7 @@
 import assert from 'node:assert';
-import { evaluate, momentumScore, filterReasons } from '../src/scoring.js';
+import { evaluate, momentumScore, filterReasons, needsHolderMeasurement } from '../src/scoring.js';
 import { freshState, openPosition, exitDecision, closePosition, openBlockReason, stats } from '../src/paper.js';
-import { parseDistFees, base58, createFeeClaimDeduper, feeClaimKey, gtPoolEnrichment, mergeEnrichment, fetchDiscovery } from '../src/sources.js';
+import { parseDistFees, base58, createFeeClaimDeduper, feeClaimKey, gtPoolEnrichment, mergeEnrichment, fetchDiscovery, parseHoldersProxy, holdersProxy } from '../src/sources.js';
 import { readiness } from '../src/readiness.js';
 import { publicState, summaryText, funnelText } from '../src/miniapp.js';
 
@@ -24,6 +24,22 @@ check('dumping ditolak', () =>
   assert.ok(filterReasons({ ...good, pcH1: -5 }).includes('flow_dumping_1jam')));
 check('holder tidak terukur ditolak jujur', () =>
   assert.ok(filterReasons({ ...good, holdersProxy: null }).includes('holder_tidak_terukur')));
+check('holder belum diukur bukan alasan tolak dan bukan lolos', () => {
+  const ev = evaluate({ ...good, holdersProxy: undefined });
+  assert.ok(!ev.reasons.includes('holder_tidak_terukur'));
+  assert.equal(ev.pass, false);
+  assert.equal(needsHolderMeasurement(ev), true);
+  // Gugur gerbang lain: tidak perlu RugCheck, tidak dihitung holder.
+  const ev2 = evaluate({ ...good, holdersProxy: undefined, mcUsd: 500_000 });
+  assert.ok(!ev2.reasons.includes('holder_tidak_terukur'));
+  assert.equal(needsHolderMeasurement(ev2), false);
+});
+check('parse holder proksi dari report penuh, summary tanpa field = null', () => {
+  assert.equal(parseHoldersProxy({ totalHolders: 1070 }), 1070);
+  // Bentuk asli report/summary RugCheck: tidak ada totalHolders.
+  assert.equal(parseHoldersProxy({ score: 1, risks: [], lpLockedPct: 72.5 }), null);
+  assert.equal(parseHoldersProxy(null), null);
+});
 check('overlap menaikkan momentum', () => {
   const one = momentumScore({ ...good, sources: ['trending'], feeClaimSol: null }).score;
   const two = momentumScore(good).score;
@@ -207,6 +223,23 @@ check('ringkasan corong memuat sumber, enrich, dan tolak terbanyak', () => {
     const entry = found.get('FreshMint111');
     assert.ok(entry.sources.has('trending'));
     assert.equal(entry.gt.mcUsd, 50_000);
+  } finally { globalThis.fetch = realFetch; }
+}
+
+// holdersProxy menembak report penuh (bukan summary yang tanpa totalHolders).
+{
+  const urls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    return { ok: true, json: async () => ({ totalHolders: 1659 }) };
+  };
+  try {
+    const v = await holdersProxy('HolderTestMint111111111111111111111111111');
+    n += 1; console.log('ok holdersProxy memakai endpoint report penuh');
+    assert.equal(v, 1659);
+    assert.ok(urls[0].endsWith('/report'), urls[0]);
+    assert.ok(!urls[0].includes('summary'), urls[0]);
   } finally { globalThis.fetch = realFetch; }
 }
 

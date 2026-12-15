@@ -3,7 +3,7 @@ import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG } from './config.js';
 import { fetchDiscovery, enrich, holdersProxy, startFeeClaimStream } from './sources.js';
-import { evaluate } from './scoring.js';
+import { evaluate, needsHolderMeasurement } from './scoring.js';
 import { freshState, rollDay, openBlockReason, openPosition, exitDecision, closePosition } from './paper.js';
 import { startMiniApp, funnelText } from './miniapp.js';
 
@@ -90,18 +90,17 @@ async function pollCandidates() {
       liquidityUsd: e.liquidityUsd, volumeH1Usd: e.volumeH1Usd,
       pcM5: e.pcM5, pcH1: e.pcH1, buysH1: e.buysH1, sellsH1: e.sellsH1,
       ageMin: Number.isFinite(ageBase) ? (now - ageBase) / 60_000 : null,
-      holdersProxy: null,
+      holdersProxy: undefined, // belum diukur
       sources: [...disc.sources],
       feeClaimSol: feeClaims.get(mint)?.distributedSol ?? null,
     };
     // RugCheck hanya untuk kandidat yang sudah dekat lolos (hemat request).
-    const pre = evaluate({ ...candidate, holdersProxy: 999 });
-    if (pre.reasons.every(r => r.startsWith('holder'))) {
-      candidate.holdersProxy = await holdersProxy(mint);
-    } else if (!pre.reasons.length) {
-      candidate.holdersProxy = await holdersProxy(mint);
+    // Yang gugur gerbang lain tidak dihitung holder_tidak_terukur.
+    let ev = evaluate(candidate);
+    if (needsHolderMeasurement(ev)) {
+      candidate.holdersProxy = await holdersProxy(mint); // angka atau null
+      ev = evaluate(candidate);
     }
-    const ev = evaluate(candidate);
     funnel.evaluated += 1;
     if (ev.pass) funnel.passed += 1;
     else for (const r of ev.reasons) countReject(r);
@@ -116,6 +115,7 @@ async function pollCandidates() {
         at: now, mint, symbol: candidate.symbol, sources: candidate.sources,
         mcUsd: Math.round(candidate.mcUsd), ageMin: candidate.ageMin && Math.round(candidate.ageMin),
         prescore: ev.prescore, momentum: ev.momentum.score,
+        holdersProxy: candidate.holdersProxy ?? null,
         enrichmentSource: e.enrichmentSource || 'dexscreener',
         reasons: ev.pass ? (block ? [block] : []) : ev.reasons, opened,
       };
@@ -203,14 +203,22 @@ async function smoke() {
     funnel.enriched += 1;
     if (e.enrichmentSource === 'geckoterminal') funnel.enrichmentFallback += 1;
     const ageBase = Math.min(disc.poolCreatedAt || Infinity, e.oldestPairAt || Infinity);
-    const ev = evaluate({
+    const candidate = {
       mint, symbol: e.symbol, priceUsd: e.priceUsd, mcUsd: e.mcUsd,
       liquidityUsd: e.liquidityUsd, volumeH1Usd: e.volumeH1Usd,
       pcM5: e.pcM5, pcH1: e.pcH1, buysH1: e.buysH1, sellsH1: e.sellsH1,
       ageMin: Number.isFinite(ageBase) ? (now - ageBase) / 60_000 : null,
-      holdersProxy: 999, // smoke: gerbang holder tidak diuji, funnel saja
+      holdersProxy: undefined,
       sources: [...disc.sources], feeClaimSol: null,
-    });
+    };
+    // Smoke menguji gerbang holder sungguhan untuk kandidat dekat lolos,
+    // sama seperti poll utama.
+    let ev = evaluate(candidate);
+    if (needsHolderMeasurement(ev)) {
+      candidate.holdersProxy = await holdersProxy(mint);
+      console.log('[smoke] holder proksi', mint.slice(0, 8) + '…', candidate.holdersProxy);
+      ev = evaluate(candidate);
+    }
     funnel.evaluated += 1;
     if (ev.pass) funnel.passed += 1;
     else for (const r of ev.reasons) {

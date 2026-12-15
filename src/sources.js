@@ -9,8 +9,10 @@ import { CONFIG, PUMP_PROGRAM, PUMP_AMM, DISC_DIST_FEES_HEX } from './config.js'
 // 3. graduated  — GeckoTerminal new pools di PumpSwap (pool baru = baru migrasi).
 // Enrichment harga/MC/flow: DexScreener, dengan atribut pool GeckoTerminal
 // sebagai cadangan saat DexScreener belum mengindeks pool segar (kasus
-// graduated baru lahir). Holder proksi: RugCheck summary
+// graduated baru lahir). Holder proksi: RugCheck report penuh
 // (totalHolders termasuk akun saldo nol — bukan holder aktif, dilabeli apa adanya).
+// Endpoint report/summary TIDAK membawa totalHolders (terverifikasi
+// 2026-12-15: summary hanya score/risks/lpLockedPct), jadi jangan pakai itu.
 
 const GT = 'https://api.geckoterminal.com/api/v2/networks/solana';
 const DS = 'https://api.dexscreener.com/latest/dex/tokens/';
@@ -146,13 +148,22 @@ export async function enrich(mints, fallbacks = null) {
 }
 
 const holderCache = new Map(); // mint -> { at, value }
+// totalHolders hanya ada di report penuh, bukan report/summary.
+// Nilai ini termasuk akun saldo nol — proksi, bukan holder aktif.
+export function parseHoldersProxy(data) {
+  return typeof data?.totalHolders === 'number' && Number.isFinite(data.totalHolders)
+    ? data.totalHolders : null;
+}
 export async function holdersProxy(mint) {
   const hit = holderCache.get(mint);
-  if (hit && Date.now() - hit.at < 30 * 60_000) return hit.value;
+  // Sukses di-cache 30 menit; gagal hanya 2 menit supaya gangguan
+  // sesaat tidak meracuni kandidat yang sama setengah jam.
+  const ttl = hit?.value != null ? 30 * 60_000 : 2 * 60_000;
+  if (hit && Date.now() - hit.at < ttl) return hit.value;
   let value = null;
   try {
-    const data = await getJson(`${RC}${mint}/report/summary`, 10_000);
-    value = typeof data.totalHolders === 'number' ? data.totalHolders : null;
+    const data = await getJson(`${RC}${mint}/report`, 10_000);
+    value = parseHoldersProxy(data);
   } catch { value = null; }
   holderCache.set(mint, { at: Date.now(), value });
   return value;

@@ -36,10 +36,13 @@ Setiap siklus poll mencatat **ringkasan corong** di log (`[funnel]`) dan
 Mini App: discovery per sumber, ter-enrich (termasuk berapa dari
 cadangan GeckoTerminal), dievaluasi, lolos, dibuka, dan alasan tolak
 terbanyak. Penolakan massal tidak lagi diam.
-Holder memakai proksi RugCheck `totalHolders` yang **termasuk akun saldo
-nol — bukan holder aktif**, hanya diminta untuk kandidat yang sudah
-dekat lolos, cache 30 menit. Kandidat yang holder-nya tidak terukur
-ditolak dengan label jujur, bukan diloloskan.
+Holder memakai proksi RugCheck `totalHolders` dari endpoint report penuh
+yang **termasuk akun saldo nol — bukan holder aktif**, hanya diminta
+untuk kandidat yang sudah dekat lolos, cache 30 menit (gagal 2 menit).
+Endpoint `report/summary` tidak membawa `totalHolders`, jadi tidak
+dipakai. Kandidat dekat lolos yang holder-nya gagal terukur ditolak
+dengan label jujur, bukan diloloskan; kandidat yang gugur gerbang lain
+tidak dihitung `holder_tidak_terukur` di corong.
 
 ## Ambang dan provenance
 
