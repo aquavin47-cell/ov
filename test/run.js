@@ -3,7 +3,7 @@ import { evaluate, momentumScore, filterReasons, needsHolderMeasurement } from '
 import { freshState, openPosition, exitDecision, closePosition, openBlockReason, stats, assessPrice, sanitizeState, isCorruptClosed, quoteStats, normalizeState } from '../src/paper.js';
 import { parseDistFees, base58, createFeeClaimDeduper, feeClaimKey, gtPoolEnrichment, mergeEnrichment, fetchDiscovery, parseHoldersProxy, holdersProxy, selectPair, KNOWN_QUOTES, parseRugcheckSecurity, rugcheckSecurity, parseOhlcvHigh, poolHighUsd, gtRateStats, _resetGtRateForTest, GT_LIMITS, enrich, startFeeClaimStream, jupiterTokenEnrichment, jupiterTrendingStats, _resetJupiterTrendingForTest } from '../src/sources.js';
 import { readiness } from '../src/readiness.js';
-import { publicState, summaryText, funnelText, jupiterText, shadowText, escapeHtml } from '../src/miniapp.js';
+import { publicState, summaryText, funnelText, jupiterText, shadowText, escapeHtml, MINIAPP_PAGE } from '../src/miniapp.js';
 import { buildShadowLabel, shadowStats } from '../src/shadow.js';
 import { jupiterQuoteCheck, jupiterEnabled, _resetJupiterForTest, SOL_MINT } from '../src/jupiter.js';
 import { parseDotEnv } from '../src/env.js';
@@ -1250,6 +1250,22 @@ check('jupiterTokenEnrichment parse field recent/search', () => {
   assert.equal(e.volumeH1Usd, 10_000);
   assert.equal(e.pcM5, 3);
   assert.equal(e.enrichmentSource, 'jupiter_recent');
+});
+
+check('salin keterangan: clipboard aman, fallback HTTP, kotak manual terpilih', () => {
+  // Mini App dibuka lewat HTTP IP publik (bukan secure context):
+  // navigator.clipboard tidak boleh jadi satu-satunya jalur.
+  assert.ok(MINIAPP_PAGE.includes('window.isSecureContext&&navigator.clipboard'));
+  assert.ok(MINIAPP_PAGE.includes("document.execCommand('copy')"));
+  assert.ok(MINIAPP_PAGE.includes('function fallbackCopy(text)'));
+  assert.ok(MINIAPP_PAGE.includes('id="sumText" readonly'));
+  assert.ok(MINIAPP_PAGE.includes('Pilih semua teks'));
+  assert.ok(MINIAPP_PAGE.includes('tekan lama lalu pilih Salin'));
+  // Refresh poll tidak menimpa pilihan manual sampai kotak ditutup.
+  assert.ok(MINIAPP_PAGE.includes('if(!copyManual)document.getElementById'));
+  // Umpan balik jelas untuk sukses maupun data belum termuat.
+  assert.ok(MINIAPP_PAGE.includes('Keterangan tersalin, siap ditempel.'));
+  assert.ok(MINIAPP_PAGE.includes('Data belum termuat'));
 });
 
 console.log(`\n${n} check PASS`);

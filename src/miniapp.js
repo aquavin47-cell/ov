@@ -103,7 +103,7 @@ export function publicState(state, ts = Date.now()) {
   };
 }
 
-const PAGE = `<!doctype html><html lang="id"><head><meta charset="utf-8">
+export const MINIAPP_PAGE = `<!doctype html><html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Overlap Paper</title>
 <style>body{font-family:system-ui;background:#0b0f17;color:#e8edf5;margin:0;padding:16px}
 .badge{background:#14532d;color:#bbf7d0;padding:2px 10px;border-radius:99px;font-size:13px}
@@ -119,6 +119,15 @@ button.on{background:#2563eb}pre{white-space:pre-wrap;background:#141b29;padding
 <span id="clock" style="float:right;color:#93a4bd"></span>
 <div style="margin:12px 0"><button id="bDash" class="on">Dashboard</button> <button id="bOrd">Orders</button></div>
 <div id="dash"></div><div id="orders" style="display:none"></div>
+<div id="summaryBox"><h3>Keterangan ringkas</h3><pre id="sum">memuat…</pre>
+<button id="copyBtn" onclick="copySummary(this)">Salin keterangan</button>
+<span id="copyMsg" role="status" aria-live="polite" style="margin-left:8px;font-size:14px"></span>
+<div id="sumManual" style="display:none;margin-top:10px">
+<textarea id="sumText" readonly rows="12" style="width:100%;box-sizing:border-box;background:#141b29;color:#e8edf5;border:1px solid #334155;border-radius:12px;padding:12px;font-size:16px;line-height:1.45"></textarea>
+<button onclick="selectManual()" style="margin-top:8px">Pilih semua teks</button>
+<button onclick="closeManual()" style="margin-top:8px">Tutup kotak salin manual</button></div>
+<h3>Reset data</h3><input id="rst" placeholder="ketik RESET"> <button onclick="resetData()">Reset data</button>
+<p style="color:#93a4bd;font-size:13px">update terakhir <span id="upd"></span></p></div>
 <script>
 let view='dash',data=null;
 const f=(n,d=4)=>n==null?'–':Number(n).toFixed(d).replace('.',',');
@@ -180,11 +189,7 @@ function render(){ if(!data)return; const s=data.stats;
  +'<h3>Posisi terbuka</h3>'+(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.sources.join('+'))
    +' · MC entry $'+Math.round(p.entryMcUsd).toLocaleString()+' → $'+Math.round(p.lastMcUsd).toLocaleString()
    +' · <span class="'+cls(p.pctNow)+'">'+pc(p.pctNow)+'</span> · umur '+p.ageSec+'dtk</div>').join('')||'<div class="row">belum ada</div>')
- +'<h3>Keterangan ringkas</h3><pre id="sum"></pre>'
- +'<button onclick="navigator.clipboard&&navigator.clipboard.writeText(document.getElementById(\\'sum\\').textContent)">Salin keterangan</button>'
- +'<h3>Reset data</h3><input id="rst" placeholder="ketik RESET"> <button onclick="resetData()">Reset data</button>'
- +'<p style="color:#93a4bd;font-size:13px">update terakhir <span id="upd"></span></p>';
- document.getElementById('sum').textContent=data.summary;
+ ;
  document.getElementById('orders').innerHTML='<h3>Open</h3>'
  +(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.mint)+'<br>sumber '+esc(p.sources.join('+'))
    +' · prescore '+p.prescore+' · momentum '+p.momentum+' · size '+p.sizeSol+' SOL · umur '+p.ageSec+'dtk'
@@ -203,12 +208,39 @@ function render(){ if(!data)return; const s=data.stats;
  +'<h3>Sinyal terakhir</h3>'+data.signals.map(x=>'<div class="row">'+esc(x.symbol)+' '+esc(x.sources.join('+'))
    +' · '+(x.opened?'DIBUKA':esc(x.reasons.join(', ')))+shLine(x)+'</div>').join('');
 }
-async function load(){ try{ data=await (await fetch('/api/state')).json(); render(); }catch(e){} }
+let copyManual=false,copyTimer=null;
+function setCopyMsg(msg,ok){const el=document.getElementById('copyMsg');el.textContent=msg;el.style.color=ok?'#4ade80':'#fbbf24'}
+function copyDone(btn){btn.textContent='Tersalin ✓';setCopyMsg('Keterangan tersalin, siap ditempel.',true);
+ clearTimeout(copyTimer);copyTimer=setTimeout(()=>{btn.textContent='Salin keterangan'},2500)}
+// Fallback HTTP (bukan secure context): navigator.clipboard tidak tersedia
+// di IP publik http://, jadi salin lewat textarea tersembunyi + execCommand.
+function fallbackCopy(text){let ta=null;try{ta=document.createElement('textarea');ta.value=text;
+ ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.top='0';ta.style.left='0';ta.style.opacity='0';ta.style.fontSize='16px';
+ document.body.appendChild(ta);ta.focus();ta.select();ta.setSelectionRange(0,text.length);
+ return !!document.execCommand('copy')}catch(e){return false}
+ finally{if(ta&&ta.parentNode)ta.parentNode.removeChild(ta)}}
+async function copySummary(btn){if(!data||!data.summary){setCopyMsg('Data belum termuat, tunggu sebentar lalu coba lagi.',false);return}
+ const text=data.summary;
+ if(window.isSecureContext&&navigator.clipboard&&navigator.clipboard.writeText){
+  try{await navigator.clipboard.writeText(text);copyDone(btn);return}catch(e){}}
+ if(fallbackCopy(text)){copyDone(btn);return}
+ // Tetap gagal: tampilkan teks terpilih untuk disalin manual, dan jeda
+ // refresh keterangan supaya pilihan tidak hilang oleh poll 3 detik.
+ copyManual=true;document.getElementById('sumManual').style.display='';
+ const ta=document.getElementById('sumText');ta.value=text;ta.focus();ta.select();ta.setSelectionRange(0,text.length);
+ btn.textContent='Salin keterangan';
+ setCopyMsg('Salin otomatis ditolak browser (HTTP). Teks di bawah sudah terpilih: tekan lama lalu pilih Salin. Refresh keterangan dijeda sampai kotak ditutup.',false)}
+function selectManual(){const ta=document.getElementById('sumText');ta.focus();ta.select();ta.setSelectionRange(0,ta.value.length);
+ setCopyMsg('Semua teks terpilih: tekan lama pada teks lalu pilih Salin.',false)}
+function closeManual(){copyManual=false;document.getElementById('sumManual').style.display='none';
+ setCopyMsg('',true);if(data)document.getElementById('sum').textContent=data.summary}
+async function load(){ try{ data=await (await fetch('/api/state')).json(); render();
+ if(!copyManual)document.getElementById('sum').textContent=data.summary; }catch(e){} }
 async function resetData(){ const v=document.getElementById('rst').value;
  const r=await fetch('/api/reset',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirm:v})});
  if(!r.ok) alert('Reset ditolak: ketik RESET persis'); load(); }
-document.getElementById('bDash').onclick=()=>{view='dash';dash.style.display='';orders.style.display='none';bDash.className='on';bOrd.className=''};
-document.getElementById('bOrd').onclick=()=>{view='ord';dash.style.display='none';orders.style.display='';bOrd.className='on';bDash.className=''};
+document.getElementById('bDash').onclick=()=>{view='dash';dash.style.display='';orders.style.display='none';bDash.className='on';bOrd.className='';document.getElementById('summaryBox').style.display=''};
+document.getElementById('bOrd').onclick=()=>{view='ord';dash.style.display='none';orders.style.display='';bOrd.className='on';bDash.className='';document.getElementById('summaryBox').style.display='none'};
 setInterval(()=>{document.getElementById('clock').textContent=
  new Date().toLocaleTimeString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB';
  const u=document.getElementById('upd');
@@ -219,7 +251,7 @@ load(); setInterval(load,3000);
 export function startMiniApp(getState, onReset, cfg = CONFIG, log = console.log) {
   const server = createServer(async (req, res) => { try {
     if (req.method === 'GET' && req.url === '/') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(PAGE);
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(MINIAPP_PAGE);
     }
     if (req.method === 'GET' && req.url === '/api/state') {
       res.writeHead(200, { 'content-type': 'application/json' });
