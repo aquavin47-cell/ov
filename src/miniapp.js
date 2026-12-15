@@ -30,7 +30,7 @@ export function funnelText(f) {
     ? ` · request GT siklus ini discovery ${f.gt.discovery} + OHLCV label ${f.gt.ohlcv} (cache ${f.gt.ohlcvCacheHits || 0}, dilewati anggaran ${f.gt.skippedBudget || 0}, kadens ${f.gt.skippedCadence || 0}, backoff ${f.gt.skippedBackoff || 0}, label non-lolos ${f.gt.skippedNonPriority || 0}, cache-saja ${f.gt.cachedOnly || 0}${f.gt.rateLimited ? `, kena 429 x${f.gt.rateLimited}` : ''}${f.gt.cooldownSec ? `, backoff GT sisa ${f.gt.cooldownSec}dtk` : ''})`
     : '';
   const jup = f.jupiter?.enabled
-    ? ` · request Jupiter trending ${f.jupiter.requests || 0}${f.jupiter.skipped ? ` dilewati ${f.jupiter.skipped}` : ''}${f.jupiter.rateLimited ? ', kena 429' : ''}${f.jupiter.cooldownSec ? `, backoff Jupiter sisa ${f.jupiter.cooldownSec}dtk` : ''}`
+    ? ` · Jupiter recent request ${f.jupiter.requests || 0} terlihat ${f.jupiter.seen || 0} fit ${f.jupiter.fit || 0} watchlist ${f.jupiter.watchlist || 0} refresh ${f.jupiter.refreshed || 0}${f.jupiter.skipped ? ` dilewati ${f.jupiter.skipped}` : ''}${f.jupiter.rateLimited ? ', kena 429' : ''}${f.jupiter.cooldownSec ? `, backoff Jupiter sisa ${f.jupiter.cooldownSec}dtk` : ''}`
     : '';
   return `Corong siklus terakhir: discovery ${f.discovery} (${by}) · ter-enrich ${f.enriched} (cadangan GT/Jupiter ${f.enrichmentFallback || 0}) · dievaluasi ${f.evaluated} · lolos ${f.passed} · dibuka ${f.opened} · tolak terbanyak: ${top}${jup}${gt}`;
 }

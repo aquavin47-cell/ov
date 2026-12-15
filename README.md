@@ -12,8 +12,8 @@ diberi skor momentum aturan terukur, lalu posisi paper dibuka dengan
 exit mekanis.
 
 Sumber sinyal sendiri. Key Jupiter yang sudah ada di `.env` VPS
-dipakai untuk trending utama + label validasi quote; tanpa key itu
-bot jalan persis seperti sebelumnya (trending GeckoTerminal):
+dipakai untuk sumber tambahan recent + label validasi quote; tanpa
+key itu bot jalan dari trending GeckoTerminal saja:
 
 1. **fee_claim** — event distribusi fee pump.fun dibaca on-chain lewat
    `logsSubscribe` program pump + PumpSwap di RPC publik
@@ -21,30 +21,42 @@ bot jalan persis seperti sebelumnya (trending GeckoTerminal):
    diam untuk logsSubscribe). Hanya baris `Program data` berdiskriminator
    fee yang diparse. Matikan dengan `FEE_CLAIM_ENABLED=false` bila
    bandwidth VPS jadi masalah; bot tetap jalan dari sumber polling.
-2. **trending_jupiter** — Jupiter Tokens v2 `toptrending/5m` limit 100,
-   polling 60 detik, bila `JUPITER_API_KEY` ada. Limit free Jupiter
-   60 request/menit bersama quote; trending hanya 1/menit, 429/401/403
-   memicu backoff eksponensial 2–30 menit dan **tidak** fallback
-   diam-diam ke Gecko. **trending_gecko** — GeckoTerminal trending
-   pools 5 menit, hanya bila key kosong. Label sumber dibedakan di
-   sinyal/posisi/trade/funnel supaya sampel bisa dipecah:
-   **definisi universe berubah sejak deploy trending Jupiter, sinyal
+2. **trending_gecko** — GeckoTerminal trending pools 5 menit, sumber
+   utama universe muda, jalan terus terlepas key Jupiter.
+   **recent_jupiter** — Jupiter Tokens v2 `recent` + watchlist +
+   `search` refresh, sumber tambahan bila `JUPITER_API_KEY` ada.
+   Kategori Jupiter (`toptrending`/`toptraded`/`toporganicscore` 5m)
+   **tidak dipakai**: smoke 2026-12-15 menunjukkan 0/100 token umur
+   <= 1 jam di ketiganya (deploy toptrending di VPS: discovery 100,
+   lolos 0, umur lewat 1 jam = 100) — universe-nya token mapan, tidak
+   cocok filter Degen. `recent` isinya newborn (30 token, MC umumnya
+   jauh di bawah $25K), jadi token ditampung watchlist s.d. umur
+   60 menit dan di-refresh via `search` (batch 100 mint, maks
+   3 request/menit + recent 1/menit dari limit free 60/menit bersama
+   quote; 429/401/403 backoff eksponensial 2–30 menit). Hanya token
+   yang field Jupiter-nya sudah masuk pita umur <= 1 jam, MC
+   $25K–$100K, likuiditas >= $6K yang masuk discovery berlabel
+   `recent_jupiter` dan dievaluasi penuh; newborn lain tidak
+   membanjiri funnel dan tidak memberi poin overlap gratis. Label
+   sumber dibedakan di sinyal/posisi/trade/funnel supaya sampel bisa
+   dipecah: **universe berubah lagi sejak deploy ini dari
+   trending_jupiter kembali ke trending_gecko+recent_jupiter, sinyal
    sebelum/sesudah tidak dicampur tanpa label sumber.** Ambang
    Degen/prescore/momentum/exit/PnL tidak berubah; reset tidak perlu,
-   tapi expectancy gabungan sebelum/sesudah harus dibaca per label.
+   tapi expectancy gabungan harus dibaca per label.
 3. **graduated** — GeckoTerminal new pools di PumpSwap (pool baru =
    token baru migrasi dari bonding curve).
 
 Enrichment harga/MC/likuiditas/flow dari DexScreener (batch maks 30 mint),
-dengan atribut pool GeckoTerminal atau token Jupiter trending sebagai
+dengan atribut pool GeckoTerminal atau token Jupiter recent sebagai
 cadangan berlabel `enrichmentSource: geckoterminal` /
-`jupiter_trending` saat DexScreener belum mengindeks pool segar.
+`jupiter_recent` saat DexScreener belum mengindeks pool segar.
 `holderCount` Jupiter hanya label pembanding, gerbang holder tetap
 proksi RugCheck.
 
 Setiap siklus poll mencatat **ringkasan corong** di log (`[funnel]`) dan
 Mini App: discovery per sumber, ter-enrich (termasuk berapa dari
-cadangan GT/Jupiter), request Jupiter trending, dievaluasi, lolos,
+cadangan GT/Jupiter), request/terlihat/fit/watchlist Jupiter recent, dievaluasi, lolos,
 dibuka, dan alasan tolak
 terbanyak. Penolakan massal tidak lagi diam.
 Holder memakai proksi RugCheck `totalHolders` dari endpoint report penuh
@@ -250,9 +262,11 @@ Limit GeckoTerminal dihitung per IP, dan VPS yang sama menjalankan
 bot lain, jadi anggaran ov dibuat jauh di bawah limit publik dan
 tahan tabrakan: **total maks 3 request GT/menit** (sebelumnya 8).
 
-- trending_gecko (tanpa key Jupiter) 1 request/menit; dengan key,
-  trending GT mati dan GT tinggal **graduated 1 request/3 menit**, tidak
-  tiap siklus (pertama 60 detik sesudah start).
+- trending_gecko 1 request/menit sebagai sumber utama (kategori
+  Jupiter terlalu mapan untuk filter umur/MC Degen); **graduated
+  1 request/3 menit**, tidak tiap siklus (pertama 60 detik sesudah
+  start). Jupiter recent+search maks 4 request/menit dari limit
+  free-nya sendiri, tidak menyentuh anggaran GT.
 - OHLCV label jarak high **hanya kandidat lolos**, maks 1/menit,
   cache sukses 10 menit. Sinyal tidak lolos jaraknya `tidak_terukur`.
 - Antar request GT ada jarak 5–10 detik (jitter) supaya tidak
@@ -263,7 +277,7 @@ tahan tabrakan: **total maks 3 request GT/menit** (sebelumnya 8).
   sama; percobaan pertama sesudah cooldown hanya satu request.
   Selama backoff kandidat hanya dari fee claim on-chain dengan
   enrichment DexScreener segar.
-- Cache discovery (trending_jupiter/trending_gecko s.d. 3 menit,
+- Cache discovery (recent_jupiter fit/trending_gecko s.d. 3 menit,
   graduated s.d. 6 menit)
   hanya label sumber untuk overlap kandidat segar/fee claim. Mint
   yang hanya ada di cache tidak dievaluasi dan enrichment GT basi

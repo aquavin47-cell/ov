@@ -1143,24 +1143,34 @@ const gtPoolFor = (mint) => ({
 
 
 {
-  // Trending Jupiter: key ada = sumber utama label trending_jupiter,
-  // trending Gecko tidak ditembak, graduated GT tetap jalan.
+  // Kategori Jupiter terlalu mapan: Gecko kembali utama, Jupiter
+  // recent+watchlist tambahan. Hanya token fit pita Degen yang masuk
+  // discovery; newborn/terlalu tua tidak membanjiri funnel.
   _resetGtRateForTest(); _resetJupiterTrendingForTest();
   const realFetch = globalThis.fetch;
   const urls = []; const headersSeen = [];
   const t0 = Date.parse('2026-12-15T10:00:00Z');
-  const jupToken = {
-    id: 'JupMint11111111111111111111111111111111111', symbol: 'JUPT',
-    usdPrice: 0.00005, mcap: 50_000, fdv: 55_000, liquidity: 12_000,
-    holderCount: 321, organicScore: 77,
-    stats5m: { priceChange: 5 }, stats1h: { priceChange: 40, buyVolume: 15_000, sellVolume: 5_000, numBuys: 120, numSells: 60 },
-    firstPool: { id: 'PoolJup', createdAt: new Date(t0 - 30 * 60_000).toISOString() },
-    createdAt: new Date(t0 - 30 * 60_000).toISOString(),
-  };
+  const mk = (id, ageMin, mcap, liquidity) => ({
+    id, symbol: id.slice(0, 4), usdPrice: 0.00005, mcap, fdv: mcap,
+    liquidity, holderCount: 321, organicScore: 77,
+    stats5m: { priceChange: 5, buyVolume: 9_000 },
+    stats1h: { priceChange: 40, buyVolume: 15_000, sellVolume: 5_000, numBuys: 120, numSells: 60 },
+    firstPool: { id: 'Pool' + id.slice(0, 4), createdAt: new Date(t0 - ageMin * 60_000).toISOString() },
+    createdAt: new Date(t0 - ageMin * 60_000).toISOString(),
+  });
+  const fitToken = mk('JupFitMint1111111111111111111111111111111', 30, 50_000, 12_000);
+  const newborn = mk('JupNewMint1111111111111111111111111111111', 1, 2_000, 1_500);
+  const oldToken = mk('JupOldMint1111111111111111111111111111111', 600, 50_000, 12_000);
+  let recentCalls = 0;
   globalThis.fetch = async (url, init) => {
     const u = String(url); urls.push(u); headersSeen.push(init?.headers || {});
-    if (u.includes('api.jup.ag/tokens/v2/toptrending/5m')) {
-      return { ok: true, json: async () => [jupToken] };
+    if (u.includes('api.jup.ag/tokens/v2/recent')) {
+      recentCalls += 1;
+      return { ok: true, json: async () => (recentCalls === 1 ? [fitToken, newborn, oldToken] : []) };
+    }
+    if (u.includes('api.jup.ag/tokens/v2/search')) {
+      // Watchlist refresh: newborn naik masuk pita Degen.
+      return { ok: true, json: async () => [{ ...newborn, mcap: 40_000, liquidity: 9_000 }] };
     }
     return { ok: true, json: async () => ({ data: [] }) };
   };
@@ -1169,32 +1179,37 @@ const gtPoolFor = (mint) => ({
       force: true, sleep: noSleep, random: () => 0,
       env: { JUPITER_API_KEY: 'test-key' },
     });
-    assert.equal(found.universe, 'trending_jupiter');
-    assert.ok(urls[0].includes('toptrending/5m?limit=100'), urls[0]);
-    assert.equal(headersSeen[0]['x-api-key'], 'test-key');
-    assert.ok(!urls.some(u => u.includes('trending_pools')), 'GT trending tidak ditembak');
+    assert.equal(found.universe, 'trending_gecko+recent_jupiter');
+    assert.ok(urls.some(u => u.includes('recent?limit=100')), urls.join(' '));
+    assert.ok(!urls.some(u => u.includes('toptrending')), 'kategori mapan tidak dipakai');
+    assert.ok(urls.some(u => u.includes('trending_pools')), 'GT trending utama tetap jalan');
     assert.ok(urls.some(u => u.includes('new_pools')), 'graduated GT tetap');
-    const entry = found.get(jupToken.id);
-    assert.ok(entry.sources.has('trending_jupiter'));
-    assert.equal(entry.gt.enrichmentSource, 'jupiter_trending');
+    assert.equal(headersSeen[0]['x-api-key'], 'test-key');
+    const entry = found.get(fitToken.id);
+    assert.ok(entry.sources.has('recent_jupiter'));
+    assert.equal(entry.gt.enrichmentSource, 'jupiter_recent');
     assert.equal(entry.gt.mcUsd, 50_000);
-    assert.equal(entry.gt.volumeH1Usd, 20_000);
-    assert.equal(entry.gt.jupiterHolderCount, 321);
-    assert.equal(found.jupiterMeta.fetched, true);
-    // Kadens 1/menit: siklus 30 detik berikutnya nol request Jupiter,
-    // label cache tetap menempel untuk overlap.
-    const before = urls.length;
-    const found2 = await fetchDiscovery(t0 + 30_000, {
+    assert.ok(!found.has(oldToken.id), 'token tua kategori/recent tidak masuk');
+    assert.equal(found.jupiterMeta.seen, 3);
+    assert.equal(found.jupiterMeta.fit, 1);
+    // Siklus berikut: recent kosong, watchlist search menemukan
+    // newborn yang sudah naik fit; kadens tetap 1 siklus/menit.
+    const found2 = await fetchDiscovery(t0 + 60_000, {
       sleep: noSleep, random: () => 0, env: { JUPITER_API_KEY: 'test-key' },
     });
-    assert.equal(found2.jupiterMeta.skipped, 'kadens');
-    assert.ok(found2.cachedSources.get(jupToken.id).has('trending_jupiter'));
+    assert.ok(found2.get(newborn.id)?.sources.has('recent_jupiter'));
+    assert.ok(found2.jupiterMeta.requests <= 4, 'anggaran Jupiter discovery <=4/menit');
+    const before = urls.length;
+    const found3 = await fetchDiscovery(t0 + 90_000, {
+      sleep: noSleep, random: () => 0, env: { JUPITER_API_KEY: 'test-key' },
+    });
+    assert.equal(found3.jupiterMeta.skipped, 'kadens');
     assert.ok(!urls.slice(before).some(u => u.includes('api.jup.ag')));
-    n += 1; console.log('ok trending Jupiter utama + label + kadens 1/menit, GT trending mati');
+    n += 1; console.log('ok Jupiter recent+watchlist fit saja, Gecko utama, kadens/anggaran');
   } finally { globalThis.fetch = realFetch; _resetGtRateForTest(); _resetJupiterTrendingForTest(); }
 }
 {
-  // 429 Jupiter: backoff, tidak fallback diam-diam ke trending Gecko.
+  // 429 Jupiter: backoff recent, Gecko utama tetap jalan.
   _resetGtRateForTest(); _resetJupiterTrendingForTest();
   const realFetch = globalThis.fetch;
   const urls = [];
@@ -1213,20 +1228,19 @@ const gtPoolFor = (mint) => ({
       env: { JUPITER_API_KEY: 'test-key' },
     });
     assert.equal(found.jupiterMeta.rateLimited, 1);
-    assert.ok(found.errors[0].includes('trending_jupiter'));
-    assert.ok(!urls.some(u => u.includes('trending_pools')));
+    assert.ok(found.errors[0].includes('recent_jupiter'));
+    assert.ok(urls.some(u => u.includes('trending_pools')), 'Gecko utama tidak ikut mati');
     assert.ok(jupiterTrendingStats(t0).cooldownRemainingMs >= 120_000);
     const before = urls.length;
-    const found2 = await fetchDiscovery(t0 + 60_000, {
+    await fetchDiscovery(t0 + 60_000, {
       force: true, sleep: noSleep, random: () => 0,
       env: { JUPITER_API_KEY: 'test-key' },
     });
-    assert.equal(found2.jupiterMeta.skipped, 'backoff');
     assert.ok(!urls.slice(before).some(u => u.includes('api.jup.ag')));
-    n += 1; console.log('ok trending Jupiter 429 backoff tanpa fallback Gecko diam-diam');
+    n += 1; console.log('ok Jupiter recent 429 backoff, Gecko utama tetap');
   } finally { globalThis.fetch = realFetch; _resetGtRateForTest(); _resetJupiterTrendingForTest(); }
 }
-check('jupiterTokenEnrichment parse field toptrending', () => {
+check('jupiterTokenEnrichment parse field recent/search', () => {
   const e = jupiterTokenEnrichment({
     symbol: 'X', usdPrice: 0.001, fdv: 60_000, liquidity: 9_000,
     stats5m: { priceChange: 3 }, stats1h: { priceChange: 20, buyVolume: 8_000, sellVolume: 2_000, numBuys: 80, numSells: 20 },
@@ -1235,7 +1249,7 @@ check('jupiterTokenEnrichment parse field toptrending', () => {
   assert.equal(e.mcUsd, 60_000);
   assert.equal(e.volumeH1Usd, 10_000);
   assert.equal(e.pcM5, 3);
-  assert.equal(e.enrichmentSource, 'jupiter_trending');
+  assert.equal(e.enrichmentSource, 'jupiter_recent');
 });
 
 console.log(`\n${n} check PASS`);

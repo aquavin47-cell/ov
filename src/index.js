@@ -451,8 +451,8 @@ else if (mode === '--smoke') { await smoke(); }
 else {
   log(`[overlap] PAPER dipaksa, tanpa jalur live. MC $${CONFIG.mcMinUsd}-${CONFIG.mcMaxUsd}, umur <=${CONFIG.maxAgeMin}m, size ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions} posisi, TP +${CONFIG.tpPct}% SL ${CONFIG.slPct}% trailing +${CONFIG.trailingActivatePct}%/${CONFIG.trailingTrailPct}% hold maks ${CONFIG.maxHoldMin}m`);
   log(CONFIG.jupiterQuoteEnabled
-    ? '[jupiter] trending toptrending/5m AKTIF sebagai sumber utama (label trending_jupiter) + validasi quote label pembanding; universe berubah sejak deploy ini, sinyal sebelum/sesudah tidak dicampur tanpa label'
-    : '[jupiter] JUPITER_API_KEY kosong: trending GeckoTerminal (label trending_gecko), validasi quote mati, bot jalan seperti sebelumnya');
+    ? '[jupiter] kategori toptrending terlalu mapan (0/100 umur <=1jam): trending Gecko kembali sumber utama, Jupiter recent+watchlist sumber tambahan berlabel recent_jupiter (hanya token masuk pita umur/MC/likuiditas Degen) + validasi quote; universe berubah sejak deploy ini, sinyal sebelum/sesudah tidak dicampur tanpa label'
+    : '[jupiter] JUPITER_API_KEY kosong: trending GeckoTerminal sumber utama (label trending_gecko), recent Jupiter dan validasi quote mati');
   startFeeClaimStream(onFeeClaim);
   startMiniApp(() => state, resetData);
   // Semua siklus terserialisasi: poll kandidat dan posisi tidak pernah
