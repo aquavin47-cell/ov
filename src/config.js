@@ -1,7 +1,8 @@
 import { loadDotEnv } from './env.js';
 
 // .env VPS (ditulis user sendiri) dimuat sebelum config dibaca.
-// JUPITER_API_KEY hanya dari environment/.env, tidak pernah di repo.
+// JUPITER_API_KEY dan GMGN_API_KEY hanya dari environment/.env,
+// tidak pernah di repo. Private key GMGN hanya path file di VPS.
 loadDotEnv();
 
 // Semua ambang diberi label provenance:
@@ -9,8 +10,9 @@ loadDotEnv();
 // [Kita]   = buatan kita, belum terukur, kandidat shadow sesudah sampel paper
 // [Charon] = dari desain Charon asli (overlap sumber, fee claim)
 export const CONFIG = {
-  // PAPER dipaksa di kode. Tidak ada mode live, tidak ada private key,
-  // tidak ada jalur eksekusi nyata di repo ini.
+  // PAPER dipaksa di kode. Tidak ada mode live dan tidak ada jalur
+  // eksekusi nyata di repo ini. Private key Ed25519 GMGN (signing API
+  // read-only) bukan kunci wallet dan tidak bisa menandatangani swap.
   paperBalanceSol: 0.5,          // [Kita] pola modal paper bot kita sebelumnya
   sizeSol: 0.05,                 // [Degen]
   maxPositions: 3,               // [Degen]
@@ -62,6 +64,10 @@ export const CONFIG = {
   // (tidak ada fill jujur tanpa quote). Nilai key tidak disimpan di
   // config/log.
   jupiterQuoteEnabled: Boolean(process.env.JUPITER_API_KEY?.trim()),
+  // GMGN trenches menggantikan trending_gecko hanya bila API key DAN
+  // file private key Ed25519 tersedia (dicek src/gmgn.js). Ambang
+  // Degen/prescore/momentum/exit/fill tidak berubah oleh sumber ini.
+  gmgnApiKeyPresent: Boolean(process.env.GMGN_API_KEY?.trim()),
   feeClaimEnabled: process.env.FEE_CLAIM_ENABLED !== 'false',
   wsUrl: process.env.SOLANA_WS_URL || 'wss://api.mainnet-beta.solana.com',
 };

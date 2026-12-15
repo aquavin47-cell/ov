@@ -1,11 +1,16 @@
 import { CONFIG, PUMP_PROGRAM, PUMP_AMM, DISC_DIST_FEES_HEX } from './config.js';
 import { jupiterEnabled } from './jupiter.js';
+import { fetchGmgnDiscovery, gmgnEnabled, GMGN_LIMITS } from './gmgn.js';
 
 // Sumber sinyal sendiri, semua publik gratis:
 // 1. fee_claim  — logsSubscribe program pump/PumpSwap di RPC publik,
 //    hanya event distribusi fee yang diparse, sisanya dibuang secepatnya.
-// 2. trending_gecko — GeckoTerminal trending pools 5 menit, sumber
-//    utama universe muda. Kategori Jupiter Tokens v2 (toptrending/
+// 2. trenches_gmgn — GMGN trenches completed, sumber utama bila
+//    GMGN_API_KEY + file private key Ed25519 tersedia di VPS;
+//    menggantikan trending_gecko (tanpa fallback diam-diam saat
+//    GMGN gagal/backoff, supaya universe tidak tercampur tanpa label).
+//    Tanpa key perilaku lama: trending_gecko — GeckoTerminal trending
+//    pools 5 menit, sumber utama universe muda. Kategori Jupiter Tokens v2 (toptrending/
 //    toptraded/toporganicscore 5m) terverifikasi 2026-12-15 isinya
 //    token mapan: 0/100 umur <=1 jam, jadi tidak cocok filter Degen
 //    dan tidak dipakai discovery. Jupiter dipakai sebagai sumber
@@ -303,6 +308,16 @@ export async function fetchDiscovery(now = Date.now(), opts = {}) {
     if (!cur.gt || enr.liquidityUsd > cur.gt.liquidityUsd) cur.gt = enr;
     found.set(mint, cur);
   };
+  const addGmgn = (mint, entry) => {
+    const cur = found.get(mint) || { sources: new Set(), poolCreatedAt: null, gt: null, gmgn: null };
+    cur.sources.add('trenches_gmgn');
+    if (entry.poolCreatedAt && (!cur.poolCreatedAt || entry.poolCreatedAt < cur.poolCreatedAt)) {
+      cur.poolCreatedAt = entry.poolCreatedAt;
+    }
+    if (!cur.gt || entry.enrichment.liquidityUsd > cur.gt.liquidityUsd) cur.gt = entry.enrichment;
+    cur.gmgn = entry.gmgn;
+    found.set(mint, cur);
+  };
   const errors = [];
   const fetched = [];
   const skipped = [];
@@ -311,6 +326,19 @@ export async function fetchDiscovery(now = Date.now(), opts = {}) {
   }
   const env = opts.env ?? process.env;
   const useJupiter = jupiterEnabled(env);
+  const useGmgn = gmgnEnabled(env, opts);
+  let gmgnMeta = { enabled: useGmgn, fetched: false, skipped: null,
+    requests: 0, rateLimited: 0, cooldownSec: 0, seen: 0, fit: 0 };
+  let gmgnCacheState = null;
+  if (useGmgn) {
+    const gmgn = await fetchGmgnDiscovery(now, opts);
+    gmgnMeta = gmgn.meta;
+    gmgnCacheState = { cache: gmgn.cache, cachedAt: gmgn.cachedAt };
+    errors.push(...gmgn.errors);
+    if (gmgn.meta.fetched) fetched.push('trenches_gmgn');
+    if (gmgn.meta.skipped) skipped.push(`trenches_gmgn:${gmgn.meta.skipped}`);
+    for (const [mint, entry] of gmgn.entries) addGmgn(mint, entry);
+  }
   const jupiterMeta = { enabled: useJupiter, fetched: false, skipped: null,
     requests: 0, rateLimited: 0, cooldownSec: 0, seen: 0, fit: 0,
     watchlist: jupWatch.size, refreshed: 0 };
@@ -399,10 +427,12 @@ export async function fetchDiscovery(now = Date.now(), opts = {}) {
       Math.max(0, jupTrendState.cooldownUntil - now) / 1000);
   }
   const plan = [
-    // Trending Gecko sumber utama universe muda, jalan terus
-    // terlepas key Jupiter (kategori Jupiter terlalu mapan).
-    { source: 'trending_gecko', intervalMs: GT_LIMITS.trendingIntervalMs,
-      url: `${GT}/trending_pools?page=1&duration=5m`, accept: () => true },
+    // Trending Gecko sumber utama universe muda TANPA GMGN. Bila GMGN
+    // aktif, trenches_gmgn menggantikannya; Gecko tetap graduated +
+    // label high cadangan. GMGN gagal/backoff tidak fallback diam-diam
+    // ke trending_gecko (universe tercampur tanpa label).
+    ...(useGmgn ? [] : [{ source: 'trending_gecko', intervalMs: GT_LIMITS.trendingIntervalMs,
+      url: `${GT}/trending_pools?page=1&duration=5m`, accept: () => true }]),
     { source: 'graduated', intervalMs: GT_LIMITS.graduatedIntervalMs,
       url: `${GT}/new_pools?page=1`,
       // Pool PumpSwap baru = token baru graduated dari bonding curve.
@@ -454,6 +484,7 @@ export async function fetchDiscovery(now = Date.now(), opts = {}) {
   // 6 menit). Hanya label: poolCreatedAt/gt cache tidak dipakai.
   const cachedSources = new Map();
   const cacheStates = [
+    ...(gmgnCacheState ? [['trenches_gmgn', GMGN_LIMITS.cacheMs, gmgnCacheState]] : []),
     ['recent_jupiter', JUP_TRENDING_LIMITS.cacheMs, jupTrendState],
     ['trending_gecko', GT_LIMITS.trendingCacheMs, gtSourceState.trending_gecko],
     ['graduated', GT_LIMITS.graduatedCacheMs, gtSourceState.graduated],
@@ -470,7 +501,9 @@ export async function fetchDiscovery(now = Date.now(), opts = {}) {
   found.errors = errors;
   found.cachedSources = cachedSources;
   found.jupiterMeta = jupiterMeta;
-  found.universe = useJupiter ? 'trending_gecko+recent_jupiter' : 'trending_gecko';
+  found.gmgnMeta = gmgnMeta;
+  const mainSource = useGmgn ? 'trenches_gmgn' : 'trending_gecko';
+  found.universe = useJupiter ? `${mainSource}+recent_jupiter` : mainSource;
   found.gtMeta = {
     fetched, skipped,
     cachedOnly: [...cachedSources.keys()].filter(m => !found.has(m)).length,

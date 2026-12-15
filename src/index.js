@@ -9,9 +9,12 @@ import { freshState, rollDay, openBlockReason, openPosition, exitDecision, close
 import { createCycleRunner } from './scheduler.js';
 import { startMiniApp, funnelText } from './miniapp.js';
 import { jupiterQuoteCheck } from './jupiter.js';
+import { gmgnStatus, gmgnStats, gmgnTokenLabel } from './gmgn.js';
 
 // Overlap paper: Charon Degen versi sumber sendiri. PAPER dipaksa —
-// tidak ada wallet, private key, atau jalur live di file mana pun.
+// tidak ada wallet Solana atau jalur live/trading di file mana pun.
+// Satu-satunya private key yang dibaca adalah kunci signing Ed25519
+// GMGN (read-only API) dari file VPS; itu bukan kunci wallet.
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const STATE_PATH = `${ROOT}/data/state.json`;
@@ -96,6 +99,7 @@ async function pollCandidates() {
   const gen = stateGeneration;
   rollDay(state);
   const gtStart = gtRateStats();
+  const gmgnLabelRequestsStart = gmgnStats().labelRequests;
   const discovery = await fetchDiscovery();
   if (gen !== stateGeneration) return; // reset di tengah siklus
   if (discovery.errors?.length) {
@@ -151,6 +155,10 @@ async function pollCandidates() {
       cooldownSec: Math.ceil(gt.cooldownRemainingMs / 1000),
     };
     funnel.jupiter = discovery.jupiterMeta || null;
+    funnel.gmgn = {
+      ...(discovery.gmgnMeta || { enabled: false }),
+      labelRequests: gmgnStats().labelRequests - gmgnLabelRequestsStart,
+    };
     funnel.universe = discovery.universe || null;
     state.feed.lastFunnel = funnel;
     log(`[funnel] ${funnelText(funnel)}`);
@@ -180,6 +188,7 @@ async function pollCandidates() {
       pairAddress: e.pairAddress ?? null, dexId: e.dexId ?? null,
       quoteMint: e.quoteMint ?? null, enrichmentSource: e.enrichmentSource || 'dexscreener',
       feeClaimSol: feeClaims.get(mint)?.distributedSol ?? null,
+      gmgn: disc.gmgn || null, // label keamanan shadow, bukan gerbang
     };
     // RugCheck hanya untuk kandidat yang sudah dekat lolos (hemat request).
     // Yang gugur gerbang lain tidak dihitung holder_tidak_terukur.
@@ -246,8 +255,15 @@ async function pollCandidates() {
       const high = ev.pass
         ? await poolHighUsd(candidate.pairAddress, now, { priority: true })
         : null;
+      // Label GMGN: baris trenches sudah membawanya; sinyal tercatat
+      // dari sumber lain mengambil token info/security (cache 30
+      // menit). Shadow saja, gagal tidak memblokir paper.
+      if (!candidate.gmgn?.measured) {
+        candidate.gmgn = await gmgnTokenLabel(mint, now) || candidate.gmgn;
+        if (gen !== stateGeneration) return;
+      }
       candidate.shadow = buildShadowLabel(candidate, ev, {
-        rugcheck: candidate.rugcheck, high, now,
+        rugcheck: candidate.rugcheck, gmgn: candidate.gmgn, high, now,
       });
       // Cek ulang tepat sebelum catat/buka: keadaan bisa berubah
       // selama await label di atas (reset, posisi lain tertutup/buka).
@@ -291,7 +307,7 @@ async function pollCandidates() {
       if (state.signals.length > 300) state.signals = state.signals.slice(-300);
       journal({ type: 'signal', ...rec });
       const sh = candidate.shadow;
-      log(`[signal] ${candidate.symbol} ${candidate.sources.join('+')} MC $${Math.round(candidate.mcUsd)} prescore ${ev.prescore} momentum ${ev.momentum.score} -> ${opened ? 'BUKA paper' : rec.reasons.join(',')} [shadow ${sh.sourceKind} jarakHigh60m ${sh.distanceFromHighPct == null ? 'tidak_terukur' : sh.distanceFromHighPct + '%'} topExKnown ${sh.rugcheck.topHolderExKnownPct ?? 'tidak_terukur'} dev ${sh.rugcheck.devPct ?? 'tidak_terukur'} score ${sh.rugcheck.scoreNormalised ?? sh.rugcheck.score ?? 'tidak_terukur'}]`);
+      log(`[signal] ${candidate.symbol} ${candidate.sources.join('+')} MC $${Math.round(candidate.mcUsd)} prescore ${ev.prescore} momentum ${ev.momentum.score} -> ${opened ? 'BUKA paper' : rec.reasons.join(',')} [shadow ${sh.sourceKind} jarakHigh60m ${sh.distanceFromHighPct == null ? 'tidak_terukur' : sh.distanceFromHighPct + '%'} topExKnown ${sh.rugcheck.topHolderExKnownPct ?? 'tidak_terukur'} dev ${sh.rugcheck.devPct ?? 'tidak_terukur'} score ${sh.rugcheck.scoreNormalised ?? sh.rugcheck.score ?? 'tidak_terukur'} gmgn bundler ${sh.gmgn?.bundlerPct ?? 'tidak_terukur'} sniper ${sh.gmgn?.sniperCount ?? 'tidak_terukur'} insider ${sh.gmgn?.insiderPct ?? 'tidak_terukur'} dev ${sh.gmgn?.devPct ?? 'tidak_terukur'} top10 ${sh.gmgn?.top10Pct ?? 'tidak_terukur'} smart ${sh.gmgn?.smartDegenCount ?? 'tidak_terukur'}]`);
     }
     if (opened) funnel.opened += 1;
     else if (block) countReject(block);
@@ -473,7 +489,7 @@ async function smoke() {
   // Smoke manual satu kali: paksa dua sumber discovery (kadens
   // produksi graduated 3 menit dilewati khusus smoke ini).
   const discovery = await fetchDiscovery(Date.now(), { force: true });
-  console.log('[smoke] gt', discovery.gtMeta, 'errors', discovery.errors);
+  console.log('[smoke] gt', discovery.gtMeta, 'gmgn', discovery.gmgnMeta, 'universe', discovery.universe, 'errors', discovery.errors);
   const bySource = {};
   for (const d of discovery.values()) for (const s of d.sources) bySource[s] = (bySource[s] || 0) + 1;
   console.log('[smoke] discovery', discovery.size, 'mint', bySource);
@@ -553,6 +569,10 @@ if (mode === '--demo') { await demo(); }
 else if (mode === '--smoke') { await smoke(); }
 else {
   log(`[overlap] PAPER dipaksa, tanpa jalur live. MC $${CONFIG.mcMinUsd}-${CONFIG.mcMaxUsd}, umur <=${CONFIG.maxAgeMin}m, size ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions} posisi, TP +${CONFIG.tpPct}% SL ${CONFIG.slPct}% trailing +${CONFIG.trailingActivatePct}%/${CONFIG.trailingTrailPct}% hold maks ${CONFIG.maxHoldMin}m`);
+  const gmgnBoot = gmgnStatus();
+  log(gmgnBoot.enabled
+    ? '[gmgn] trenches completed AKTIF sebagai sumber utama trenches_gmgn menggantikan trending_gecko; label keamanan GMGN shadow saja bukan gerbang; universe berubah, RESET sampel wajib, jangan campur sampel sebelum GMGN'
+    : `[gmgn] mati (${gmgnBoot.reason}): sumber utama trending_gecko seperti lama`);
   log(CONFIG.jupiterQuoteEnabled
     ? '[jupiter] fill paper dari quote Jupiter AKTIF: entry menyimpan token amount quote, exit PnL dari proceeds quote, DexScreener hanya pemicu TP/SL/trailing/time-stop, biaya sisa 1% (fee pool/impact sudah di quote); definisi fill berubah sejak deploy ini, RESET sampel wajib, jangan campur sampel lama'
     : '[jupiter] JUPITER_API_KEY kosong: fill quote mati, posisi TIDAK dibuka (tidak ada fill harga observasi)');

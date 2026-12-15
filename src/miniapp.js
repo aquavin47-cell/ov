@@ -29,10 +29,13 @@ export function funnelText(f) {
   const gt = f.gt
     ? ` · request GT siklus ini discovery ${f.gt.discovery} + OHLCV label ${f.gt.ohlcv} (cache ${f.gt.ohlcvCacheHits || 0}, dilewati anggaran ${f.gt.skippedBudget || 0}, kadens ${f.gt.skippedCadence || 0}, backoff ${f.gt.skippedBackoff || 0}, label non-lolos ${f.gt.skippedNonPriority || 0}, cache-saja ${f.gt.cachedOnly || 0}${f.gt.rateLimited ? `, kena 429 x${f.gt.rateLimited}` : ''}${f.gt.cooldownSec ? `, backoff GT sisa ${f.gt.cooldownSec}dtk` : ''})`
     : '';
+  const gmgn = f.gmgn?.enabled
+    ? ` · GMGN trenches request ${f.gmgn.requests || 0} terlihat ${f.gmgn.seen || 0} masuk ${f.gmgn.fit || 0} label token request ${f.gmgn.labelRequests || 0}${f.gmgn.skipped ? ` dilewati ${f.gmgn.skipped}` : ''}${f.gmgn.rateLimited ? ', kena limit' : ''}${f.gmgn.cooldownSec ? `, backoff GMGN sisa ${f.gmgn.cooldownSec}dtk` : ''}`
+    : '';
   const jup = f.jupiter?.enabled
     ? ` · Jupiter recent request ${f.jupiter.requests || 0} terlihat ${f.jupiter.seen || 0} fit ${f.jupiter.fit || 0} watchlist ${f.jupiter.watchlist || 0} refresh ${f.jupiter.refreshed || 0}${f.jupiter.skipped ? ` dilewati ${f.jupiter.skipped}` : ''}${f.jupiter.rateLimited ? ', kena 429' : ''}${f.jupiter.cooldownSec ? `, backoff Jupiter sisa ${f.jupiter.cooldownSec}dtk` : ''}`
     : '';
-  return `Corong siklus terakhir: discovery ${f.discovery} (${by}) · ter-enrich ${f.enriched} (cadangan GT/Jupiter ${f.enrichmentFallback || 0}) · dievaluasi ${f.evaluated} · lolos ${f.passed} · dibuka ${f.opened} · tolak terbanyak: ${top}${jup}${gt}`;
+  return `Corong siklus terakhir: discovery ${f.discovery} (${by}) · ter-enrich ${f.enriched} (cadangan GT/Jupiter ${f.enrichmentFallback || 0}) · dievaluasi ${f.evaluated} · lolos ${f.passed} · dibuka ${f.opened} · tolak terbanyak: ${top}${gmgn}${jup}${gt}`;
 }
 
 export function jupiterText(state) {
@@ -57,6 +60,7 @@ export function shadowText(state) {
     `Shadow sumber: tunggal ${g(sh.groups.source.tunggal)} · overlap ${g(sh.groups.source.overlap)} · fee claim ada ${g(sh.groups.feeClaim.ada)} / tidak ${g(sh.groups.feeClaim.tidak_ada)}`,
     `Shadow jarak high60m: dekat (>${sh.thresholds.distanceNearPct}%) ${g(sh.groups.distance.dekat)} · jauh ${g(sh.groups.distance.jauh)} · tidak terukur n=${sh.groups.distance.tidak_terukur.n}`,
     `Shadow momentum: rendah (<${String(sh.thresholds.momentumHigh).replace('.', ',')}) ${g(sh.groups.momentum.rendah)} · tinggi ${g(sh.groups.momentum.tinggi)}`,
+    `Shadow GMGN: trenches ada ${g(sh.groups.trenchesGmgn.ada)} / tidak ${g(sh.groups.trenchesGmgn.tidak_ada)} · smart degen ada ${g(sh.groups.gmgnSmart.ada)} / tidak ${g(sh.groups.gmgnSmart.tidak_ada)} · bundler rendah (<${sh.thresholds.gmgnBundlerHighPct}%) ${g(sh.groups.gmgnBundler.rendah)} / tinggi ${g(sh.groups.gmgnBundler.tinggi)} · label GMGN tidak terukur n=${sh.groups.gmgnSmart.tidak_terukur.n}`,
   ];
   if (sh.smallSample) {
     lines.push(`Peringatan shadow: sampel kecil (${sh.smallGroups.join(', ')}; patokan n>=${sh.thresholds.smallSampleN}/kelompok) — jangan jadikan gerbang/keputusan dari angka ini.`);
@@ -136,13 +140,19 @@ const cls=n=>n>=0?'pos':'neg';
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function card(l,v){return '<div class="card"><small>'+l+'</small><b>'+v+'</b></div>'}
 function shLine(p){const s=p&&p.shadow;if(!s)return '';
- const r=s.rugcheck||{};
+ const r=s.rugcheck||{};const gm=s.gmgn||{};
  return '<br><small>shadow '+esc(s.sourceKind)+(s.hasFeeClaim?' +feeClaim':'')
   +' · jarak high60m '+(s.distanceFromHighPct==null?'tidak terukur':pc(s.distanceFromHighPct)+' ('+esc(s.distanceBand)+')')
   +' · pc5m '+pc(s.pcM5)+' pc1j '+pc(s.pcH1)+' · momentum '+esc(s.momentumBand)
   +' · topExKnown '+(r.topHolderExKnownPct==null?'tidak terukur':f(r.topHolderExKnownPct,1)+'%')
   +' · dev '+(r.devPct==null?'tidak terukur':f(r.devPct,1)+'%')
   +' · score '+(r.scoreNormalised==null?(r.score==null?'tidak terukur':r.score):r.scoreNormalised)
+  +' · GMGN bundler '+(gm.bundlerPct==null?'tidak terukur':f(gm.bundlerPct,1)+'%')
+  +' sniper '+(gm.sniperCount==null?'tidak terukur':gm.sniperCount)
+  +' insider '+(gm.insiderPct==null?'tidak terukur':f(gm.insiderPct,1)+'%')
+  +' dev '+(gm.devPct==null?'tidak terukur':f(gm.devPct,1)+'%')
+  +' top10 '+(gm.top10Pct==null?'tidak terukur':f(gm.top10Pct,1)+'%')
+  +' smart '+(gm.smartDegenCount==null?'tidak terukur':gm.smartDegenCount)
   +'</small>'}
 function shGroup(label,x){return label+' n='+x.n+' exp '+pc(x.expectancyPct)+' WR '+(x.wr==null?'–':f(x.wr,0)+'%')}
 // Label quote tidak masuk akal (termasuk label lama sebelum sanity)
@@ -182,6 +192,9 @@ function render(){ if(!data)return; const s=data.stats;
    +'<br>jarak high60m: '+shGroup('dekat',data.shadow.groups.distance.dekat)+' · '+shGroup('jauh',data.shadow.groups.distance.jauh)
    +' · tidak terukur n='+data.shadow.groups.distance.tidak_terukur.n
    +'<br>momentum: '+shGroup('rendah',data.shadow.groups.momentum.rendah)+' · '+shGroup('tinggi',data.shadow.groups.momentum.tinggi)
+   +'<br>GMGN trenches: '+shGroup('ada',data.shadow.groups.trenchesGmgn.ada)+' · '+shGroup('tidak',data.shadow.groups.trenchesGmgn.tidak_ada)
+   +'<br>GMGN smart degen: '+shGroup('ada',data.shadow.groups.gmgnSmart.ada)+' · '+shGroup('tidak',data.shadow.groups.gmgnSmart.tidak_ada)+' · tidak terukur n='+data.shadow.groups.gmgnSmart.tidak_terukur.n
+   +'<br>GMGN bundler: '+shGroup('rendah',data.shadow.groups.gmgnBundler.rendah)+' · '+shGroup('tinggi',data.shadow.groups.gmgnBundler.tinggi)
    +(data.shadow.smallSample?'<br><span class="neg">sampel kecil ('+data.shadow.smallGroups.join(', ')+') — label analisis saja, jangan jadikan gerbang</span>':'')
    +'</div>'
  +'<h3>Kesiapan live</h3><div class="row"><b class="'+(data.readiness.ready?'pos':'neg')+'">'+data.readiness.status+'</b><br>'

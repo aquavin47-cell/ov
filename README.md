@@ -1,9 +1,11 @@
 # Overlap Paper
 
 Bot paper ala Charon strategi Degen, tapi sumber sinyal sendiri dan
-transparan. **PAPER dipaksa di kode**: tidak ada wallet, private key,
-mode live, atau jalur eksekusi nyata di repo ini. Tidak ada tombol live
-di Mini App.
+transparan. **PAPER dipaksa di kode**: tidak ada wallet Solana, mode
+live, atau jalur eksekusi nyata di repo ini. Satu-satunya private key
+yang dibaca adalah kunci signing Ed25519 GMGN (API read-only) dari file
+di VPS — bukan kunci wallet, tidak bisa menandatangani swap. Tidak ada
+tombol live di Mini App.
 
 ## Play
 
@@ -21,7 +23,16 @@ key itu tidak ada fill jujur dan posisi tidak dibuka:
    diam untuk logsSubscribe). Hanya baris `Program data` berdiskriminator
    fee yang diparse. Matikan dengan `FEE_CLAIM_ENABLED=false` bila
    bandwidth VPS jadi masalah; bot tetap jalan dari sumber polling.
-2. **trending_gecko** — GeckoTerminal trending pools 5 menit, sumber
+2. **trenches_gmgn** — GMGN trenches kategori `completed` (token sudah
+   migrasi/open market), sumber utama universe muda **bila**
+   `GMGN_API_KEY` ada di `.env` VPS **dan** file private key Ed25519
+   tersedia di `GMGN_PRIVATE_KEY_PATH` (bawaan `~/gmgn_private.pem`,
+   chmod 600, dipasang user sendiri, tidak pernah lewat chat/repo/log).
+   Menggantikan trending_gecko; Gecko tetap graduated + label high
+   cadangan. GMGN gagal/backoff **tidak** fallback diam-diam ke
+   trending_gecko supaya universe tidak tercampur tanpa label — bolong
+   satu siklus lebih jujur. Tanpa key/file, perilaku lama persis:
+   **trending_gecko** — GeckoTerminal trending pools 5 menit, sumber
    utama universe muda, jalan terus terlepas key Jupiter.
    **recent_jupiter** — Jupiter Tokens v2 `recent` + watchlist +
    `search` refresh, sumber tambahan bila `JUPITER_API_KEY` ada.
@@ -39,24 +50,25 @@ key itu tidak ada fill jujur dan posisi tidak dibuka:
    `recent_jupiter` dan dievaluasi penuh; newborn lain tidak
    membanjiri funnel dan tidak memberi poin overlap gratis. Label
    sumber dibedakan di sinyal/posisi/trade/funnel supaya sampel bisa
-   dipecah: **universe berubah lagi sejak deploy ini dari
-   trending_jupiter kembali ke trending_gecko+recent_jupiter, sinyal
-   sebelum/sesudah tidak dicampur tanpa label sumber.** Ambang
-   Degen/prescore/momentum/exit/PnL tidak berubah; reset tidak perlu,
-   tapi expectancy gabungan harus dibaca per label.
+   dipecah. **Universe berubah saat trenches_gmgn aktif menggantikan
+   trending_gecko: reset sampel Mini App wajib sesudah deploy +
+   memasang key, dan expectancy sebelum/sesudah GMGN tidak dicampur.**
+   Ambang Degen/prescore/momentum/exit/fill quote tidak berubah.
 3. **graduated** — GeckoTerminal new pools di PumpSwap (pool baru =
    token baru migrasi dari bonding curve).
 
 Enrichment harga/MC/likuiditas/flow dari DexScreener (batch maks 30 mint),
-dengan atribut pool GeckoTerminal atau token Jupiter recent sebagai
-cadangan berlabel `enrichmentSource: geckoterminal` /
-`jupiter_recent` saat DexScreener belum mengindeks pool segar.
+dengan atribut pool GeckoTerminal, token Jupiter recent, atau baris
+trenches GMGN sebagai cadangan berlabel `enrichmentSource:
+geckoterminal` / `jupiter_recent` / `gmgn_trenches` saat DexScreener
+belum mengindeks pool segar.
 `holderCount` Jupiter hanya label pembanding, gerbang holder tetap
 proksi RugCheck.
 
 Setiap siklus poll mencatat **ringkasan corong** di log (`[funnel]`) dan
 Mini App: discovery per sumber, ter-enrich (termasuk berapa dari
-cadangan GT/Jupiter), request/terlihat/fit/watchlist Jupiter recent, dievaluasi, lolos,
+cadangan), request/terlihat/masuk/label GMGN trenches,
+request/terlihat/fit/watchlist Jupiter recent, dievaluasi, lolos,
 dibuka, dan alasan tolak
 terbanyak. Penolakan massal tidak lagi diam.
 Holder memakai proksi RugCheck `totalHolders` dari endpoint report penuh
@@ -228,6 +240,53 @@ Mini App (ketik RESET) sebelum membaca sampel apa pun**. Sampel
 sebelumnya (fill harga observasi + biaya model 2%) adalah definisi
 berbeda dan tidak boleh dicampur dengan sampel fill quote.
 
+## Integrasi GMGN (trenches + label keamanan shadow)
+
+Auth mengikuti dokumentasi resmi GMGN OpenAPI. Rute baca normal
+(`POST /v1/trenches`, `GET /v1/token/info`, `GET /v1/token/security`)
+memakai header `X-APIKEY` + query `timestamp` (unix detik) +
+`client_id` UUID unik; signature tidak diminta rute normal. Skema
+`X-Signature` Ed25519 atas pesan
+`{sub_path}:{sorted_query_string}:{request_body}:{timestamp}` adalah
+untuk rute kritis/trade — bot ini tidak memakai rute kritis, tapi
+signer-nya diimplementasikan dan diuji mock, dan aktivasi GMGN
+mensyaratkan file private key terbukti pasangan Ed25519 sah (uji
+tanda tangan lokal). Itu tidak membuktikan public key terdaftar di
+GMGN adalah pasangan yang sama; itu hanya terbukti request pertama
+berhasil. Key hanya dari env, private key hanya path file VPS;
+keduanya tidak dilog, dijurnal, masuk Mini App, atau masuk repo
+(`*.pem` di-gitignore).
+
+Body trenches v2 hanya kategori `completed` dengan daftar platform
+Solana bawaan server, **tanpa** filter server-side tambahan (mis.
+`min_smart_degen_count`) supaya universe tidak disaring diam-diam di
+luar ambang Degen kita. Rate limit GMGN leaky bucket per plan (Free
+5/5; trenches bobot 2, token info/security bobot 1): pemakaian kita
+trenches 1 request/menit dan label token hanya sinyal tercatat
+(cache 30 menit), jauh di bawah limit. 401/403/429 memicu backoff
+eksponensial 2–30 menit menghormati `reset_at`/`X-RateLimit-Reset`;
+selama cooldown nol request GMGN (request berulang saat ban
+memperpanjang ban GMGN). Funnel mencatat request/terlihat/masuk/
+label/dilewati/kena limit/sisa backoff GMGN per siklus.
+
+Label keamanan GMGN per sinyal tercatat/posisi/trade: bundler %,
+sniper count (+ top70 sniper hold %), insider % (rat trader) dan
+suspected insider hold %, dev % + dev team hold % + status token
+creator, top10 %, smart degen count, renowned count, holder count
+GMGN, rug ratio, wash trading, renounced mint/freeze. Baris trenches
+membawa labelnya langsung; sinyal tercatat dari sumber lain
+(fee_claim/recent_jupiter/graduated) mengambil token info+security.
+Field kosong = `tidak_terukur`, bukan 0. **Shadow saja, bukan
+gerbang**: tidak ada filter yang membacanya. Ringkasan shadow memecah
+hasil per trenches_gmgn ada/tidak, smart degen ada/tidak, dan bundler
+rendah (<30%) vs tinggi (>=30%, pengelompokan buatan kita).
+
+Deploy: pasang `GMGN_API_KEY` + `GMGN_PRIVATE_KEY_PATH` di `.env` VPS
+dan file private key chmod 600 (user sendiri, tanpa chat), `git pull`,
+restart, verifikasi log `[gmgn] trenches completed AKTIF`, lalu
+**reset data Mini App (ketik RESET)** — universe berubah dari
+trending_gecko ke trenches_gmgn, sampel lama tidak dicampur.
+
 ## Label shadow (dicatat saja, bukan gerbang)
 
 Setiap sinyal tercatat, posisi, dan trade tertutup ditempeli label
@@ -253,9 +312,9 @@ Yang dicatat per sinyal/posisi/trade:
   versi ex-known tidak terukur), top10 %, dev % (`creatorBalance`
   vs supply report yang sama), score dan score ternormalisasi,
   daftar risks, status rugged, mint/freeze authority aktif atau
-  tidak, `lpLockedPct` bila ada. Bundler/insider persen **tidak**
-  dicatat karena report gratis tidak memberikannya sebagai angka
-  terpercaya; field kosong ditandai tidak terukur, bukan 0.
+  tidak, `lpLockedPct` bila ada. Bundler/insider persen dari RugCheck
+  tidak dicatat; angka itu sekarang datang dari label GMGN di atas
+  bila GMGN aktif. Field kosong ditandai tidak terukur, bukan 0.
 
 Keamanan RugCheck diminta untuk sinyal yang tercatat (lolos atau
 overlap >= 2 sumber), cache 30 menit. High OHLCV sejak perbaikan 429
@@ -268,8 +327,9 @@ Limit GeckoTerminal dihitung per IP, dan VPS yang sama menjalankan
 bot lain, jadi anggaran ov dibuat jauh di bawah limit publik dan
 tahan tabrakan: **total maks 3 request GT/menit** (sebelumnya 8).
 
-- trending_gecko 1 request/menit sebagai sumber utama (kategori
-  Jupiter terlalu mapan untuk filter umur/MC Degen); **graduated
+- trending_gecko 1 request/menit sebagai sumber utama tanpa GMGN
+  (bila GMGN aktif, trenches_gmgn menggantikannya dan request GT
+  discovery tinggal graduated); **graduated
   1 request/3 menit**, tidak tiap siklus (pertama 60 detik sesudah
   start). Jupiter recent+search maks 4 request/menit dari limit
   free-nya sendiri, tidak menyentuh anggaran GT.
@@ -302,8 +362,9 @@ live tidak berubah; sampel paper tidak perlu reset.
 
 Mini App menampilkan ringkasan shadow di dashboard dan keterangan
 ringkas: hasil trade tertutup **sah** dipecah per sumber tunggal vs
-overlap, fee claim ada/tidak, jarak high dekat vs jauh, dan momentum
-rendah vs tinggi, masing-masing dengan n, expectancy, dan WR. Trade
+overlap, fee claim ada/tidak, jarak high dekat vs jauh, momentum
+rendah vs tinggi, dan kelompok GMGN (trenches/smart degen/bundler),
+masing-masing dengan n, expectancy, dan WR. Trade
 korup tidak dihitung; trade lama sebelum label ada dihitung terpisah
 sebagai belum berlabel. Kelompok dengan n < 30 diberi peringatan
 sampel kecil — angka shadow bukan bukti dan tidak boleh dijadikan

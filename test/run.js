@@ -8,8 +8,14 @@ import { buildShadowLabel, shadowStats } from '../src/shadow.js';
 import { jupiterQuoteCheck, jupiterEnabled, _resetJupiterForTest, SOL_MINT } from '../src/jupiter.js';
 import { parseDotEnv } from '../src/env.js';
 import { createCycleRunner } from '../src/scheduler.js';
+import { generateKeyPairSync, verify as cryptoVerify } from 'node:crypto';
+import { writeFileSync, unlinkSync } from 'node:fs';
+import { gmgnStatus, gmgnSign, gmgnSignMessage, gmgnSortedQuery, gmgnTrenchesBody,
+  parseGmgnSecurity, gmgnTrenchesEnrichment, gmgnTokenLabel, gmgnStats,
+  _resetGmgnForTest } from '../src/gmgn.js';
 
 delete process.env.JUPITER_API_KEY; // test discovery lama = perilaku tanpa key
+delete process.env.GMGN_API_KEY; // idem GMGN: tanpa key perilaku lama
 let n = 0;
 const check = (name, fn) => { fn(); n += 1; console.log('ok', name); };
 
@@ -1327,5 +1333,214 @@ check('salin keterangan: clipboard aman, fallback HTTP, kotak manual terpilih', 
   assert.ok(MINIAPP_PAGE.includes('Keterangan tersalin, siap ditempel.'));
   assert.ok(MINIAPP_PAGE.includes('Data belum termuat'));
 });
+
+// --- Integrasi GMGN trenches + label keamanan shadow ---
+{
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const keyPath = '/tmp/overlap-gmgn-test-key.pem';
+  writeFileSync(keyPath, pem, { mode: 0o600 });
+  const gmgnEnv = { GMGN_API_KEY: 'test-key', GMGN_PRIVATE_KEY_PATH: keyPath };
+  try {
+    check('GMGN signing Ed25519 pesan resmi terverifikasi, query terurut', () => {
+      assert.equal(gmgnSortedQuery({ b: ['2', '10'], a: 1 }), 'a=1&b=10&b=2');
+      const params = { chain: 'sol', timestamp: 1_700_000_000, client_id: 'uuid-uji' };
+      const body = { version: 'v2' };
+      const sig = gmgnSign(pem, '/v1/trenches', params, body, params.timestamp);
+      const msg = gmgnSignMessage('/v1/trenches', params, body, params.timestamp);
+      assert.equal(msg, '/v1/trenches:chain=sol&client_id=uuid-uji&timestamp=1700000000:{"version":"v2"}:1700000000');
+      assert.ok(cryptoVerify(null, Buffer.from(msg), publicKey, Buffer.from(sig, 'base64')));
+      // Body trenches tanpa filter server-side yang menyaring diam-diam.
+      const trenchesBody = gmgnTrenchesBody();
+      assert.equal(trenchesBody.completed.min_smart_degen_count, undefined);
+      assert.ok(trenchesBody.completed.launchpad_platform.includes('Pump.fun'));
+    });
+    check('GMGN aktivasi butuh API key + file private key Ed25519 sah', () => {
+      assert.deepEqual(gmgnStatus({}), { enabled: false, reason: 'tanpa_api_key' });
+      assert.equal(gmgnStatus({ GMGN_API_KEY: 'x', GMGN_PRIVATE_KEY_PATH: '/tmp/tidak-ada-gmgn.pem' }).enabled, false);
+      assert.equal(gmgnStatus(gmgnEnv).enabled, true);
+      const badPath = '/tmp/overlap-gmgn-test-bad.pem';
+      writeFileSync(badPath, 'bukan pem');
+      assert.equal(gmgnStatus({ GMGN_API_KEY: 'x', GMGN_PRIVATE_KEY_PATH: badPath }).reason,
+        'private_key_tidak_valid');
+      unlinkSync(badPath);
+    });
+    check('GMGN parse label keamanan trenches/info/security, kosong=null bukan 0', () => {
+      const row = {
+        address: 'GmgnMint11111111111111111111111111111111111', symbol: 'GM',
+        usd_market_cap: 50_000, liquidity: 12_000, volume_1h: 9_000,
+        price: '0.00005', price_change_percent5m: 4, price_change_percent1h: 30,
+        created_timestamp: 1_700_000_000, holder_count: 321,
+        bundler_trader_amount_rate: 0.42, sniper_count: 7,
+        rat_trader_amount_rate: 0.03, suspected_insider_hold_rate: 0.02,
+        creator_balance_rate: 0.01, dev_team_hold_rate: 0.005,
+        top_10_holder_rate: 0.18, smart_degen_count: 3, renowned_count: 1,
+        rug_ratio: 0.1, is_wash_trading: false, renounced_mint: true,
+        renounced_freeze_account: 'yes', launchpad_platform: 'Pump.fun',
+      };
+      const label = parseGmgnSecurity(row);
+      assert.equal(label.measured, true);
+      assert.equal(label.bundlerPct, 42);
+      assert.equal(label.sniperCount, 7);
+      assert.equal(label.insiderPct, 3);
+      assert.equal(label.devPct, 1);
+      assert.equal(label.top10Pct, 18);
+      assert.equal(label.smartDegenCount, 3);
+      assert.equal(label.renouncedFreeze, true);
+      const enr = gmgnTrenchesEnrichment(row);
+      assert.equal(enr.mcUsd, 50_000);
+      assert.equal(enr.enrichmentSource, 'gmgn_trenches');
+      assert.equal(enr.oldestPairAt, 1_700_000_000_000);
+      const infoLabel = parseGmgnSecurity({},
+        { stat: { top_bundler_trader_percentage: 0.1, top_10_holder_rate: 0.2 },
+          wallet_tags_stat: { smart_wallets: 2, sniper_wallets: 4 } },
+        { creator_balance_rate: 0, rat_trader_amount_rate: null });
+      assert.equal(infoLabel.bundlerPct, 10);
+      assert.equal(infoLabel.devPct, 0); // nol terukur tetap 0
+      assert.equal(infoLabel.insiderPct, null); // kosong tidak jadi 0
+      assert.equal(parseGmgnSecurity({}).measured, false);
+    });
+
+    // Discovery: trenches_gmgn menggantikan trending_gecko, graduated
+    // GT tetap, label menempel, funnel terbaca.
+    _resetGtRateForTest(); _resetGmgnForTest();
+    const realFetch = globalThis.fetch;
+    const urls = []; const seenHeaders = [];
+    const t0 = Date.parse('2026-12-15T16:00:00Z');
+    const row = {
+      address: 'GmgnMint11111111111111111111111111111111111', symbol: 'GM',
+      usd_market_cap: 50_000, liquidity: 12_000, volume_1h: 9_000,
+      price: '0.00005', price_change_percent5m: 4, price_change_percent1h: 30,
+      buys_1h: 90, sells_1h: 40,
+      created_timestamp: t0 / 1000 - 1800, holder_count: 321,
+      bundler_trader_amount_rate: 0.42, sniper_count: 7,
+      rat_trader_amount_rate: 0.03, creator_balance_rate: 0.01,
+      top_10_holder_rate: 0.18, smart_degen_count: 3,
+    };
+    globalThis.fetch = async (url, init) => {
+      const u = String(url); urls.push(u); seenHeaders.push(init?.headers || {});
+      if (u.includes('openapi.gmgn.ai/v1/trenches')) {
+        assert.equal(init.method, 'POST');
+        assert.equal(init.headers['X-APIKEY'], 'test-key');
+        assert.ok(u.includes('timestamp=') && u.includes('client_id='));
+        assert.equal(init.headers['X-Signature'], undefined); // rute normal
+        return { ok: true, json: async () => ({ code: 0, data: { completed: [row] } }) };
+      }
+      return { ok: true, json: async () => ({ data: [] }) };
+    };
+    try {
+      const found = await fetchDiscovery(t0, {
+        force: true, sleep: noSleep, random: () => 0, env: gmgnEnv,
+      });
+      assert.equal(found.universe, 'trenches_gmgn');
+      assert.ok(!urls.some(u => u.includes('trending_pools')), 'trending_gecko digantikan');
+      assert.ok(urls.some(u => u.includes('new_pools')), 'graduated GT tetap');
+      const entry = found.get(row.address);
+      assert.ok(entry.sources.has('trenches_gmgn'));
+      assert.equal(entry.gmgn.bundlerPct, 42);
+      assert.equal(entry.gt.enrichmentSource, 'gmgn_trenches');
+      assert.equal(found.gmgnMeta.seen, 1);
+      assert.equal(found.gmgnMeta.requests, 1);
+      const text = funnelText({
+        discovery: 1, bySource: { trenches_gmgn: 1 }, enriched: 1,
+        enrichmentFallback: 1, evaluated: 1, passed: 0, opened: 0,
+        rejectReasons: {}, gmgn: { ...found.gmgnMeta, labelRequests: 2 },
+      });
+      assert.ok(text.includes('GMGN trenches request 1 terlihat 1 masuk 1 label token request 2'));
+      // Kadens 1 menit: siklus berikut cache hanya label, bukan kandidat.
+      const found2 = await fetchDiscovery(t0 + 30_000, {
+        sleep: noSleep, random: () => 0, env: gmgnEnv,
+      });
+      assert.equal(found2.size, 0);
+      assert.ok(found2.cachedSources.get(row.address)?.has('trenches_gmgn'));
+      assert.equal(found2.gmgnMeta.skipped, 'kadens');
+      n += 1; console.log('ok GMGN trenches menggantikan trending_gecko, graduated tetap, kadens/cache label');
+    } finally { globalThis.fetch = realFetch; _resetGtRateForTest(); }
+
+    // 429 GMGN: backoff menghormati reset_at, nol request selama
+    // cooldown, dan TIDAK fallback diam-diam ke trending_gecko.
+    _resetGmgnForTest(); _resetGtRateForTest();
+    const urls429 = [];
+    globalThis.fetch = async (url) => {
+      const u = String(url); urls429.push(u);
+      if (u.includes('openapi.gmgn.ai')) {
+        return { ok: false, status: 429, statusText: 'Too Many Requests',
+          headers: { get: () => null },
+          json: async () => ({ code: 429, reset_at: t0 / 1000 + 600 }) };
+      }
+      return { ok: true, json: async () => ({ data: [] }) };
+    };
+    try {
+      const found = await fetchDiscovery(t0, {
+        force: true, sleep: noSleep, random: () => 0, env: gmgnEnv,
+      });
+      assert.equal(found.gmgnMeta.rateLimited, 1);
+      assert.equal(found.gmgnMeta.cooldownSec, 600);
+      assert.ok(found.errors[0].includes('trenches_gmgn'));
+      const before = urls429.length;
+      const found2 = await fetchDiscovery(t0 + 60_000, {
+        force: true, sleep: noSleep, random: () => 0, env: gmgnEnv,
+      });
+      assert.equal(found2.gmgnMeta.skipped, 'backoff');
+      assert.ok(!urls429.slice(before).some(u => u.includes('openapi.gmgn.ai')));
+      assert.ok(!urls429.some(u => u.includes('trending_pools')), 'tanpa fallback diam-diam');
+      n += 1; console.log('ok GMGN 429 backoff reset_at, tanpa fallback trending_gecko');
+    } finally { globalThis.fetch = realFetch; _resetGmgnForTest(); _resetGtRateForTest(); }
+
+    // Label token info/security untuk sinyal non-trenches + cache.
+    _resetGmgnForTest();
+    let labelCalls = 0;
+    const labelFetch = async (url) => {
+      labelCalls += 1;
+      if (String(url).includes('/token/info')) {
+        return { ok: true, json: async () => ({ code: 0, data: {
+          stat: { top_bundler_trader_percentage: 0.5, top_10_holder_rate: 0.25 },
+          wallet_tags_stat: { smart_wallets: 0, sniper_wallets: 9 },
+        } }) };
+      }
+      return { ok: true, json: async () => ({ code: 0, data: {
+        creator_balance_rate: 0.02, rat_trader_amount_rate: 0.04,
+      } }) };
+    };
+    const lab = await gmgnTokenLabel(row.address, t0, { env: gmgnEnv, fetchImpl: labelFetch });
+    assert.equal(lab.bundlerPct, 50);
+    assert.equal(lab.smartDegenCount, 0);
+    assert.equal(lab.devPct, 2);
+    await gmgnTokenLabel(row.address, t0 + 60_000, { env: gmgnEnv, fetchImpl: labelFetch });
+    assert.equal(labelCalls, 2); // cache 30 menit
+    assert.equal(gmgnStats(t0).labelRequests, 2);
+    assert.equal(await gmgnTokenLabel(row.address, t0, { env: {}, fetchImpl: labelFetch }), null);
+    n += 1; console.log('ok GMGN token info/security label + cache, tanpa key null');
+    _resetGmgnForTest();
+
+    check('shadow GMGN: kelompok trenches/smart/bundler, bukan gerbang', () => {
+      const cand = { ...good, sources: ['trenches_gmgn'] };
+      const shadow = buildShadowLabel(cand, evaluate(cand), {
+        gmgn: parseGmgnSecurity({ bundler_trader_amount_rate: 0.42, smart_degen_count: 3 }),
+      });
+      assert.equal(shadow.gmgn.bundlerPct, 42);
+      const s = freshState();
+      s.closed = [
+        { netPct: 10, pnlSol: 0.005, closedAt: Date.now(), shadow },
+        { netPct: -10, pnlSol: -0.005, closedAt: Date.now(),
+          shadow: buildShadowLabel(good, evaluate(good), {
+            gmgn: parseGmgnSecurity({ bundler_trader_amount_rate: 0.1, smart_degen_count: 0 }),
+          }) },
+      ];
+      const sh = shadowStats(s);
+      assert.equal(sh.groups.trenchesGmgn.ada.n, 1);
+      assert.equal(sh.groups.gmgnSmart.ada.n, 1);
+      assert.equal(sh.groups.gmgnBundler.tinggi.n, 1);
+      assert.equal(sh.groups.gmgnBundler.rendah.n, 1);
+      assert.ok(shadowText(s).join('\n').includes('Shadow GMGN: trenches ada n=1'));
+      // Label tidak mengubah evaluasi/gerbang.
+      assert.equal(evaluate(cand).pass, evaluate(good).pass);
+    });
+  } finally {
+    try { unlinkSync(keyPath); } catch {}
+    _resetGmgnForTest();
+  }
+}
+
 
 console.log(`\n${n} check PASS`);

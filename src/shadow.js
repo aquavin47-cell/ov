@@ -23,6 +23,9 @@
 
 export const SHADOW_DISTANCE_NEAR_PCT = -20;
 export const SHADOW_MOMENTUM_HIGH = 0.65;
+// Ambang kelompok label GMGN [Kita], bukan gerbang: bundler tinggi
+// >=30% sejalan preset safe GMGN; smart degen ada = count >=1.
+export const SHADOW_GMGN_BUNDLER_HIGH_PCT = 30;
 export const SHADOW_SMALL_SAMPLE_N = 30;
 
 const round = (v, d = 2) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
@@ -43,6 +46,11 @@ export function buildShadowLabel(candidate, ev, extras = {}) {
   const rug = extras.rugcheck && extras.rugcheck.measured
     ? extras.rugcheck
     : { measured: false, reason: 'tidak_terukur' };
+  // Label keamanan GMGN (bundler/snipers/insiders/dev/top10/smart
+  // degen): shadow saja, tidak dibaca gerbang mana pun.
+  const gmgn = extras.gmgn && extras.gmgn.measured
+    ? extras.gmgn
+    : { measured: false, reason: 'tidak_terukur', source: 'gmgn' };
   return {
     v: 1,
     labelOnly: true,
@@ -69,6 +77,7 @@ export function buildShadowLabel(candidate, ev, extras = {}) {
     highWindowMin: highUsable ? (high.windowMin ?? 60) : null,
     highCandles: highUsable ? (high.candles ?? null) : null,
     rugcheck: rug,
+    gmgn,
   };
 }
 
@@ -110,6 +119,22 @@ export function shadowStats(state) {
       tinggi: groupStats(pick(s => s.momentumBand === 'tinggi')),
       tidak_terukur: groupStats(pick(s => s.momentumBand === 'tidak_terukur' || !s.momentumBand)),
     },
+    trenchesGmgn: {
+      ada: groupStats(pick(s => (s.sources || []).includes('trenches_gmgn'))),
+      tidak_ada: groupStats(pick(s => !(s.sources || []).includes('trenches_gmgn'))),
+    },
+    gmgnSmart: {
+      ada: groupStats(pick(s => s.gmgn?.measured && s.gmgn.smartDegenCount >= 1)),
+      tidak_ada: groupStats(pick(s => s.gmgn?.measured && !(s.gmgn.smartDegenCount >= 1))),
+      tidak_terukur: groupStats(pick(s => !s.gmgn?.measured)),
+    },
+    gmgnBundler: {
+      rendah: groupStats(pick(s => s.gmgn?.measured && s.gmgn.bundlerPct != null
+        && s.gmgn.bundlerPct < SHADOW_GMGN_BUNDLER_HIGH_PCT)),
+      tinggi: groupStats(pick(s => s.gmgn?.measured && s.gmgn.bundlerPct != null
+        && s.gmgn.bundlerPct >= SHADOW_GMGN_BUNDLER_HIGH_PCT)),
+      tidak_terukur: groupStats(pick(s => !s.gmgn?.measured || s.gmgn.bundlerPct == null)),
+    },
   };
   const smallGroups = [];
   for (const [dim, gs] of Object.entries(groups)) {
@@ -127,6 +152,7 @@ export function shadowStats(state) {
     thresholds: {
       distanceNearPct: SHADOW_DISTANCE_NEAR_PCT,
       momentumHigh: SHADOW_MOMENTUM_HIGH,
+      gmgnBundlerHighPct: SHADOW_GMGN_BUNDLER_HIGH_PCT,
       smallSampleN: SHADOW_SMALL_SAMPLE_N,
     },
   };
