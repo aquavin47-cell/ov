@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { CONFIG } from './config.js';
 import { stats, quoteStats } from './paper.js';
 import { readiness } from './readiness.js';
+import { shadowStats } from './shadow.js';
 
 // Mini App read-only + reset data (ketik RESET). Tidak ada tombol live,
 // tidak ada ubah setting. Terbuka di IP publik tanpa login: siapa pun yang
@@ -34,6 +35,26 @@ export function jupiterText(state) {
   return `Quote Jupiter: ${q.ok} cek sah (entry ${q.entryChecks}, exit ${q.exitChecks}), ${q.failed} gagal · selisih quote vs observasi rata-rata ${pct(q.avgDiffPct)} (abs ${pct(q.avgAbsDiffPct)}) · entry ${pct(q.avgEntryDiffPct)} · exit ${pct(q.avgExitDiffPct)} · biaya quote rata-rata ${pct(q.avgQuoteCostPct)} (label pembanding fill, bukan PnL)`;
 }
 
+// Ringkasan label shadow: hasil trade tertutup sah dipecah per sumber,
+// jarak dari high 60 menit, dan momentum. Label saja, bukan gerbang;
+// kelompok kecil diberi peringatan supaya tidak dibaca sebagai bukti.
+export function shadowText(state) {
+  const sh = shadowStats(state);
+  const g = (x) => `n=${x.n} exp ${pct(x.expectancyPct)} WR ${x.wr == null ? '–' : fmt(x.wr, 0) + '%'}`;
+  const lines = [
+    `Shadow (label saja, bukan gerbang): berlabel ${sh.labeled}/${sh.validClosed} trade sah${sh.unlabeled ? `, ${sh.unlabeled} trade lama belum berlabel` : ''}`,
+    `Shadow sumber: tunggal ${g(sh.groups.source.tunggal)} · overlap ${g(sh.groups.source.overlap)} · fee claim ada ${g(sh.groups.feeClaim.ada)} / tidak ${g(sh.groups.feeClaim.tidak_ada)}`,
+    `Shadow jarak high60m: dekat (>${sh.thresholds.distanceNearPct}%) ${g(sh.groups.distance.dekat)} · jauh ${g(sh.groups.distance.jauh)} · tidak terukur n=${sh.groups.distance.tidak_terukur.n}`,
+    `Shadow momentum: rendah (<${String(sh.thresholds.momentumHigh).replace('.', ',')}) ${g(sh.groups.momentum.rendah)} · tinggi ${g(sh.groups.momentum.tinggi)}`,
+  ];
+  if (sh.smallSample) {
+    lines.push(`Peringatan shadow: sampel kecil (${sh.smallGroups.join(', ')}; patokan n>=${sh.thresholds.smallSampleN}/kelompok) — jangan jadikan gerbang/keputusan dari angka ini.`);
+  } else if (sh.labeled) {
+    lines.push('Shadow: semua kelompok terisi n>=30, tetap label analisis, bukan bukti edge sendiri.');
+  }
+  return lines;
+}
+
 export function summaryText(state, ts = Date.now()) {
   const s = stats(state);
   const when = new Date(ts).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -45,6 +66,7 @@ export function summaryText(state, ts = Date.now()) {
     `Posisi terbuka: ${state.open.length} · sinyal hari ini: ${state.signalsToday}`,
     funnelText(state.feed?.lastFunnel),
     jupiterText(state),
+    ...shadowText(state),
     `Kesiapan live: ${readiness(state).status} (kriteria buatan kita, bukan janji profit)`,
     `Catatan: paper, net sesudah biaya model ${CONFIG.costPct}%, exit TP +${CONFIG.tpPct}%/SL ${CONFIG.slPct}%/trailing/hold maks ${CONFIG.maxHoldMin} menit, bukan uang sungguhan.`,
   ].join('\n');
@@ -59,6 +81,7 @@ export function publicState(state, ts = Date.now()) {
     signalsToday: state.signalsToday, lastResetAt: state.lastResetAt,
     feed: state.feed, stats: s, readiness: readiness(state),
     jupiter: { enabled: CONFIG.jupiterQuoteEnabled, ...quoteStats(state) },
+    shadow: shadowStats(state),
     open: state.open.map(p => ({
       ...p, ageSec: Math.round((ts - p.openedAt) / 1000),
       pctNow: (p.lastPriceUsd / p.entryPriceUsd - 1) * 100,
@@ -91,6 +114,16 @@ const f=(n,d=4)=>n==null?'–':Number(n).toFixed(d).replace('.',',');
 const pc=n=>n==null?'–':(n>=0?'+':'')+f(n,2)+'%';
 const cls=n=>n>=0?'pos':'neg';
 function card(l,v){return '<div class="card"><small>'+l+'</small><b>'+v+'</b></div>'}
+function shLine(p){const s=p&&p.shadow;if(!s)return '';
+ const r=s.rugcheck||{};
+ return '<br><small>shadow '+s.sourceKind+(s.hasFeeClaim?' +feeClaim':'')
+  +' · jarak high60m '+(s.distanceFromHighPct==null?'tidak terukur':pc(s.distanceFromHighPct)+' ('+s.distanceBand+')')
+  +' · pc5m '+pc(s.pcM5)+' pc1j '+pc(s.pcH1)+' · momentum '+s.momentumBand
+  +' · topExKnown '+(r.topHolderExKnownPct==null?'tidak terukur':f(r.topHolderExKnownPct,1)+'%')
+  +' · dev '+(r.devPct==null?'tidak terukur':f(r.devPct,1)+'%')
+  +' · score '+(r.scoreNormalised==null?(r.score==null?'tidak terukur':r.score):r.scoreNormalised)
+  +'</small>'}
+function shGroup(label,x){return label+' n='+x.n+' exp '+pc(x.expectancyPct)+' WR '+(x.wr==null?'–':f(x.wr,0)+'%')}
 function render(){ if(!data)return; const s=data.stats;
  document.getElementById('dash').innerHTML='<div class="grid">'
  +card('Saldo paper',f(data.balanceSol)+' SOL')+card('PnL hari ini',f(data.pnlTodaySol)+' SOL')
@@ -106,6 +139,14 @@ function render(){ if(!data)return; const s=data.stats;
      +' · dibuka '+data.feed.lastFunnel.opened
      +'<br>tolak terbanyak: '+(Object.entries(data.feed.lastFunnel.rejectReasons||{}).sort((a,b)=>b[1]-a[1]).slice(0,3).map(x=>x[0]+'='+x[1]).join(', ')||'–'))
      :'corong siklus terakhir belum ada')+'</div>'
+ +'<h3>Label shadow</h3><div class="row">berlabel '+data.shadow.labeled+'/'+data.shadow.validClosed+' trade sah'
+   +(data.shadow.unlabeled?' · '+data.shadow.unlabeled+' lama belum berlabel':'')
+   +'<br>sumber: '+shGroup('tunggal',data.shadow.groups.source.tunggal)+' · '+shGroup('overlap',data.shadow.groups.source.overlap)
+   +'<br>jarak high60m: '+shGroup('dekat',data.shadow.groups.distance.dekat)+' · '+shGroup('jauh',data.shadow.groups.distance.jauh)
+   +' · tidak terukur n='+data.shadow.groups.distance.tidak_terukur.n
+   +'<br>momentum: '+shGroup('rendah',data.shadow.groups.momentum.rendah)+' · '+shGroup('tinggi',data.shadow.groups.momentum.tinggi)
+   +(data.shadow.smallSample?'<br><span class="neg">sampel kecil ('+data.shadow.smallGroups.join(', ')+') — label analisis saja, jangan jadikan gerbang</span>':'')
+   +'</div>'
  +'<h3>Kesiapan live</h3><div class="row"><b class="'+(data.readiness.ready?'pos':'neg')+'">'+data.readiness.status+'</b><br>'
    +data.readiness.criteria.map(c=>(c.ok?'✓ ':'✗ ')+c.label+' — '+c.detail).join('<br>')
    +'<br><small>'+data.readiness.note+'</small></div>'
@@ -120,6 +161,7 @@ function render(){ if(!data)return; const s=data.stats;
  document.getElementById('orders').innerHTML='<h3>Open</h3>'
  +(data.open.map(p=>'<div class="row"><b>'+p.symbol+'</b> '+p.mint+'<br>sumber '+p.sources.join('+')
    +' · prescore '+p.prescore+' · momentum '+p.momentum+' · size '+p.sizeSol+' SOL · umur '+p.ageSec+'dtk'
+   +shLine(p)
    +(p.jupiterEntry?(p.jupiterEntry.ok?'<br>quote Jupiter entry selisih '+pc(p.jupiterEntry.diffPct):'<br>quote Jupiter entry gagal: '+(p.jupiterEntry.error||p.jupiterEntry.skipped||'-')):'')
    +'</div>').join('')||'<div class="row">belum ada</div>')
  +'<h3>Closed</h3>'+(data.closed.map(p=>'<div class="row"><b>'+p.symbol+'</b> '+p.exitReason
@@ -127,11 +169,12 @@ function render(){ if(!data)return; const s=data.stats;
    +(p.stalePrice?' · harga stale':'')
    +' · MC $'+Math.round(p.entryMcUsd).toLocaleString()+' → $'+Math.round(p.exitMcUsd||0).toLocaleString()
    +' · <span class="'+cls(p.netPct)+'">'+pc(p.netPct)+'</span> · '+f(p.pnlSol)+' SOL · hold '+p.holdSec+'dtk'
+   +shLine(p)
    +(p.jupiterEntry&&p.jupiterEntry.ok?'<br>quote Jupiter entry selisih '+pc(p.jupiterEntry.diffPct):'')
    +(p.jupiterExit?(p.jupiterExit.ok?'<br>quote Jupiter exit selisih '+pc(p.jupiterExit.diffPct):'<br>quote Jupiter exit gagal: '+(p.jupiterExit.error||p.jupiterExit.skipped||'-')):'')
    +'</div>').join('')||'<div class="row">belum ada</div>')
  +'<h3>Sinyal terakhir</h3>'+data.signals.map(x=>'<div class="row">'+x.symbol+' '+x.sources.join('+')
-   +' · '+(x.opened?'DIBUKA':x.reasons.join(', '))+'</div>').join('');
+   +' · '+(x.opened?'DIBUKA':x.reasons.join(', '))+shLine(x)+'</div>').join('');
 }
 async function load(){ try{ data=await (await fetch('/api/state')).json(); render(); }catch(e){} }
 async function resetData(){ const v=document.getElementById('rst').value;

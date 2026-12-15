@@ -2,7 +2,8 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync, appendFileSync, exi
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG } from './config.js';
-import { fetchDiscovery, enrich, holdersProxy, startFeeClaimStream } from './sources.js';
+import { fetchDiscovery, enrich, rugcheckSecurity, poolHighUsd, startFeeClaimStream } from './sources.js';
+import { buildShadowLabel } from './shadow.js';
 import { evaluate, needsHolderMeasurement } from './scoring.js';
 import { freshState, rollDay, openBlockReason, openPosition, exitDecision, closePosition, assessPrice, sanitizeState } from './paper.js';
 import { startMiniApp, funnelText } from './miniapp.js';
@@ -125,6 +126,7 @@ async function pollCandidates() {
       pcM5: e.pcM5, pcH1: e.pcH1, buysH1: e.buysH1, sellsH1: e.sellsH1,
       ageMin: Number.isFinite(ageBase) ? (now - ageBase) / 60_000 : null,
       holdersProxy: undefined, // belum diukur
+      rugcheck: undefined, // label keamanan shadow, belum diminta
       sources: [...disc.sources],
       pairAddress: e.pairAddress ?? null, dexId: e.dexId ?? null,
       quoteMint: e.quoteMint ?? null, enrichmentSource: e.enrichmentSource || 'dexscreener',
@@ -134,7 +136,10 @@ async function pollCandidates() {
     // Yang gugur gerbang lain tidak dihitung holder_tidak_terukur.
     let ev = evaluate(candidate);
     if (needsHolderMeasurement(ev)) {
-      candidate.holdersProxy = await holdersProxy(mint); // angka atau null
+      // Satu report RugCheck: holder proksi untuk gerbang, field
+      // keamanan lain hanya label shadow.
+      candidate.rugcheck = await rugcheckSecurity(mint);
+      candidate.holdersProxy = candidate.rugcheck?.holdersProxy ?? null;
       ev = evaluate(candidate);
     }
     funnel.evaluated += 1;
@@ -146,6 +151,19 @@ async function pollCandidates() {
     else if (block) countReject(block);
     // Catat sinyal yang relevan saja: lolos, atau overlap >=2 sumber.
     if (ev.pass || candidate.sources.length >= 2) {
+      // Label shadow: dicatat, tidak mengubah keputusan di atas.
+      // Keamanan RugCheck dan high 60 menit hanya diminta untuk sinyal
+      // tercatat (cache di sources.js); gagal = tidak_terukur.
+      if (candidate.rugcheck === undefined) {
+        candidate.rugcheck = await rugcheckSecurity(mint);
+        if (candidate.holdersProxy === undefined) {
+          candidate.holdersProxy = candidate.rugcheck?.holdersProxy ?? null;
+        }
+      }
+      const high = await poolHighUsd(candidate.pairAddress, now);
+      candidate.shadow = buildShadowLabel(candidate, ev, {
+        rugcheck: candidate.rugcheck, high, now,
+      });
       state.signalsToday += 1;
       const rec = {
         at: now, mint, symbol: candidate.symbol, sources: candidate.sources,
@@ -154,11 +172,13 @@ async function pollCandidates() {
         holdersProxy: candidate.holdersProxy ?? null,
         enrichmentSource: e.enrichmentSource || 'dexscreener',
         reasons: ev.pass ? (block ? [block] : []) : ev.reasons, opened,
+        shadow: candidate.shadow,
       };
       state.signals.push(rec);
       if (state.signals.length > 300) state.signals = state.signals.slice(-300);
       journal({ type: 'signal', ...rec });
-      log(`[signal] ${candidate.symbol} ${candidate.sources.join('+')} MC $${Math.round(candidate.mcUsd)} prescore ${ev.prescore} momentum ${ev.momentum.score} -> ${opened ? 'BUKA paper' : rec.reasons.join(',')}`);
+      const sh = candidate.shadow;
+      log(`[signal] ${candidate.symbol} ${candidate.sources.join('+')} MC $${Math.round(candidate.mcUsd)} prescore ${ev.prescore} momentum ${ev.momentum.score} -> ${opened ? 'BUKA paper' : rec.reasons.join(',')} [shadow ${sh.sourceKind} jarakHigh60m ${sh.distanceFromHighPct == null ? 'tidak_terukur' : sh.distanceFromHighPct + '%'} topExKnown ${sh.rugcheck.topHolderExKnownPct ?? 'tidak_terukur'} dev ${sh.rugcheck.devPct ?? 'tidak_terukur'} score ${sh.rugcheck.scoreNormalised ?? sh.rugcheck.score ?? 'tidak_terukur'}]`);
     }
     if (opened) {
       const pos = openPosition(state, candidate, ev, now);
@@ -255,7 +275,18 @@ async function demo() {
     holdersProxy: 250, sources: ['fee_claim', 'graduated'], feeClaimSol: 3,
   };
   const ev = evaluate(c);
+  c.shadow = buildShadowLabel(c, ev, {
+    rugcheck: {
+      measured: true, source: 'rugcheck_report', holdersProxy: 250,
+      topHolderPct: 40, top10Pct: 70, topHolderExKnownPct: 4, top10ExKnownPct: 18,
+      devPct: 0, creator: null, score: 12, scoreNormalised: 3,
+      risks: [], rugged: false, mintAuthorityActive: false,
+      freezeAuthorityActive: false, lpLockedPct: null,
+    },
+    high: { highUsd: c.priceUsd * 1.25, source: 'geckoterminal_ohlcv_1m', windowMin: 60, candles: 45 },
+  });
   console.log('[demo] evaluasi', ev.pass, 'prescore', ev.prescore, 'momentum', ev.momentum);
+  console.log('[demo] shadow', c.shadow.sourceKind, 'jarakHigh60m', c.shadow.distanceFromHighPct + '%', c.shadow.distanceBand, 'momentum', c.shadow.momentumBand);
   const pos = openPosition(s, c, ev);
   const d = exitDecision(pos, c.priceUsd * 1.55);
   const closed = closePosition(s, pos, c.priceUsd * 1.55, 77_500, d.reason);
@@ -273,6 +304,7 @@ async function smoke() {
   const fallbacks = new Map(mints.map(m => [m, discovery.get(m).gt]));
   const enriched = await enrich(mints, fallbacks);
   const now = Date.now();
+  let smokeHighDone = false;
   const funnel = {
     at: now, discovery: mints.length, bySource,
     enriched: 0, enrichmentFallback: 0, evaluated: 0, passed: 0, opened: 0,
@@ -297,12 +329,26 @@ async function smoke() {
       sources: [...disc.sources], feeClaimSol: null,
     };
     // Smoke menguji gerbang holder sungguhan untuk kandidat dekat lolos,
-    // sama seperti poll utama.
+    // sama seperti poll utama, plus field keamanan label shadow.
     let ev = evaluate(candidate);
     if (needsHolderMeasurement(ev)) {
-      candidate.holdersProxy = await holdersProxy(mint);
-      console.log('[smoke] holder proksi', mint.slice(0, 8) + '…', candidate.holdersProxy);
+      candidate.rugcheck = await rugcheckSecurity(mint);
+      candidate.holdersProxy = candidate.rugcheck?.holdersProxy ?? null;
+      console.log('[smoke] holder proksi', mint.slice(0, 8) + '…', candidate.holdersProxy,
+        'shadow topExKnown', candidate.rugcheck?.topHolderExKnownPct ?? 'tidak_terukur',
+        'dev', candidate.rugcheck?.devPct ?? 'tidak_terukur',
+        'score', candidate.rugcheck?.scoreNormalised ?? candidate.rugcheck?.score ?? 'tidak_terukur');
       ev = evaluate(candidate);
+    }
+    // Label high 60 menit diuji sekali untuk kandidat pertama yang
+    // punya pair; gagal tidak menggagalkan smoke (label tidak_terukur).
+    if (!smokeHighDone && e.pairAddress) {
+      smokeHighDone = true;
+      const high = await poolHighUsd(e.pairAddress, now);
+      const label = buildShadowLabel({ ...candidate, sources: [...disc.sources] }, ev, { high, now });
+      console.log('[smoke] shadow high60m', candidate.symbol || mint.slice(0, 8) + '…',
+        high ? `high $${high.highUsd} candle ${high.candles}` : 'tidak_terukur',
+        'jarak', label.distanceFromHighPct == null ? 'tidak_terukur' : label.distanceFromHighPct + '%');
     }
     funnel.evaluated += 1;
     if (ev.pass) funnel.passed += 1;

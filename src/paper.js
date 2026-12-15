@@ -58,6 +58,10 @@ export function openPosition(state, c, ev, ts = Date.now(), cfg = CONFIG) {
     quoteMint: c.quoteMint ?? null,
     enrichmentSource: c.enrichmentSource ?? null,
     feeClaimSol: c.feeClaimSol ?? null,
+    // Label shadow entry (jarak high, sumber, keamanan RugCheck):
+    // dicatat saja, tidak dibaca gerbang/exit/PnL mana pun. Trade
+    // tertutup mewarisinya lewat spread posisi di closePosition.
+    shadow: c.shadow ? JSON.parse(JSON.stringify(c.shadow)) : null,
     prescore: ev.prescore, momentum: ev.momentum.score, momentumParts: ev.momentum.parts,
     peakPct: 0, trailingArmed: false,
   };

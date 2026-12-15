@@ -186,25 +186,142 @@ export async function enrich(mints, fallbacks = null, preferredPairs = null) {
   return out;
 }
 
-const holderCache = new Map(); // mint -> { at, value }
+const holderCache = new Map(); // mint -> { at, value: security|null }
 // totalHolders hanya ada di report penuh, bukan report/summary.
 // Nilai ini termasuk akun saldo nol — proksi, bukan holder aktif.
 export function parseHoldersProxy(data) {
   return typeof data?.totalHolders === 'number' && Number.isFinite(data.totalHolders)
     ? data.totalHolders : null;
 }
-export async function holdersProxy(mint) {
+
+// Field keamanan dari report penuh RugCheck yang sama, untuk label
+// shadow saja (tidak jadi gerbang). Hanya yang benar-benar ada di
+// report gratis: top holder, dev/creator, score, risks, authority,
+// lpLockedPct bila ada. Bundler/insider persen tidak dikarang —
+// report gratis tidak memberikannya sebagai angka terpercaya.
+// Field kosong = null (tidak terukur), bukan 0.
+export function parseRugcheckSecurity(data) {
+  if (!data || typeof data !== 'object') return null;
+  const holders = Array.isArray(data.topHolders) ? data.topHolders : null;
+  const pcts = holders
+    ? holders.map(h => numOrNull(h?.pct)).filter(v => v != null)
+    : null;
+  const sumTop = (arr, n) => (arr && arr.length
+    ? Math.round(arr.slice(0, n).reduce((a, b) => a + b, 0) * 100) / 100 : null);
+  // Top holder mentah biasanya akun pool/bonding curve. Versi ex-known
+  // hanya dihitung bila knownAccounts tersedia untuk mengecualikannya;
+  // tanpa itu angkanya tidak terukur, bukan ditebak.
+  const known = data.knownAccounts && typeof data.knownAccounts === 'object'
+    ? new Set(Object.keys(data.knownAccounts)) : null;
+  const exKnownPcts = holders && known
+    ? holders
+      .filter(h => !known.has(h?.owner) && !known.has(h?.address))
+      .map(h => numOrNull(h?.pct)).filter(v => v != null)
+    : null;
+  // Dev %: creatorBalance (raw) vs supply (raw) report yang sama.
+  // Bila tidak sebanding/kosong, pakai pct creator di topHolders bila
+  // ada; creator di luar daftar top bukan berarti 0% — tidak terukur.
+  const supply = numOrNull(data.token?.supply);
+  const creatorBalance = numOrNull(data.creatorBalance);
+  let devPct = null;
+  if (supply > 0 && creatorBalance != null && creatorBalance >= 0 && creatorBalance <= supply * 1.0001) {
+    devPct = Math.round((creatorBalance / supply) * 100 * 100) / 100;
+  } else if (holders && data.creator) {
+    const own = holders.find(h => h?.owner === data.creator);
+    if (own) devPct = numOrNull(own.pct);
+  }
+  const authority = (v) => (v === undefined ? null : Boolean(v));
+  return {
+    measured: true,
+    source: 'rugcheck_report',
+    holdersProxy: parseHoldersProxy(data),
+    topHolderPct: pcts && pcts.length ? pcts[0] : null,
+    top10Pct: sumTop(pcts, 10),
+    topHolderExKnownPct: exKnownPcts ? (exKnownPcts[0] ?? 0) : null,
+    top10ExKnownPct: exKnownPcts ? (sumTop(exKnownPcts, 10) ?? 0) : null,
+    devPct,
+    creator: data.creator || null,
+    score: numOrNull(data.score),
+    scoreNormalised: numOrNull(data.score_normalised ?? data.scoreNormalised),
+    risks: Array.isArray(data.risks)
+      ? data.risks.slice(0, 12).map(r => ({
+        name: r?.name || null, level: r?.level || null,
+        value: r?.value == null ? null : String(r.value),
+      }))
+      : null,
+    rugged: typeof data.rugged === 'boolean' ? data.rugged : null,
+    mintAuthorityActive: authority(data.mintAuthority ?? data.token?.mintAuthority),
+    freezeAuthorityActive: authority(data.freezeAuthority ?? data.token?.freezeAuthority),
+    lpLockedPct: numOrNull(data.lpLockedPct),
+  };
+}
+
+// Satu request report penuh melayani holder proksi (gerbang) dan label
+// keamanan shadow. Sukses di-cache 30 menit; gagal hanya 2 menit
+// supaya gangguan sesaat tidak meracuni kandidat yang sama setengah jam.
+export async function rugcheckSecurity(mint) {
   const hit = holderCache.get(mint);
-  // Sukses di-cache 30 menit; gagal hanya 2 menit supaya gangguan
-  // sesaat tidak meracuni kandidat yang sama setengah jam.
   const ttl = hit?.value != null ? 30 * 60_000 : 2 * 60_000;
   if (hit && Date.now() - hit.at < ttl) return hit.value;
   let value = null;
   try {
     const data = await getJson(`${RC}${mint}/report`, 10_000);
-    value = parseHoldersProxy(data);
+    value = parseRugcheckSecurity(data);
   } catch { value = null; }
   holderCache.set(mint, { at: Date.now(), value });
+  return value;
+}
+
+export async function holdersProxy(mint) {
+  const sec = await rugcheckSecurity(mint);
+  return sec?.holdersProxy ?? null;
+}
+
+// High 60 menit pool entry dari OHLCV candle 1 menit GeckoTerminal
+// (currency USD, token base), untuk label jarak dari high saja.
+// Candle di luar jendela 60 menit dibuang (interval kosong diskip
+// GeckoTerminal, jadi limit 60 bisa menjangkau lebih lama pada pool
+// sepi). Gagal/tidak ada candle = null (tidak terukur), tidak ditebak.
+export function parseOhlcvHigh(data, now = Date.now(), windowMin = 60) {
+  const list = data?.data?.attributes?.ohlcv_list;
+  if (!Array.isArray(list) || !list.length) return null;
+  const sinceSec = now / 1000 - windowMin * 60;
+  let high = null, candles = 0, oldestSec = null;
+  for (const row of list) {
+    if (!Array.isArray(row)) continue;
+    const ts = Number(row[0]), h = Number(row[2]);
+    if (!Number.isFinite(ts) || ts < sinceSec || !Number.isFinite(h) || h <= 0) continue;
+    candles += 1;
+    if (high == null || h > high) high = h;
+    if (oldestSec == null || ts < oldestSec) oldestSec = ts;
+  }
+  if (high == null) return null;
+  return {
+    highUsd: high,
+    source: 'geckoterminal_ohlcv_1m',
+    windowMin,
+    candles,
+    spanMin: oldestSec ? Math.round((now / 1000 - oldestSec) / 60) : null,
+  };
+}
+
+const highCache = new Map(); // pool -> { at, value }
+// Cache 2 menit: sinyal token sama berulang tiap poll tidak membakar
+// rate limit GeckoTerminal (~30/menit) untuk label yang sama.
+export async function poolHighUsd(poolAddress, now = Date.now()) {
+  if (!poolAddress) return null;
+  const hit = highCache.get(poolAddress);
+  if (hit && now - hit.at < 2 * 60_000) return hit.value;
+  let value = null;
+  try {
+    const data = await getJson(
+      `${GT}/pools/${poolAddress}/ohlcv/minute?aggregate=1&limit=60&currency=usd&token=base`,
+      10_000,
+    );
+    value = parseOhlcvHigh(data, now);
+  } catch { value = null; }
+  highCache.set(poolAddress, { at: now, value });
+  if (highCache.size > 500) highCache.delete(highCache.keys().next().value);
   return value;
 }
 

@@ -1,9 +1,10 @@
 import assert from 'node:assert';
 import { evaluate, momentumScore, filterReasons, needsHolderMeasurement } from '../src/scoring.js';
 import { freshState, openPosition, exitDecision, closePosition, openBlockReason, stats, assessPrice, sanitizeState, isCorruptClosed, quoteStats } from '../src/paper.js';
-import { parseDistFees, base58, createFeeClaimDeduper, feeClaimKey, gtPoolEnrichment, mergeEnrichment, fetchDiscovery, parseHoldersProxy, holdersProxy, selectPair, KNOWN_QUOTES } from '../src/sources.js';
+import { parseDistFees, base58, createFeeClaimDeduper, feeClaimKey, gtPoolEnrichment, mergeEnrichment, fetchDiscovery, parseHoldersProxy, holdersProxy, selectPair, KNOWN_QUOTES, parseRugcheckSecurity, rugcheckSecurity, parseOhlcvHigh, poolHighUsd } from '../src/sources.js';
 import { readiness } from '../src/readiness.js';
-import { publicState, summaryText, funnelText, jupiterText } from '../src/miniapp.js';
+import { publicState, summaryText, funnelText, jupiterText, shadowText } from '../src/miniapp.js';
+import { buildShadowLabel, shadowStats } from '../src/shadow.js';
 import { jupiterQuoteCheck, jupiterEnabled, _resetJupiterForTest, SOL_MINT } from '../src/jupiter.js';
 import { parseDotEnv } from '../src/env.js';
 
@@ -499,5 +500,179 @@ check('agregat quote di ringkasan Mini App, trade korup tidak dihitung', () => {
   assert.equal(SOL_MINT, 'So11111111111111111111111111111111111111112');
 });
 
+
+// --- Label shadow (dicatat saja, bukan gerbang) ---
+const rugReport = {
+  totalHolders: 1070, score: 501, score_normalised: 42,
+  creator: 'DevWallet111', creatorBalance: 2_000_000,
+  token: { supply: '100000000', decimals: 6, mintAuthority: null, freezeAuthority: 'FreezeAuth111' },
+  knownAccounts: { PoolAccount111: { name: 'PumpSwap Pool', type: 'pool' } },
+  topHolders: [
+    { address: 'PoolToken111', owner: 'PoolAccount111', pct: 55 },
+    { address: 'A111', owner: 'WalletA111', pct: 6 },
+    { address: 'B111', owner: 'DevWallet111', pct: 2 },
+    { address: 'C111', owner: 'WalletC111', pct: 1.5 },
+  ],
+  risks: [{ name: 'Top holders', level: 'warn', value: '64.5%' }],
+  rugged: false,
+};
+check('parse keamanan RugCheck: top ex-known, dev, score, risks, authority', () => {
+  const sec = parseRugcheckSecurity(rugReport);
+  assert.equal(sec.measured, true);
+  assert.equal(sec.holdersProxy, 1070);
+  assert.equal(sec.topHolderPct, 55); // mentah, termasuk pool
+  assert.equal(sec.top10Pct, 64.5);
+  assert.equal(sec.topHolderExKnownPct, 6); // pool dikecualikan
+  assert.equal(sec.top10ExKnownPct, 9.5);
+  assert.equal(sec.devPct, 2); // creatorBalance/supply
+  assert.equal(sec.scoreNormalised, 42);
+  assert.equal(sec.risks[0].name, 'Top holders');
+  assert.equal(sec.mintAuthorityActive, false);
+  assert.equal(sec.freezeAuthorityActive, true);
+  assert.equal(sec.lpLockedPct, null); // kosong = tidak terukur, bukan 0
+  // Tanpa knownAccounts, top ex-known tidak terukur (tidak ditebak).
+  const noKnown = parseRugcheckSecurity({ ...rugReport, knownAccounts: undefined });
+  assert.equal(noKnown.topHolderExKnownPct, null);
+  // Report kosong/rusak: null, bukan label karangan.
+  assert.equal(parseRugcheckSecurity(null), null);
+  const empty = parseRugcheckSecurity({});
+  assert.equal(empty.topHolderPct, null);
+  assert.equal(empty.devPct, null);
+  assert.equal(empty.risks, null);
+});
+{
+  const urls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    return { ok: true, json: async () => rugReport };
+  };
+  try {
+    const sec = await rugcheckSecurity('ShadowMint11111111111111111111111111111111');
+    const holders = await holdersProxy('ShadowMint11111111111111111111111111111111');
+    n += 1; console.log('ok rugcheckSecurity + holdersProxy satu report, cache bersama');
+    assert.equal(sec.devPct, 2);
+    assert.equal(holders, 1070);
+    assert.equal(urls.length, 1); // request kedua dari cache
+    assert.ok(urls[0].endsWith('/report'));
+  } finally { globalThis.fetch = realFetch; }
+}
+check('parse high OHLCV: candle di luar 60 menit dibuang', () => {
+  const now = Date.parse('2026-12-15T08:00:00Z');
+  const row = (minAgo, high) => [now / 1000 - minAgo * 60, high, high, high, high, 1];
+  const parsed = parseOhlcvHigh(
+    { data: { attributes: { ohlcv_list: [row(1, 0.00006), row(30, 0.00008), row(90, 0.001)] } } },
+    now,
+  );
+  assert.equal(parsed.highUsd, 0.00008);
+  assert.equal(parsed.candles, 2);
+  assert.equal(parseOhlcvHigh({ data: { attributes: { ohlcv_list: [] } } }, now), null);
+  assert.equal(parseOhlcvHigh(null, now), null);
+});
+{
+  const urls = [];
+  const realFetch = globalThis.fetch;
+  const now = Date.now();
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    return { ok: true, json: async () => ({
+      data: { attributes: { ohlcv_list: [[now / 1000 - 60, 1, 0.00008, 1, 1, 1]] } },
+    }) };
+  };
+  try {
+    const h1 = await poolHighUsd('ShadowPool111', now);
+    const h2 = await poolHighUsd('ShadowPool111', now + 1000);
+    n += 1; console.log('ok poolHighUsd OHLCV 1m USD + cache 2 menit');
+    assert.equal(h1.highUsd, 0.00008);
+    assert.equal(h2.highUsd, 0.00008);
+    assert.equal(urls.length, 1);
+    assert.ok(urls[0].includes('/ohlcv/minute?aggregate=1&limit=60&currency=usd'));
+  } finally { globalThis.fetch = realFetch; }
+}
+check('label shadow: sumber, fee claim, jarak high, momentum, tidak terukur jujur', () => {
+  const ev = evaluate(good);
+  const sec = parseRugcheckSecurity(rugReport);
+  const dekat = buildShadowLabel(good, ev, {
+    rugcheck: sec,
+    high: { highUsd: good.priceUsd * 1.1, source: 'geckoterminal_ohlcv_1m', windowMin: 60, candles: 40 },
+  });
+  assert.equal(dekat.sourceKind, 'overlap');
+  assert.equal(dekat.sourceCount, 2);
+  assert.equal(dekat.hasFeeClaim, true);
+  assert.equal(dekat.feeClaimSol, 3);
+  assert.ok(Math.abs(dekat.distanceFromHighPct - -9.09) < 0.01);
+  assert.equal(dekat.distanceBand, 'dekat');
+  assert.equal(dekat.pcM5, 5);
+  assert.equal(dekat.pcH1, 40);
+  assert.equal(dekat.ageMin, 30);
+  assert.equal(dekat.mcUsd, 50_000);
+  assert.equal(dekat.liquidityUsd, 12_000);
+  assert.equal(dekat.rugcheck.devPct, 2);
+  const jauh = buildShadowLabel(
+    { ...good, sources: ['trending'], feeClaimSol: null },
+    { momentum: { score: 0.55 } },
+    { high: { highUsd: good.priceUsd * 2, windowMin: 60, candles: 40 } },
+  );
+  assert.equal(jauh.sourceKind, 'tunggal');
+  assert.equal(jauh.hasFeeClaim, false);
+  assert.equal(jauh.distanceFromHighPct, -50);
+  assert.equal(jauh.distanceBand, 'jauh');
+  assert.equal(jauh.momentumBand, 'rendah');
+  assert.equal(jauh.rugcheck.measured, false);
+  assert.equal(jauh.rugcheck.reason, 'tidak_terukur');
+  // Tanpa high terbaca: jarak tidak terukur, tidak ditebak dari pc.
+  const noHigh = buildShadowLabel(good, ev, {});
+  assert.equal(noHigh.distanceFromHighPct, null);
+  assert.equal(noHigh.distanceBand, 'tidak_terukur');
+  assert.equal(noHigh.highSource, null);
+});
+check('label shadow tidak mengubah PnL/expectancy utama', () => {
+  const mk = (withShadow) => {
+    const s = freshState();
+    const c = withShadow
+      ? { ...good, shadow: buildShadowLabel(good, evaluate(good), { rugcheck: parseRugcheckSecurity(rugReport) }) }
+      : good;
+    const pos = openPosition(s, c, evaluate(good), 0);
+    return closePosition(s, pos, good.priceUsd * 1.10, 55_000, 'time_stop', 60_000);
+  };
+  const plain = mk(false), labeled = mk(true);
+  assert.equal(labeled.netPct, plain.netPct);
+  assert.equal(labeled.pnlSol, plain.pnlSol);
+  assert.equal(labeled.shadow.sourceKind, 'overlap'); // warisan posisi -> trade
+  assert.equal(plain.shadow, null);
+});
+check('ringkasan shadow: kelompok, korup tidak dihitung, peringatan sampel kecil', () => {
+  const s = freshState();
+  const mkShadow = (sourceKind, distanceBand, momentumBand, hasFeeClaim) => ({
+    v: 1, sourceKind, distanceBand, momentumBand, hasFeeClaim,
+  });
+  s.closed = [
+    { netPct: 10, pnlSol: 0.005, closedAt: Date.now(), shadow: mkShadow('tunggal', 'dekat', 'rendah', false) },
+    { netPct: -10, pnlSol: -0.005, closedAt: Date.now(), shadow: mkShadow('tunggal', 'jauh', 'tinggi', false) },
+    { netPct: 20, pnlSol: 0.01, closedAt: Date.now(), shadow: mkShadow('overlap', 'dekat', 'tinggi', true) },
+    { netPct: 11_929, pnlSol: 5.9, corrupt: true, closedAt: Date.now(), shadow: mkShadow('overlap', 'dekat', 'tinggi', true) },
+    { netPct: 5, pnlSol: 0.0025, closedAt: Date.now() }, // lama, belum berlabel
+  ];
+  const sh = shadowStats(s);
+  assert.equal(sh.validClosed, 4);
+  assert.equal(sh.labeled, 3);
+  assert.equal(sh.unlabeled, 1);
+  assert.equal(sh.groups.source.tunggal.n, 2);
+  assert.equal(sh.groups.source.tunggal.expectancyPct, 0);
+  assert.equal(sh.groups.source.overlap.n, 1); // korup tidak masuk
+  assert.equal(sh.groups.distance.dekat.n, 2);
+  assert.equal(sh.groups.distance.jauh.n, 1);
+  assert.equal(sh.groups.momentum.rendah.n, 1);
+  assert.equal(sh.groups.momentum.tinggi.n, 2);
+  assert.equal(sh.groups.feeClaim.ada.n, 1);
+  assert.equal(sh.smallSample, true);
+  const text = shadowText(s).join('\n');
+  assert.ok(text.includes('berlabel 3/4 trade sah'));
+  assert.ok(text.includes('sampel kecil'));
+  assert.ok(summaryText(s).includes('Shadow sumber: tunggal n=2'));
+  assert.equal(publicState(s).shadow.labeled, 3);
+  // Expectancy utama tetap dari semua trade sah, label tidak mengubahnya.
+  assert.equal(stats(s).expectancyPct, (10 - 10 + 20 + 5) / 4);
+});
 
 console.log(`\n${n} check PASS`);

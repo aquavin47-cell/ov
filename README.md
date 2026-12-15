@@ -190,6 +190,52 @@ Log startup harus memuat `[jupiter] validasi quote AKTIF`. Sampel
 paper tidak perlu reset: label hanya menempel pada posisi/trade
 berikutnya, definisi strategi dan PnL tidak berubah.
 
+## Label shadow (dicatat saja, bukan gerbang)
+
+Setiap sinyal tercatat, posisi, dan trade tertutup ditempeli label
+shadow untuk dianalisis sesudah sampel terkumpul. Label **tidak**
+mengubah strategi, ambang, entry/exit, PnL, expectancy utama, atau
+indikator kesiapan live; tidak ada gerbang yang membacanya.
+
+Yang dicatat per sinyal/posisi/trade:
+
+- jumlah dan jenis sumber (tunggal vs overlap), fee claim ada/tidak
+  beserta besarnya;
+- momentum 5 menit dan 1 jam, skor momentum dan band-nya
+  (rendah < 0,65, tinggi >= 0,65 — ambang pengelompokan buatan kita);
+- umur token, MC, likuiditas, holder proksi saat entry;
+- **jarak dari high 60 menit**: harga entry vs high candle 1 menit
+  60 menit terakhir pool entry (GeckoTerminal OHLCV, USD). Bukan ATH
+  dan bukan high 24 jam. Bila OHLCV tidak terbaca, jarak ditandai
+  `tidak_terukur`, tidak ditebak dari perubahan harga 5m/1j. Band
+  dekat = jarak > -20%, jauh = <= -20% (pengelompokan buatan kita);
+- **keamanan RugCheck** dari report penuh yang sama dengan holder
+  proksi: top holder % mentah dan versi ex-known (akun pool/bonding
+  curve yang dikenal RugCheck dikecualikan; tanpa `knownAccounts`
+  versi ex-known tidak terukur), top10 %, dev % (`creatorBalance`
+  vs supply report yang sama), score dan score ternormalisasi,
+  daftar risks, status rugged, mint/freeze authority aktif atau
+  tidak, `lpLockedPct` bila ada. Bundler/insider persen **tidak**
+  dicatat karena report gratis tidak memberikannya sebagai angka
+  terpercaya; field kosong ditandai tidak terukur, bukan 0.
+
+Keamanan dan high hanya diminta untuk sinyal yang tercatat (lolos
+atau overlap >= 2 sumber), dengan cache RugCheck 30 menit dan cache
+high 2 menit, jadi request tambahan terbatas. Kegagalan keduanya
+tidak memblokir posisi paper.
+
+Mini App menampilkan ringkasan shadow di dashboard dan keterangan
+ringkas: hasil trade tertutup **sah** dipecah per sumber tunggal vs
+overlap, fee claim ada/tidak, jarak high dekat vs jauh, dan momentum
+rendah vs tinggi, masing-masing dengan n, expectancy, dan WR. Trade
+korup tidak dihitung; trade lama sebelum label ada dihitung terpisah
+sebagai belum berlabel. Kelompok dengan n < 30 diberi peringatan
+sampel kecil — angka shadow bukan bukti dan tidak boleh dijadikan
+gerbang sebelum kelompoknya cukup besar dan polanya konsisten.
+
+Sampel paper tidak perlu reset: definisi strategi dan PnL tidak
+berubah, label hanya menempel pada sinyal/posisi/trade berikutnya.
+
 ## Deploy VPS (sesudah repo GitHub dibuat user)
 
 ```bash
