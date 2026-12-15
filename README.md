@@ -64,10 +64,16 @@ tidak dihitung `holder_tidak_terukur` di corong.
 | Jendela overlap | 30 menit | buatan kita |
 
 Skor momentum 0–1 dihitung dari komponen tercatat: overlap sumber
-(maks 0,35), besar fee claim (0,15), momentum 5 menit sehat bukan spike
-(0,15), momentum 1 jam (0,10), tekanan beli (0,15), volume vs
-likuiditas (0,10). Setiap sinyal yang relevan dicatat di
-`data/overlap.jsonl` beserta komponennya supaya bisa diaudit.
+(1 sumber 0,15, 2 sumber 0,30, 3 sumber 0,35 — rumus buatan kita;
+poin 1 sumber dinaikkan dari 0,05 pada 15 Des 2026 atas perintah user
+karena skor maks sumber tunggal sebelumnya cuma 0,55 melawan ambang
+0,5, praktis mustahil; definisi skor berubah sejak deploy perubahan
+ini dan sampel sebelum/sesudah tidak dicampur), besar fee claim (0,15),
+momentum 5 menit sehat bukan spike (0,15), momentum 1 jam (0,10),
+tekanan beli (0,15), volume vs likuiditas (0,10). Kandidat sumber
+tunggal maks 0,65 dan tetap butuh komponen lain yang sehat. Setiap
+sinyal yang relevan dicatat di `data/overlap.jsonl` beserta
+komponennya supaya bisa diaudit.
 
 Catatan jujur: sampel paper bot ini adalah **Degen versi sumber kita**,
 bukan Charon Sniper+LLM dan bukan Kaiser.charon yang jalan di VPS.

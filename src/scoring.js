@@ -49,7 +49,11 @@ export function prescore(c) {
 export function momentumScore(c) {
   const parts = {};
   const n = new Set(c.sources || []).size;
-  parts.overlap = n >= 3 ? 0.35 : n === 2 ? 0.30 : 0.05;
+  // [Kita] 1 sumber 0,15 (sebelumnya 0,05 membuat skor maks sumber
+  // tunggal cuma 0,55 melawan ambang 0,5 [Degen], praktis mustahil).
+  // Urutan tetap 1 < 2 < 3 sumber; sumber tunggal maks 0,65 dan tetap
+  // butuh komponen harga/flow/volume yang sehat, bukan lolos gratis.
+  parts.overlap = n >= 3 ? 0.35 : n === 2 ? 0.30 : 0.15;
   parts.feeClaim = c.feeClaimSol >= 5 ? 0.15 : c.feeClaimSol >= 2 ? 0.10 : 0;
   // Momentum harga sehat: naik tapi belum spike. Di atas +30%/5m dihukum,
   // sejalan temuan kita jangan kejar spike.

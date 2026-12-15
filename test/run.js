@@ -45,6 +45,24 @@ check('overlap menaikkan momentum', () => {
   const two = momentumScore(good).score;
   assert.ok(two > one, `${two} > ${one}`);
 });
+check('poin overlap 1<2<3 sumber, tunggal sehat lolos momentum, lemah tidak', () => {
+  const base = { ...good, feeClaimSol: null };
+  const one = momentumScore({ ...base, sources: ['trending'] });
+  const two = momentumScore({ ...base, sources: ['trending', 'graduated'] });
+  const three = momentumScore({ ...base, sources: ['trending', 'graduated', 'fee_claim'] });
+  assert.equal(one.parts.overlap, 0.15);
+  assert.equal(two.parts.overlap, 0.30);
+  assert.equal(three.parts.overlap, 0.35);
+  assert.ok(one.score < two.score && two.score < three.score);
+  // Komponen lain sehat (good): sumber tunggal melewati ambang 0,5.
+  assert.ok(one.score >= 0.5, `skor tunggal sehat ${one.score}`);
+  // Komponen lain lemah: poin overlap saja tidak meloloskan.
+  const weak = momentumScore({
+    ...base, sources: ['trending'], pcM5: -2, pcH1: 0,
+    buysH1: 55, sellsH1: 45, volumeH1Usd: 1_000,
+  });
+  assert.ok(weak.score < 0.5, `skor tunggal lemah ${weak.score}`);
+});
 check('spike 5m dihukum', () =>
   assert.equal(momentumScore({ ...good, pcM5: 60 }).parts.pcM5, 0));
 
