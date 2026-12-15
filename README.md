@@ -1,0 +1,110 @@
+# Overlap Paper
+
+Bot paper ala Charon strategi Degen, tapi sumber sinyal sendiri dan
+transparan. **PAPER dipaksa di kode**: tidak ada wallet, private key,
+mode live, atau jalur eksekusi nyata di repo ini. Tidak ada tombol live
+di Mini App.
+
+## Play
+
+Token muda yang kena beberapa sumber sekaligus (overlap), disaring,
+diberi skor momentum aturan terukur, lalu posisi paper dibuka dengan
+exit mekanis.
+
+Sumber sinyal (semua publik gratis, tanpa API key):
+
+1. **fee_claim** — event distribusi fee pump.fun dibaca on-chain lewat
+   `logsSubscribe` program pump + PumpSwap di RPC publik
+   (`wss://api.mainnet-beta.solana.com`, terverifikasi hidup; PublicNode
+   diam untuk logsSubscribe). Hanya baris `Program data` berdiskriminator
+   fee yang diparse. Matikan dengan `FEE_CLAIM_ENABLED=false` bila
+   bandwidth VPS jadi masalah; bot tetap jalan dari sumber polling.
+2. **trending** — GeckoTerminal trending pools Solana, polling 60 detik.
+3. **graduated** — GeckoTerminal new pools di PumpSwap (pool baru =
+   token baru migrasi dari bonding curve).
+
+Enrichment harga/MC/likuiditas/flow dari DexScreener (batch maks 30 mint).
+Holder memakai proksi RugCheck `totalHolders` yang **termasuk akun saldo
+nol — bukan holder aktif**, hanya diminta untuk kandidat yang sudah
+dekat lolos, cache 30 menit. Kandidat yang holder-nya tidak terukur
+ditolak dengan label jujur, bukan diloloskan.
+
+## Ambang dan provenance
+
+| Ambang | Nilai | Provenance |
+|---|---|---|
+| MC | $25K–$100K | Degen Kaiser.charon |
+| Umur token | <= 1 jam | Degen |
+| Likuiditas min | $6K | Degen |
+| Holder min | 30 (proksi RugCheck) | angka Degen, sumber kita |
+| Flow 1 jam | tidak negatif, net buyer ratio >= 0,2 | Degen |
+| Prescore | >= 35 | ambang Degen, rumus kita |
+| Skor momentum | >= 0,5 | ambang Degen, skor aturan kita (bukan ML) |
+| Size / maks posisi | 0,05 SOL / 3 | Degen |
+| TP / SL / trailing / hold maks | +50% / -20% / aktif +10% trail 8% / 30 menit | Degen |
+| Fee claim min | 2 SOL | bawaan kode Kaiser.charon |
+| Overlap | komponen skor terbesar | desain Charon |
+| Biaya model | 2% round-trip | buatan kita (Degen memakai quote Jupiter) |
+| Modal paper / batas rugi harian / cooldown | 0,5 SOL / 0,15 SOL / 30 menit | buatan kita |
+| Jendela overlap | 30 menit | buatan kita |
+
+Skor momentum 0–1 dihitung dari komponen tercatat: overlap sumber
+(maks 0,35), besar fee claim (0,15), momentum 5 menit sehat bukan spike
+(0,15), momentum 1 jam (0,10), tekanan beli (0,15), volume vs
+likuiditas (0,10). Setiap sinyal yang relevan dicatat di
+`data/overlap.jsonl` beserta komponennya supaya bisa diaudit.
+
+Catatan jujur: sampel paper bot ini adalah **Degen versi sumber kita**,
+bukan Charon Sniper+LLM dan bukan Kaiser.charon yang jalan di VPS.
+Hasilnya tidak boleh dicampur dengan sampel Charon.
+
+## Kesiapan live
+
+Mini App menampilkan indikator **BELUM SIAP LIVE** atau **KANDIDAT SIAP
+DIPERTIMBANGKAN** beserta status tiap kriteria. Kriteria ini buatan
+kita, bukan janji profit:
+
+- sampel >= 100 trade tertutup
+- expectancy positif sesudah biaya model
+- expectancy tetap positif tanpa 3 trade terbaik
+- trade tersebar di >= 3 dari 4 sesi WIB
+- rentang sampel >= 3 hari
+
+Label kandidat hanya berarti sampel layak dipertimbangkan user;
+keputusan dan eksekusi live selalu di luar bot paper ini.
+
+## Mini App
+
+Port **8793**, read-only + reset data (ketik `RESET`). Badge PAPER,
+saldo/PnL, WR, expectancy, kesiapan live per kriteria, posisi terbuka,
+sub menu Orders (open/closed/sinyal), keterangan ringkas siap salin,
+jam WIB detik berjalan, refresh 3 detik.
+
+Risiko: terbuka di IP publik tanpa login. Siapa pun yang tahu alamat
+bisa melihat posisi/PnL dan mereset data paper. Hanya simulasi yang
+hilang; tidak ada uang dan tidak ada tombol live/setting.
+
+## Jalan
+
+```bash
+npm test          # unit test + demo
+npm run smoke     # cek sumber publik + stream fee 12 detik
+npm start         # bot + Mini App
+```
+
+Tanpa dependensi npm. Node >= 20 (WebSocket dan fetch bawaan).
+
+State di `data/state.json` (atomik), jurnal sinyal/order di
+`data/overlap.jsonl`. Harga posisi dicek tiap 30 detik via DexScreener;
+harga basi tidak dipakai untuk exit buta.
+
+## Deploy VPS (sesudah repo GitHub dibuat user)
+
+```bash
+cd ~ && git clone https://github.com/aquavin47-cell/overlap.git
+cd ~/overlap && npm test
+pm2 start src/index.js --name overlap
+pm2 logs overlap --lines 50
+```
+
+Mini App: `http://43.134.26.157:8793/`

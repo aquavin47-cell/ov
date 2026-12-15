@@ -1,0 +1,131 @@
+import { createServer } from 'node:http';
+import { CONFIG } from './config.js';
+import { stats } from './paper.js';
+import { readiness } from './readiness.js';
+
+// Mini App read-only + reset data (ketik RESET). Tidak ada tombol live,
+// tidak ada ubah setting. Terbuka di IP publik tanpa login: siapa pun yang
+// tahu alamat bisa melihat posisi/PnL dan mereset data paper. Hanya
+// simulasi yang hilang, bukan uang — tidak ada jalur live di bot ini.
+
+const fmt = (n, d = 4) => n == null ? '–' : Number(n).toFixed(d).replace('.', ',');
+const pct = (n) => n == null ? '–' : `${n >= 0 ? '+' : ''}${fmt(n, 2)}%`;
+
+export function summaryText(state, ts = Date.now()) {
+  const s = stats(state);
+  const when = new Date(ts).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return [
+    `Overlap PAPER — ${when} WIB`,
+    `Saldo paper: ${fmt(state.balanceSol)} SOL · PnL total ${fmt(state.realizedPnlSol)} SOL · hari ini ${fmt(state.pnlTodaySol)} SOL (${state.tradesToday} trade)`,
+    `Trade tertutup: ${s.closed} (menang ${s.wins} / kalah ${s.losses}) · WR ${s.wr == null ? '–' : fmt(s.wr, 1) + '%'}`,
+    `Expectancy: ${pct(s.expectancyPct)}/trade · ${s.expectancySol == null ? '–' : fmt(s.expectancySol) + ' SOL/trade'} · median ${pct(s.medianPct)}`,
+    `Posisi terbuka: ${state.open.length} · sinyal hari ini: ${state.signalsToday}`,
+    `Kesiapan live: ${readiness(state).status} (kriteria buatan kita, bukan janji profit)`,
+    `Catatan: paper, net sesudah biaya model ${CONFIG.costPct}%, exit TP +${CONFIG.tpPct}%/SL ${CONFIG.slPct}%/trailing/hold maks ${CONFIG.maxHoldMin} menit, bukan uang sungguhan.`,
+  ].join('\n');
+}
+
+export function publicState(state, ts = Date.now()) {
+  const s = stats(state);
+  return {
+    mode: 'PAPER', updatedAt: ts,
+    balanceSol: state.balanceSol, realizedPnlSol: state.realizedPnlSol,
+    pnlTodaySol: state.pnlTodaySol, tradesToday: state.tradesToday,
+    signalsToday: state.signalsToday, lastResetAt: state.lastResetAt,
+    feed: state.feed, stats: s, readiness: readiness(state),
+    open: state.open.map(p => ({
+      ...p, ageSec: Math.round((ts - p.openedAt) / 1000),
+      pctNow: (p.lastPriceUsd / p.entryPriceUsd - 1) * 100,
+    })),
+    closed: [...state.closed].slice(-100).reverse(),
+    signals: [...state.signals].slice(-50).reverse(),
+    summary: summaryText(state, ts),
+  };
+}
+
+const PAGE = `<!doctype html><html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Overlap Paper</title>
+<style>body{font-family:system-ui;background:#0b0f17;color:#e8edf5;margin:0;padding:16px}
+.badge{background:#14532d;color:#bbf7d0;padding:2px 10px;border-radius:99px;font-size:13px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0}
+.card{background:#141b29;border-radius:14px;padding:14px}.card small{color:#93a4bd}
+.card b{font-size:22px;display:block;margin-top:4px}
+button{background:#1d2739;color:#e8edf5;border:0;border-radius:99px;padding:8px 18px}
+button.on{background:#2563eb}pre{white-space:pre-wrap;background:#141b29;padding:14px;border-radius:14px}
+.row{background:#141b29;border-radius:12px;padding:10px 14px;margin:8px 0;font-size:14px}
+.pos{color:#4ade80}.neg{color:#f87171}input{background:#141b29;color:#fff;border:1px solid #334155;border-radius:8px;padding:8px}</style>
+</head><body>
+<h2 style="display:inline">Overlap</h2> <span class="badge">PAPER</span>
+<span id="clock" style="float:right;color:#93a4bd"></span>
+<div style="margin:12px 0"><button id="bDash" class="on">Dashboard</button> <button id="bOrd">Orders</button></div>
+<div id="dash"></div><div id="orders" style="display:none"></div>
+<script>
+let view='dash',data=null;
+const f=(n,d=4)=>n==null?'–':Number(n).toFixed(d).replace('.',',');
+const pc=n=>n==null?'–':(n>=0?'+':'')+f(n,2)+'%';
+const cls=n=>n>=0?'pos':'neg';
+function card(l,v){return '<div class="card"><small>'+l+'</small><b>'+v+'</b></div>'}
+function render(){ if(!data)return; const s=data.stats;
+ document.getElementById('dash').innerHTML='<div class="grid">'
+ +card('Saldo paper',f(data.balanceSol)+' SOL')+card('PnL hari ini',f(data.pnlTodaySol)+' SOL')
+ +card('Trade tertutup',s.closed+' · WR '+(s.wr==null?'–':f(s.wr,1)+'%'))
+ +card('Expectancy',pc(s.expectancyPct)+'/trade')
+ +card('Posisi terbuka',data.open.length)+card('Sinyal hari ini',data.signalsToday)+'</div>'
+ +'<h3>Kesiapan live</h3><div class="row"><b class="'+(data.readiness.ready?'pos':'neg')+'">'+data.readiness.status+'</b><br>'
+   +data.readiness.criteria.map(c=>(c.ok?'✓ ':'✗ ')+c.label+' — '+c.detail).join('<br>')
+   +'<br><small>'+data.readiness.note+'</small></div>'
+ +'<h3>Posisi terbuka</h3>'+(data.open.map(p=>'<div class="row"><b>'+p.symbol+'</b> '+p.sources.join('+')
+   +' · MC entry $'+Math.round(p.entryMcUsd).toLocaleString()+' → $'+Math.round(p.lastMcUsd).toLocaleString()
+   +' · <span class="'+cls(p.pctNow)+'">'+pc(p.pctNow)+'</span> · umur '+p.ageSec+'dtk</div>').join('')||'<div class="row">belum ada</div>')
+ +'<h3>Keterangan ringkas</h3><pre id="sum"></pre>'
+ +'<button onclick="navigator.clipboard&&navigator.clipboard.writeText(document.getElementById(\\'sum\\').textContent)">Salin keterangan</button>'
+ +'<h3>Reset data</h3><input id="rst" placeholder="ketik RESET"> <button onclick="resetData()">Reset data</button>'
+ +'<p style="color:#93a4bd;font-size:13px">update terakhir <span id="upd"></span></p>';
+ document.getElementById('sum').textContent=data.summary;
+ document.getElementById('orders').innerHTML='<h3>Open</h3>'
+ +(data.open.map(p=>'<div class="row"><b>'+p.symbol+'</b> '+p.mint+'<br>sumber '+p.sources.join('+')
+   +' · prescore '+p.prescore+' · momentum '+p.momentum+' · size '+p.sizeSol+' SOL · umur '+p.ageSec+'dtk</div>').join('')||'<div class="row">belum ada</div>')
+ +'<h3>Closed</h3>'+(data.closed.map(p=>'<div class="row"><b>'+p.symbol+'</b> '+p.exitReason
+   +' · MC $'+Math.round(p.entryMcUsd).toLocaleString()+' → $'+Math.round(p.exitMcUsd||0).toLocaleString()
+   +' · <span class="'+cls(p.netPct)+'">'+pc(p.netPct)+'</span> · '+f(p.pnlSol)+' SOL · hold '+p.holdSec+'dtk</div>').join('')||'<div class="row">belum ada</div>')
+ +'<h3>Sinyal terakhir</h3>'+data.signals.map(x=>'<div class="row">'+x.symbol+' '+x.sources.join('+')
+   +' · '+(x.opened?'DIBUKA':x.reasons.join(', '))+'</div>').join('');
+}
+async function load(){ try{ data=await (await fetch('/api/state')).json(); render(); }catch(e){} }
+async function resetData(){ const v=document.getElementById('rst').value;
+ const r=await fetch('/api/reset',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirm:v})});
+ if(!r.ok) alert('Reset ditolak: ketik RESET persis'); load(); }
+document.getElementById('bDash').onclick=()=>{view='dash';dash.style.display='';orders.style.display='none';bDash.className='on';bOrd.className=''};
+document.getElementById('bOrd').onclick=()=>{view='ord';dash.style.display='none';orders.style.display='';bOrd.className='on';bDash.className=''};
+setInterval(()=>{document.getElementById('clock').textContent=
+ new Date().toLocaleTimeString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB';
+ const u=document.getElementById('upd');
+ if(u&&data)u.textContent=Math.max(0,Math.round((Date.now()-data.updatedAt)/1000))+' detik lalu';},1000);
+load(); setInterval(load,3000);
+</script></body></html>`;
+
+export function startMiniApp(getState, onReset, cfg = CONFIG, log = console.log) {
+  const server = createServer(async (req, res) => {
+    if (req.method === 'GET' && req.url === '/') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(PAGE);
+    }
+    if (req.method === 'GET' && req.url === '/api/state') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify(publicState(getState())));
+    }
+    if (req.method === 'POST' && req.url === '/api/reset') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      let confirm = null;
+      try { confirm = JSON.parse(body).confirm; } catch {}
+      if (confirm !== 'RESET') { res.writeHead(400); return res.end('ketik RESET'); }
+      onReset();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ ok: true }));
+    }
+    res.writeHead(405); res.end('read-only');
+  });
+  server.listen(cfg.miniappPort, '0.0.0.0', () =>
+    log(`[miniapp] read-only http://0.0.0.0:${cfg.miniappPort}/`));
+  return server;
+}

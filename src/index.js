@@ -1,0 +1,180 @@
+import { readFileSync, writeFileSync, renameSync, mkdirSync, appendFileSync, existsSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CONFIG } from './config.js';
+import { fetchDiscovery, enrich, holdersProxy, startFeeClaimStream } from './sources.js';
+import { evaluate } from './scoring.js';
+import { freshState, rollDay, openBlockReason, openPosition, exitDecision, closePosition } from './paper.js';
+import { startMiniApp } from './miniapp.js';
+
+// Overlap paper: Charon Degen versi sumber sendiri. PAPER dipaksa —
+// tidak ada wallet, private key, atau jalur live di file mana pun.
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const STATE_PATH = `${ROOT}/data/state.json`;
+const LOG_PATH = `${ROOT}/data/overlap.jsonl`;
+const log = (...a) => console.log(new Date().toISOString(), ...a);
+
+let state = freshState();
+if (existsSync(STATE_PATH)) {
+  try { state = { ...freshState(), ...JSON.parse(readFileSync(STATE_PATH, 'utf8')) }; }
+  catch (e) { log('[state] gagal baca, mulai bersih:', e.message); }
+}
+function save() {
+  mkdirSync(dirname(STATE_PATH), { recursive: true });
+  writeFileSync(`${STATE_PATH}.tmp`, JSON.stringify(state));
+  renameSync(`${STATE_PATH}.tmp`, STATE_PATH);
+}
+function journal(entry) {
+  mkdirSync(dirname(LOG_PATH), { recursive: true });
+  appendFileSync(LOG_PATH, JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n');
+}
+
+// Fee claim terakhir per mint, jendela overlap CONFIG.overlapWindowMin.
+const feeClaims = new Map();
+function onFeeClaim(claim) {
+  feeClaims.set(claim.mint, claim);
+  state.feed.feeClaims += 1;
+  log(`[fee] claim ${claim.distributedSol.toFixed(2)} SOL ${claim.mint.slice(0, 8)}…`);
+}
+
+async function pollCandidates() {
+  rollDay(state);
+  const discovery = await fetchDiscovery();
+  const now = Date.now();
+  for (const [mint, claim] of feeClaims) {
+    if (now - claim.at > CONFIG.overlapWindowMin * 60_000) { feeClaims.delete(mint); continue; }
+    const cur = discovery.get(mint) || { sources: new Set(), poolCreatedAt: null };
+    cur.sources.add('fee_claim');
+    discovery.set(mint, cur);
+  }
+  state.feed.polls += 1;
+  state.feed.lastPollAt = now;
+  state.feed.lastError = null;
+
+  const mints = [...discovery.keys()];
+  if (!mints.length) return;
+  const enriched = await enrich(mints);
+  for (const mint of mints) {
+    const disc = discovery.get(mint);
+    const e = enriched.get(mint);
+    if (!e || !e.priceUsd) continue;
+    const ageBase = Math.min(
+      disc.poolCreatedAt || Infinity,
+      e.oldestPairAt || Infinity,
+    );
+    const candidate = {
+      mint, symbol: e.symbol, priceUsd: e.priceUsd, mcUsd: e.mcUsd,
+      liquidityUsd: e.liquidityUsd, volumeH1Usd: e.volumeH1Usd,
+      pcM5: e.pcM5, pcH1: e.pcH1, buysH1: e.buysH1, sellsH1: e.sellsH1,
+      ageMin: Number.isFinite(ageBase) ? (now - ageBase) / 60_000 : null,
+      holdersProxy: null,
+      sources: [...disc.sources],
+      feeClaimSol: feeClaims.get(mint)?.distributedSol ?? null,
+    };
+    // RugCheck hanya untuk kandidat yang sudah dekat lolos (hemat request).
+    const pre = evaluate({ ...candidate, holdersProxy: 999 });
+    if (pre.reasons.every(r => r.startsWith('holder'))) {
+      candidate.holdersProxy = await holdersProxy(mint);
+    } else if (!pre.reasons.length) {
+      candidate.holdersProxy = await holdersProxy(mint);
+    }
+    const ev = evaluate(candidate);
+    const block = ev.pass ? openBlockReason(state, mint, now) : null;
+    const opened = ev.pass && !block;
+    // Catat sinyal yang relevan saja: lolos, atau overlap >=2 sumber.
+    if (ev.pass || candidate.sources.length >= 2) {
+      state.signalsToday += 1;
+      const rec = {
+        at: now, mint, symbol: candidate.symbol, sources: candidate.sources,
+        mcUsd: Math.round(candidate.mcUsd), ageMin: candidate.ageMin && Math.round(candidate.ageMin),
+        prescore: ev.prescore, momentum: ev.momentum.score,
+        reasons: ev.pass ? (block ? [block] : []) : ev.reasons, opened,
+      };
+      state.signals.push(rec);
+      if (state.signals.length > 300) state.signals = state.signals.slice(-300);
+      journal({ type: 'signal', ...rec });
+      log(`[signal] ${candidate.symbol} ${candidate.sources.join('+')} MC $${Math.round(candidate.mcUsd)} prescore ${ev.prescore} momentum ${ev.momentum.score} -> ${opened ? 'BUKA paper' : rec.reasons.join(',')}`);
+    }
+    if (opened) {
+      const pos = openPosition(state, candidate, ev, now);
+      journal({ type: 'open', ...pos });
+    }
+  }
+  save();
+}
+
+async function pollPositions() {
+  if (!state.open.length) return;
+  const enriched = await enrich(state.open.map(p => p.mint));
+  for (const pos of [...state.open]) {
+    const e = enriched.get(pos.mint);
+    if (!e?.priceUsd) continue; // harga basi: jangan exit buta, tunggu poll berikut
+    pos.lastPriceUsd = e.priceUsd;
+    pos.lastMcUsd = e.mcUsd || pos.lastMcUsd;
+    const d = exitDecision(pos, e.priceUsd);
+    if (d.exit) {
+      const closed = closePosition(state, pos, e.priceUsd, e.mcUsd, d.reason);
+      journal({ type: 'close', ...closed });
+      log(`[close] ${closed.symbol} ${closed.exitReason} net ${closed.netPct.toFixed(2)}% PnL ${closed.pnlSol.toFixed(4)} SOL`);
+    }
+  }
+  save();
+}
+
+function resetData() {
+  const feed = state.feed;
+  state = freshState();
+  state.feed = feed;
+  state.lastResetAt = Date.now();
+  save();
+  journal({ type: 'reset_data' });
+  log('[reset] data paper direset dari Mini App');
+}
+
+async function demo() {
+  const s = freshState();
+  const c = {
+    mint: 'DemoMint1111111111111111111111111111111111', symbol: 'DEMO',
+    priceUsd: 0.00005, mcUsd: 50_000, liquidityUsd: 12_000, volumeH1Usd: 20_000,
+    pcM5: 5, pcH1: 40, buysH1: 120, sellsH1: 60, ageMin: 30,
+    holdersProxy: 250, sources: ['fee_claim', 'graduated'], feeClaimSol: 3,
+  };
+  const ev = evaluate(c);
+  console.log('[demo] evaluasi', ev.pass, 'prescore', ev.prescore, 'momentum', ev.momentum);
+  const pos = openPosition(s, c, ev);
+  const d = exitDecision(pos, c.priceUsd * 1.55);
+  const closed = closePosition(s, pos, c.priceUsd * 1.55, 77_500, d.reason);
+  console.log('[demo] close', closed.exitReason, 'net', closed.netPct.toFixed(2) + '%', 'PnL', closed.pnlSol.toFixed(4), 'SOL');
+  if (!ev.pass || closed.exitReason !== 'tp') process.exit(1);
+  console.log('[demo] PASS');
+}
+
+async function smoke() {
+  const discovery = await fetchDiscovery();
+  const bySource = {};
+  for (const d of discovery.values()) for (const s of d.sources) bySource[s] = (bySource[s] || 0) + 1;
+  console.log('[smoke] discovery', discovery.size, 'mint', bySource);
+  const mints = [...discovery.keys()].slice(0, 30);
+  const enriched = await enrich(mints);
+  console.log('[smoke] enrichment DexScreener', enriched.size, 'dari', mints.length);
+  let claims = 0;
+  const stream = startFeeClaimStream(() => { claims += 1; }, CONFIG, console.log);
+  await new Promise(r => setTimeout(r, 12_000));
+  stream.stop();
+  console.log('[smoke] fee stream 12dtk: notifikasi', stream.notifications(), 'claim >=2 SOL', claims);
+  console.log('[smoke] PASS');
+}
+
+const mode = process.argv[2];
+if (mode === '--demo') { await demo(); }
+else if (mode === '--smoke') { await smoke(); }
+else {
+  log(`[overlap] PAPER dipaksa, tanpa jalur live. MC $${CONFIG.mcMinUsd}-${CONFIG.mcMaxUsd}, umur <=${CONFIG.maxAgeMin}m, size ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions} posisi, TP +${CONFIG.tpPct}% SL ${CONFIG.slPct}% trailing +${CONFIG.trailingActivatePct}%/${CONFIG.trailingTrailPct}% hold maks ${CONFIG.maxHoldMin}m`);
+  startFeeClaimStream(onFeeClaim);
+  startMiniApp(() => state, resetData);
+  const cycle = async (fn, name) => { try { await fn(); } catch (e) { state.feed.lastError = `${name}: ${e.message}`; log(`[${name}] error:`, e.message); } };
+  await cycle(pollCandidates, 'poll');
+  setInterval(() => cycle(pollCandidates, 'poll'), CONFIG.pollSec * 1000);
+  setInterval(() => cycle(pollPositions, 'posisi'), CONFIG.positionPollSec * 1000);
+}

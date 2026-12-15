@@ -1,0 +1,41 @@
+// Semua ambang diberi label provenance:
+// [Degen]  = diambil dari strategi Degen Kaiser.charon yang jalan di VPS user
+// [Kita]   = buatan kita, belum terukur, kandidat shadow sesudah sampel paper
+// [Charon] = dari desain Charon asli (overlap sumber, fee claim)
+export const CONFIG = {
+  // PAPER dipaksa di kode. Tidak ada mode live, tidak ada private key,
+  // tidak ada jalur eksekusi nyata di repo ini.
+  paperBalanceSol: 0.5,          // [Kita] pola modal paper bot kita sebelumnya
+  sizeSol: 0.05,                 // [Degen]
+  maxPositions: 3,               // [Degen]
+  dailyLossLimitSol: 0.15,       // [Kita] pengaman sampel, bukan aturan Charon
+  costPct: 2,                    // [Kita] model biaya round-trip; Degen memakai quote Jupiter
+  cooldownMin: 30,               // [Kita] cegah entry berulang token sama
+
+  mcMinUsd: 25_000,              // [Degen]
+  mcMaxUsd: 100_000,             // [Degen]
+  maxAgeMin: 60,                 // [Degen] umur token <= 1 jam
+  minLiquidityUsd: 6_000,        // [Degen]
+  minHoldersProxy: 30,           // [Degen] angka 30; sumber kita proksi RugCheck
+                                 // totalHolders (termasuk saldo nol) — BUKAN holder aktif
+  minNetBuyerRatio: 0.2,         // [Degen] (buys-sells)/(buys+sells) 1 jam
+  prescoreMin: 35,               // [Degen] ambang; rumus prescore kita sendiri [Kita]
+  momentumMin: 0.5,              // [Degen] ambang 0,5; skor kita aturan terukur, bukan ML
+
+  tpPct: 50,                     // [Degen]
+  slPct: -20,                    // [Degen]
+  trailingActivatePct: 10,       // [Degen]
+  trailingTrailPct: 8,           // [Degen]
+  maxHoldMin: 30,                // [Degen]
+
+  minFeeClaimSol: 2,             // [Charon] ambang bawaan kode Kaiser.charon
+  overlapWindowMin: 30,          // [Kita] jendela tumpang tindih antar sumber
+  pollSec: 60,                   // [Kita] hemat rate limit sumber publik
+  positionPollSec: 30,           // [Kita]
+  miniappPort: 8793,             // [Kita] 8792 Charon, 8791 terpakai di VPS user
+  feeClaimEnabled: process.env.FEE_CLAIM_ENABLED !== 'false',
+  wsUrl: process.env.SOLANA_WS_URL || 'wss://api.mainnet-beta.solana.com',
+};
+export const PUMP_PROGRAM = '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P';
+export const PUMP_AMM = 'pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA';
+export const DISC_DIST_FEES_HEX = 'a537817004b3ca28'; // event distribusi fee pump.fun
