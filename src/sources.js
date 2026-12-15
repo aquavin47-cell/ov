@@ -115,12 +115,42 @@ export function base58(buf) {
 export function parseDistFees(data) {
   if (!Buffer.isBuffer(data) || data.length < 8 + 8 + 32 * 4 + 4) return null;
   if (data.subarray(0, 8).toString('hex') !== DISC_DIST_FEES_HEX) return null;
+  const eventTs = Number(data.readBigInt64LE(8));
   let off = 8 + 8;
   const mint = base58(data.subarray(off, off + 32)); off += 32 * 4;
   const count = data.readUInt32LE(off); off += 4 + count * 34;
   if (data.length < off + 8) return null;
   const distributed = data.readBigUInt64LE(off);
-  return { mint, distributedSol: Number(distributed) / 1e9 };
+  return { mint, distributedSol: Number(distributed) / 1e9, eventTs };
+}
+
+// Dedupe event fee claim. Dua subscription logsSubscribe (program pump +
+// PumpSwap) mengirim notifikasi yang sama untuk tx yang menyebut kedua
+// program, jadi claim yang sama bisa tiba dua kali berselisih milidetik.
+// Kunci utama signature tx; tanpa signature pakai mint+amount+timestamp
+// event on-chain. Claim sah berikutnya (signature/timestamp beda) tetap
+// lolos. Entri kedaluwarsa dibuang supaya Map tidak tumbuh tanpa batas.
+export function feeClaimKey(claim) {
+  if (claim.signature) return `sig:${claim.signature}:${claim.mint}:${claim.distributedSol}`;
+  return `evt:${claim.mint}:${claim.distributedSol}:${claim.eventTs ?? ''}`;
+}
+
+export function createFeeClaimDeduper(ttlMs = 10 * 60_000, maxEntries = 5_000) {
+  const seen = new Map(); // key -> at (ms)
+  return {
+    // true bila claim baru (boleh diproses), false bila duplikat.
+    accept(claim, now = Date.now()) {
+      for (const [key, at] of seen) {
+        if (now - at > ttlMs) seen.delete(key); else break;
+      }
+      const key = feeClaimKey(claim);
+      if (seen.has(key)) return false;
+      seen.set(key, now);
+      while (seen.size > maxEntries) seen.delete(seen.keys().next().value);
+      return true;
+    },
+    size: () => seen.size,
+  };
 }
 
 export function parseLogLine(line) {
@@ -135,6 +165,7 @@ export function parseLogLine(line) {
 export function startFeeClaimStream(onClaim, cfg = CONFIG, log = console.log) {
   if (!cfg.feeClaimEnabled) { log('[fee] stream dimatikan via FEE_CLAIM_ENABLED=false'); return { stop() {} }; }
   let ws = null, stopped = false, backoff = 5_000, notifications = 0;
+  const deduper = createFeeClaimDeduper();
   const connect = () => {
     if (stopped) return;
     try { ws = new WebSocket(cfg.wsUrl); } catch (e) { schedule(e); return; }
@@ -154,7 +185,10 @@ export function startFeeClaimStream(onClaim, cfg = CONFIG, log = console.log) {
       for (const line of value.logs || []) {
         const claim = parseLogLine(line);
         if (claim && claim.distributedSol >= cfg.minFeeClaimSol) {
-          onClaim({ ...claim, signature: value.signature, at: Date.now() });
+          const full = { ...claim, signature: value.signature, at: Date.now() };
+          // Notifikasi duplikat dari dua subscription dibuang di sini,
+          // supaya hitungan feed dan poin overlap tidak dobel.
+          if (deduper.accept(full, full.at)) onClaim(full);
         }
       }
     };

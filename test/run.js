@@ -1,7 +1,7 @@
 import assert from 'node:assert';
 import { evaluate, momentumScore, filterReasons } from '../src/scoring.js';
 import { freshState, openPosition, exitDecision, closePosition, openBlockReason, stats } from '../src/paper.js';
-import { parseDistFees, base58 } from '../src/sources.js';
+import { parseDistFees, base58, createFeeClaimDeduper, feeClaimKey } from '../src/sources.js';
 import { readiness } from '../src/readiness.js';
 import { publicState, summaryText } from '../src/miniapp.js';
 
@@ -69,6 +69,34 @@ check('parse event distribusi fee', () => {
   assert.equal(parsed.mint, base58(mint));
   assert.equal(parsed.distributedSol, 3.5);
   assert.equal(parseDistFees(Buffer.alloc(200)), null);
+});
+
+check('dedupe fee claim: notifikasi duplikat signature sama dibuang', () => {
+  const d = createFeeClaimDeduper();
+  const claim = { mint: 'Mint111', distributedSol: 5.9, signature: 'SigA', eventTs: 1_700_000_000 };
+  assert.equal(d.accept(claim, 1_000), true);
+  // Duplikat dari subscription kedua, 15ms kemudian: harus ditolak.
+  assert.equal(d.accept({ ...claim }, 1_015), false);
+  assert.equal(d.size(), 1);
+});
+check('dedupe fee claim: claim sah berikutnya tetap lolos', () => {
+  const d = createFeeClaimDeduper();
+  const base = { mint: 'Mint111', distributedSol: 5.9, eventTs: 1_700_000_000 };
+  assert.equal(d.accept({ ...base, signature: 'SigA' }, 1_000), true);
+  // Mint dan amount sama tapi tx berbeda = claim baru yang sah.
+  assert.equal(d.accept({ ...base, signature: 'SigB' }, 2_000), true);
+  // Tanpa signature: timestamp event sama = duplikat, beda = baru.
+  assert.equal(d.accept({ ...base }, 3_000), true);
+  assert.equal(d.accept({ ...base }, 3_015), false);
+  assert.equal(d.accept({ ...base, eventTs: base.eventTs + 60 }, 4_000), true);
+  assert.notEqual(feeClaimKey({ ...base, signature: 'SigA' }), feeClaimKey({ ...base, signature: 'SigB' }));
+});
+check('dedupe fee claim: entri kedaluwarsa dibuang', () => {
+  const d = createFeeClaimDeduper(60_000);
+  const claim = { mint: 'Mint111', distributedSol: 5.9, signature: 'SigA' };
+  assert.equal(d.accept(claim, 0), true);
+  assert.equal(d.accept(claim, 30_000), false);
+  assert.equal(d.accept(claim, 61_000), true);
 });
 
 check('kesiapan live: sampel kosong belum siap', () => {
