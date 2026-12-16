@@ -9,7 +9,7 @@ import { parseDotEnv } from '../src/env.js';
 import { createCycleRunner } from '../src/scheduler.js';
 import { generateKeyPairSync } from 'node:crypto';
 import { writeFileSync, unlinkSync } from 'node:fs';
-import { gmgnStatus, gmgnSign, gmgnRankParams, parseRankRow, parseKline, fetchGmgnRank, _resetGmgnForTest } from '../src/gmgn.js';
+import { gmgnStatus, gmgnSign, gmgnRankParams, parseRankRow, parseKline, fetchGmgnRank, fetchGmgnKline, _resetGmgnForTest } from '../src/gmgn.js';
 let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
 function candles() {
   const base = Math.floor(Date.now() / 1000) - 120 * 900; const out = [];
@@ -71,6 +71,21 @@ const fetched = await fetchGmgnRank(Date.now(), {
       top_10_holder_rate: 0.1, dev_team_hold_rate: 0, bundler_rate: 0, rat_trader_amount_rate: 0 }] } }) }; },
 });
 ok(fetched.candidates.length === 1 && rankUrl.includes('/v1/market/rank'), 'rank fetch mock');
+// Kline: from/to wajib milidetik (detik = jendela 1970, list kosong)
+_resetGmgnForTest();
+let klineUrl = null; const klineNow = Date.now();
+const klFetched = await fetchGmgnKline(cand().mint, klineNow, {
+  env: { GMGN_API_KEY: 'x', GMGN_PRIVATE_KEY_PATH: pemPath }, noPacing: true,
+  fetchImpl: async (url) => { klineUrl = new URL(String(url)); return { ok: true,
+    headers: { get: () => null },
+    json: async () => ({ code: 0, data: { list: Array.from({ length: 120 }, (_, i) => ({
+      time: Math.floor(klineNow / 1000) - (120 - i) * 900, open: '1', high: '1.1',
+      low: '0.9', close: '1.05', amount: '100' })) } }) }; },
+});
+ok(Number(klineUrl.searchParams.get('to')) > 1e12
+  && Number(klineUrl.searchParams.get('to')) - Number(klineUrl.searchParams.get('from')) === 36 * 3600 * 1000,
+  'kline from/to milidetik');
+ok(klFetched.length >= 97, 'kline candle cukup: ' + klFetched.length);
 unlinkSync(pemPath);
 // Paper fill quote, exit TP/SL/time, cooldown 24j
 const s = freshState(); ok(s.balanceSol === 5, 'modal 5');

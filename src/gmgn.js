@@ -175,6 +175,7 @@ export function _resetGmgnForTest() {
   state.cooldownUntil = 0;
   state.backoffMs = GMGN_LIMITS.backoffBaseMs;
   labelCache.clear();
+  lastKlineAt = 0;
   keyCache = { path: null, pemHash: null, keyObject: null, ok: false, reason: null };
   for (const k of Object.keys(stats)) stats[k] = k === 'lastRateLimitedAt' ? null : 0;
 }
@@ -356,23 +357,39 @@ export async function fetchGmgnRank(now = Date.now(), opts = {}) {
 export function parseKline(payload, now = Date.now()) {
   const rows = payload?.data?.list || payload?.data?.data?.list || payload?.data || [];
   if (!Array.isArray(rows)) return [];
-  return rows.map(r => ({
-    time: num(r.time), open: num(r.open), high: num(r.high), low: num(r.low),
-    close: num(r.close), amountUsd: num(r.amount),
-  })).filter(c => c.time > 0 && c.close > 0 && c.high >= c.low)
+  return rows.map(r => {
+    // Respons resmi: time Unix detik. Nilai milidetik dinormalisasi
+    // supaya perubahan satuan tidak membuang semua candle diam-diam.
+    const rawTime = num(r.time);
+    return {
+      time: rawTime > 1e12 ? Math.floor(rawTime / 1000) : rawTime,
+      open: num(r.open), high: num(r.high), low: num(r.low),
+      close: num(r.close), amountUsd: num(r.amount),
+    };
+  }).filter(c => c.time > 0 && c.close > 0 && c.high >= c.low)
     .filter(c => (c.time + 900) * 1000 <= now) // candle 15m tertutup saja
     .sort((a, b) => a.time - b.time);
 }
+// Kline bobot rate-limit 2, bucket Free 5/detik: jeda minimum antar
+// request kline supaya 17-20 kandidat satu siklus tidak memicu 429
+// beruntun yang lalu terlihat sebagai kline_kurang.
+let lastKlineAt = 0;
 export async function fetchGmgnKline(mint, now = Date.now(), opts = {}) {
   const env = opts.env ?? process.env;
   if (!gmgnEnabled(env, opts) || now < state.cooldownUntil) return null;
+  const waitMs = Math.max(0, lastKlineAt + 500 - now);
+  if (waitMs > 0 && !opts.noPacing) await new Promise(r => setTimeout(r, waitMs));
+  lastKlineAt = Date.now();
   try {
     stats.labelRequests += 1;
+    // API token_kline meminta from/to Unix MILIDETIK; CLI resmi
+    // menerima detik lalu mengonversi. Mengirim detik membuat
+    // jendela jatuh di 1970 dan list kosong (kline_kurang semua).
     const payload = await gmgnRequest('/v1/market/token_kline', {
       params: { chain: 'sol', address: mint, resolution: '15m',
-        from: Math.floor(now / 1000) - 36 * 3600, to: Math.floor(now / 1000) },
-      env, now, fetchImpl: opts.fetchImpl || globalThis.fetch, uuid: opts.uuid,
+        from: now - 36 * 3600 * 1000, to: now },
+      env, now: Date.now(), fetchImpl: opts.fetchImpl || globalThis.fetch, uuid: opts.uuid,
     });
-    return parseKline(payload, now);
-  } catch (e) { noteCooldown(e, now); return null; }
+    return parseKline(payload, Date.now());
+  } catch (e) { noteCooldown(e, Date.now()); return null; }
 }
