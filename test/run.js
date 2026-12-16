@@ -85,6 +85,21 @@ check('poin overlap 1<2<3 sumber, tunggal sehat lolos momentum, lemah tidak', ()
 });
 check('spike 5m dihukum', () =>
   assert.equal(momentumScore({ ...good, pcM5: 60 }).parts.pcM5, 0));
+check('gerbang momentum tinggi >=0,65: tunggal sehat biasa gugur, sempurna lolos', () => {
+  // Sumber tunggal komponen sehat biasa (buyRatio 0,10): skor 0,60,
+  // dulu lolos ambang 0,5, sekarang gugur gerbang 0,65.
+  const biasa = { ...good, sources: ['trenches_gmgn'], feeClaimSol: null };
+  assert.equal(momentumScore(biasa).score, 0.6);
+  const evBiasa = evaluate(biasa);
+  assert.equal(evBiasa.pass, false);
+  assert.ok(evBiasa.reasons.some(r => r.startsWith('momentum_0.6_di_bawah_0.65')));
+  // Sumber tunggal semua komponen sempurna: tepat 0,65 = maks-nya, lolos.
+  const sempurna = { ...biasa, buysH1: 150, sellsH1: 50 };
+  assert.equal(momentumScore(sempurna).score, 0.65);
+  assert.equal(evaluate(sempurna).pass, true);
+  // Overlap sehat (good, skor 0,85) tetap lolos.
+  assert.equal(evaluate(good).pass, true);
+});
 
 check('exit TP/SL/trailing/time-stop', () => {
   const s = freshState(); const ev = evaluate(good);

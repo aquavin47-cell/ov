@@ -100,7 +100,7 @@ tidak dihitung `holder_tidak_terukur` di corong.
 | Holder min | 30 (proksi RugCheck) | angka Degen, sumber kita |
 | Flow 1 jam | tidak negatif, net buyer ratio >= 0,2 | Degen |
 | Prescore | >= 35 | ambang Degen, rumus kita |
-| Skor momentum | >= 0,5 | ambang Degen, skor aturan kita (bukan ML) |
+| Skor momentum | >= 0,65 | buatan kita 16 Des 2026 atas perintah user (dulu ambang Degen 0,5): observasi 100 trade kelompok tinggi >=0,65 n=11 expectancy +17,35% WR 82%, rendah n=89 -15,62%; skor aturan kita (bukan ML) |
 | Size / maks posisi | 0,05 SOL / 3 | Degen |
 | TP / SL / trailing / hold maks | +50% / -20% / aktif +10% trail 8% / 30 menit | Degen |
 | Fee claim min | 2 SOL | bawaan kode Kaiser.charon |
@@ -121,6 +121,19 @@ tekanan beli (0,15), volume vs likuiditas (0,10). Kandidat sumber
 tunggal maks 0,65 dan tetap butuh komponen lain yang sehat. Setiap
 sinyal yang relevan dicatat di `data/overlap.jsonl` beserta
 komponennya supaya bisa diaudit.
+
+Sejak 16 Des 2026 gerbang momentum **>= 0,65** (kelompok tinggi
+shadow saja) atas perintah user sesudah observasi 100 trade
+(tinggi n=11 expectancy +17,35% WR 82%, rendah n=89 -15,62%).
+Konsekuensi struktural yang disadari: skor maks sumber tunggal
+tanpa fee claim tepat 0,65, jadi sumber tunggal hanya lolos bila
+semua komponen sempurna; kandidat overlap/fee claim jauh lebih
+mudah mencapai 0,65. Frekuensi trade turun drastis — dari sampel
+100 trade itu hanya 11 yang akan lolos gerbang baru. Filter lain,
+sumber, exit, dan size tidak berubah. Populasi trade berubah:
+**reset sampel wajib** sesudah deploy, sampel gerbang 0,5 tidak
+dicampur. Kelompok shadow momentum sesudah ini praktis semuanya
+"tinggi" menurut definisi lama.
 
 Catatan jujur: sampel paper bot ini adalah **Degen versi sumber kita**,
 bukan Charon Sniper+LLM dan bukan Kaiser.charon yang jalan di VPS.

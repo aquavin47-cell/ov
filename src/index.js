@@ -595,6 +595,7 @@ else {
     ? '[jupiter] fill paper dari quote Jupiter AKTIF: entry menyimpan token amount quote, exit PnL dari proceeds quote, DexScreener hanya pemicu TP/SL/trailing/time-stop, biaya sisa 1% (fee pool/impact sudah di quote); definisi fill berubah sejak deploy ini, RESET sampel wajib, jangan campur sampel lama'
     : '[jupiter] JUPITER_API_KEY kosong: fill quote mati, posisi TIDAK dibuka (tidak ada fill harga observasi)');
   log(`[overlap] poll posisi jalur terpisah tiap ${CONFIG.positionPollSec}dtk (tidak antre di belakang siklus kandidat), pemicu exit dari harga fill entry quote; ambang TP/SL/trailing tidak berubah; populasi exit berubah sejak deploy ini, baca sampel sebelum/sesudah terpisah`);
+  log(`[overlap] gerbang momentum >=${CONFIG.momentumMin} (kelompok tinggi saja, perintah user 16 Des 2026; bukti 100 trade: tinggi n=11 +17,35%, rendah n=89 -15,62%); sumber tunggal maks 0,65 jadi hanya lolos bila semua komponen sempurna, frekuensi turun drastis; populasi berubah, RESET sampel wajib, jangan campur sampel gerbang 0,5`);
   startFeeClaimStream(onFeeClaim);
   startMiniApp(() => state, resetData);
   // Dua jalur terserialisasi masing-masing: sesama kandidat dan

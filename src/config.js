@@ -48,7 +48,17 @@ export const CONFIG = {
                                  // totalHolders (termasuk saldo nol) — BUKAN holder aktif
   minNetBuyerRatio: 0.2,         // [Degen] (buys-sells)/(buys+sells) 1 jam
   prescoreMin: 35,               // [Degen] ambang; rumus prescore kita sendiri [Kita]
-  momentumMin: 0.5,              // [Degen] ambang 0,5; skor kita aturan terukur, bukan ML
+  // Gerbang momentum dinaikkan 0,5 [Degen] -> 0,65 [Kita] 16 Des 2026
+  // atas perintah user ("ambil momentum tinggi") sesudah observasi
+  // 100 trade: kelompok tinggi >=0,65 n=11 expectancy +17,35% WR 82%,
+  // rendah n=89 -15,62%. Konsekuensi struktural: skor maks sumber
+  // tunggal tanpa fee claim tepat 0,65 (overlap 0,15 + pcM5 0,15 +
+  // pcH1 0,10 + buyRatio 0,15 + volume 0,10), jadi sumber tunggal
+  // hanya lolos bila SEMUA komponen sempurna; overlap/fee claim jauh
+  // lebih mudah mencapai 0,65. Frekuensi trade turun drastis (dari
+  // sampel itu hanya 11/100 trade yang akan lolos). Populasi berubah:
+  // RESET sampel wajib, jangan campur sampel gerbang 0,5.
+  momentumMin: 0.65,             // [Kita] kelompok tinggi shadow; skor aturan kita, bukan ML
 
   tpPct: 50,                     // [Degen]
   slPct: -20,                    // [Degen]
