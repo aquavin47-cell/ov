@@ -13,7 +13,16 @@ export const CONFIG = {
   // PAPER dipaksa di kode. Tidak ada mode live dan tidak ada jalur
   // eksekusi nyata di repo ini. Private key Ed25519 GMGN (signing API
   // read-only) bukan kunci wallet dan tidak bisa menandatangani swap.
-  paperBalanceSol: 0.5,          // [Kita] pola modal paper bot kita sebelumnya
+  // Modal paper dinaikkan 0,5 -> 5 SOL 16 Des 2026 atas perintah
+  // user ("tambah saldo paper biar jalan terus") saat saldo tersisa
+  // 0,1164 SOL: size 0,05 maks 3 posisi membuat gerbang saldo bisa
+  // menghentikan sampel sebelum observasi 100 trade. State lama di
+  // VPS menerima top-up satu kali +4,5 SOL tercatat (bukan PnL,
+  // tanpa reset sampel); state baru/reset langsung mulai 5 SOL.
+  // Size/filter/exit tidak berubah.
+  paperBalanceSol: 5,            // [Kita]
+  paperTopUpId: '2026-12-16-modal-paper-5sol',
+  paperTopUpSol: 4.5,            // [Kita] 0,5 modal lama + 4,5 = 5 SOL
   sizeSol: 0.05,                 // [Degen]
   maxPositions: 3,               // [Degen]
   // Batas rugi harian (dulu 0,15 SOL [Kita]) DIHAPUS 16 Des 2026 atas

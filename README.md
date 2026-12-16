@@ -106,7 +106,7 @@ tidak dihitung `holder_tidak_terukur` di corong.
 | Fee claim min | 2 SOL | bawaan kode Kaiser.charon |
 | Overlap | komponen skor terbesar | desain Charon |
 | Biaya sisa quote | 1% round-trip | buatan kita: fee jaringan/priority + deviasi eksekusi; fee pool/impact/router sudah di amount quote, biaya model lama 2% tidak dikurangkan lagi |
-| Modal paper / cooldown | 0,5 SOL / 30 menit | buatan kita |
+| Modal paper / cooldown | 5 SOL / 30 menit | buatan kita; modal dinaikkan dari 0,5 SOL 16 Des 2026 atas perintah user, state lama menerima top-up satu kali +4,5 SOL tercatat (bukan PnL) tanpa reset |
 | Batas rugi harian | tidak ada | dihapus 16 Des 2026 atas perintah user sesudah trade berhenti di PnL hari itu -0,1657 SOL; populasi trade berubah, sampel sebelum/sesudah penghapusan tidak dicampur tanpa label |
 | Jendela overlap | 30 menit | buatan kita |
 
@@ -165,6 +165,27 @@ Tanpa dependensi npm. Node >= 20 (WebSocket dan fetch bawaan).
 State di `data/state.json` (atomik), jurnal sinyal/order di
 `data/overlap.jsonl`. Harga observasi posisi dicek tiap 10 detik via
 DexScreener sebagai pemicu exit; fill-nya quote Jupiter.
+
+## Modal paper 5 SOL dan top-up satu kali (16 Des 2026)
+
+Atas perintah user ("tambah saldo paper biar jalan terus") saat saldo
+tersisa 0,1164 SOL (PnL -0,3836 SOL, 69 trade tertutup, 2 terbuka),
+modal paper dinaikkan **0,5 -> 5 SOL** supaya gerbang saldo
+(`saldo - eksposur < size 0,05 SOL`) tidak menghentikan sampel.
+Size 0,05 SOL, maks 3 posisi, filter, dan exit tidak berubah.
+
+State lama yang sudah berjalan menerima **top-up satu kali +4,5 SOL**
+saat bot start sesudah deploy: saldo bertambah (mis. 0,1164 ->
+4,6164 SOL), tercatat di state (`paperTopUps`, id
+`2026-12-16-modal-paper-5sol`), jurnal (`paper_top_up`), log
+startup, dan keterangan Mini App terpisah dari PnL. Idempoten:
+restart berikutnya tidak menambah lagi. Top-up **bukan PnL dan
+bukan trade**: `realizedPnlSol`, trade tertutup/terbuka, dan
+expectancy tidak disentuh, jadi **reset sampel tidak perlu** dan
+sampel yang berjalan lanjut. State baru/reset langsung mulai
+5 SOL. Catatan populasi: sesudah top-up gerbang saldo praktis
+tidak lagi mengikat, jadi trade sesudahnya tidak disaring saldo
+seperti ujung sampel modal 0,5 SOL.
 
 ## Poll posisi dan basis pemicu exit (perbaikan 16 Des 2026)
 

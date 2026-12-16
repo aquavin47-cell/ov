@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 import { evaluate, momentumScore, filterReasons, needsHolderMeasurement } from '../src/scoring.js';
-import { freshState, openPosition, exitDecision, triggerPct, closePosition, openBlockReason, stats, assessPrice, sanitizeState, isCorruptClosed, quoteStats, normalizeState } from '../src/paper.js';
+import { freshState, applyPaperTopUp, openPosition, exitDecision, triggerPct, closePosition, openBlockReason, stats, assessPrice, sanitizeState, isCorruptClosed, quoteStats, normalizeState } from '../src/paper.js';
 import { parseDistFees, base58, createFeeClaimDeduper, feeClaimKey, gtPoolEnrichment, mergeEnrichment, fetchDiscovery, parseHoldersProxy, holdersProxy, selectPair, KNOWN_QUOTES, parseRugcheckSecurity, rugcheckSecurity, parseOhlcvHigh, poolHighUsd, gtRateStats, _resetGtRateForTest, GT_LIMITS, enrich, startFeeClaimStream, jupiterTokenEnrichment, jupiterTrendingStats, _resetJupiterTrendingForTest } from '../src/sources.js';
 import { readiness } from '../src/readiness.js';
 import { publicState, summaryText, funnelText, jupiterText, shadowText, escapeHtml, MINIAPP_PAGE } from '../src/miniapp.js';
@@ -147,7 +147,7 @@ check('close PnL dari proceeds quote, biaya sisa 1% bukan dobel 2%', () => {
     quoteExit(0.055, good.priceUsd * 1.10));
   assert.ok(Math.abs(closed.grossPct - 10) < 1e-9);
   assert.ok(Math.abs(closed.netPct - 9) < 1e-9); // gross - biaya sisa 1%
-  assert.ok(Math.abs(s.balanceSol - (0.5 + 0.05 * 0.09)) < 1e-9);
+  assert.ok(Math.abs(s.balanceSol - (5 + 0.05 * 0.09)) < 1e-9); // modal paper 5 SOL
   assert.equal(closed.fillMode, 'jupiter_quote');
   assert.equal(isCorruptClosed(closed), false);
 });
@@ -941,9 +941,59 @@ check('audit: normalizeState menambal state rusak/versi lama', () => {
   assert.equal(s.feed.polls, 7);
   assert.equal(s.feed.feeClaims, 0);
   assert.equal(s.feed.jupiter.checks, 0);
+  // Saldo rusak: NaN sampai sanitize menghitung ulang dari modal
+  // lama 0,5 + PnL 0 (bukan modal baru 5, top-up belum diterapkan).
+  assert.ok(Number.isNaN(s.balanceSol));
+  assert.equal(s.paperCapitalSol, null);
+  assert.deepEqual(s.paperTopUps, []);
+  sanitizeState(s);
   assert.equal(s.balanceSol, 0.5);
-  assert.equal(normalizeState(null).balanceSol, 0.5);
+  assert.equal(normalizeState(null).balanceSol, 5); // state baru modal 5 SOL
   assert.equal(normalizeState([1, 2]).closed.length, 0);
+});
+check('top-up modal paper satu kali ke state lama tanpa reset/PnL dobel', () => {
+  // Persis state VPS 16 Des 2026 11:03 WIB: saldo 0,1164 SOL,
+  // PnL -0,3836 SOL, 2 posisi terbuka (eksposur 0,1 SOL) sehingga
+  // gerbang saldo memblokir posisi ketiga.
+  const now = Date.now();
+  const s = normalizeState({
+    balanceSol: 0.1164, realizedPnlSol: -0.3836, pnlTodaySol: -0.3836,
+    tradesToday: 71, signalsToday: 2282,
+    open: [
+      { id: 'o1', mint: 'MintA', entryPriceUsd: 1, lastPriceUsd: 1, sizeSol: 0.05, openedAt: now },
+      { id: 'o2', mint: 'MintB', entryPriceUsd: 1, lastPriceUsd: 1, sizeSol: 0.05, openedAt: now },
+    ],
+    closed: [{ id: 'c1', mint: 'MintC', netPct: -20, pnlSol: -0.01, closedAt: now }],
+    signals: [], feed: {},
+  });
+  sanitizeState(s);
+  assert.equal(openBlockReason(s, 'MintBaru', now), 'saldo_tidak_cukup');
+  const rec = applyPaperTopUp(s, undefined, now);
+  assert.ok(rec);
+  assert.equal(rec.amountSol, 4.5);
+  assert.ok(Math.abs(s.balanceSol - 4.6164) < 1e-9); // 0,1164 + 4,5
+  assert.equal(s.paperCapitalSol, 5);
+  assert.equal(s.realizedPnlSol, -0.3836); // top-up bukan PnL
+  assert.equal(s.closed.length, 1); // sampel tidak direset
+  assert.equal(s.open.length, 2);
+  assert.equal(openBlockReason(s, 'MintBaru', now), null); // jalan terus
+  // Restart berikutnya: penanda idempoten, tidak menambah lagi.
+  const s2 = normalizeState(JSON.parse(JSON.stringify(s)));
+  sanitizeState(s2);
+  assert.equal(applyPaperTopUp(s2, undefined, now + 1000), null);
+  assert.ok(Math.abs(s2.balanceSol - 4.6164) < 1e-9);
+  assert.equal(s2.paperTopUps.length, 1);
+  // State baru/reset sudah modal 5: top-up tidak diterapkan.
+  const fresh = freshState();
+  assert.equal(fresh.balanceSol, 5);
+  assert.equal(applyPaperTopUp(fresh, undefined, now), null);
+  assert.equal(fresh.balanceSol, 5);
+  // Ringkasan memisahkan modal/top-up dari PnL.
+  const summary = summaryText(s, now);
+  assert.ok(summary.includes('modal paper 5,0000 SOL'));
+  assert.ok(summary.includes('top-up paper +4,5000 SOL tercatat, bukan PnL'));
+  assert.ok(summary.includes('PnL total -0,3836 SOL'));
+  assert.equal(publicState(s, now).paperCapitalSol, 5);
 });
 {
   // Satu endpoint discovery gagal: sumber lain tetap dipakai.

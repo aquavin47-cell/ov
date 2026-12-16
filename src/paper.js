@@ -14,6 +14,17 @@ export function wibDay(ts = Date.now()) {
 export function freshState(cfg = CONFIG) {
   return {
     balanceSol: cfg.paperBalanceSol,
+    // Modal paper dipisah dari PnL: saldo = modal + PnL terealisasi.
+    // State baru/reset sudah mulai di modal penuh, jadi top-up
+    // tercatat sebagai termasuk modal awal dan tidak boleh
+    // diterapkan lagi saat restart.
+    paperCapitalSol: cfg.paperBalanceSol,
+    paperTopUps: cfg.paperTopUpId ? [{
+      id: cfg.paperTopUpId,
+      amountSol: cfg.paperTopUpSol,
+      appliedAt: null,
+      includedInInitialBalance: true,
+    }] : [],
     realizedPnlSol: 0,
     open: [], closed: [], signals: [],
     day: wibDay(), pnlTodaySol: 0, tradesToday: 0, signalsToday: 0,
@@ -31,6 +42,44 @@ export function rollDay(state, ts = Date.now()) {
     state.day = d; state.pnlTodaySol = 0; state.tradesToday = 0; state.signalsToday = 0;
   }
   return state;
+}
+
+// Top-up modal paper satu kali untuk state lama yang sudah berjalan
+// (16 Des 2026: +4,5 SOL, modal 0,5 -> 5 SOL atas perintah user).
+// Idempoten lewat id top-up di state: restart berikutnya tidak
+// menambah lagi. Top-up bukan PnL dan bukan trade: realizedPnlSol,
+// closed, open, dan expectancy tidak disentuh, jadi sampel yang
+// sedang berjalan lanjut tanpa reset. Mengembalikan catatan top-up
+// bila baru diterapkan, null bila sudah pernah.
+export function applyPaperTopUp(state, cfg = CONFIG, ts = Date.now()) {
+  if (!cfg.paperTopUpId || !(cfg.paperTopUpSol > 0)) return null;
+  if (!Array.isArray(state.paperTopUps)) state.paperTopUps = [];
+  if (state.paperTopUps.some(t => t?.id === cfg.paperTopUpId)) return null;
+  const realized = Number.isFinite(state.realizedPnlSol) ? state.realizedPnlSol : 0;
+  // Modal lama: field eksplisit bila ada, selain itu tersirat dari
+  // saldo - PnL (state VPS 0,1164 - (-0,3836) = 0,5), selain itu
+  // modal awal lama dari config.
+  const capitalBefore = Number.isFinite(state.paperCapitalSol)
+    ? state.paperCapitalSol
+    : (Number.isFinite(state.balanceSol)
+      ? state.balanceSol - realized
+      : cfg.paperBalanceSol - cfg.paperTopUpSol);
+  const balanceBefore = Number.isFinite(state.balanceSol)
+    ? state.balanceSol
+    : capitalBefore + realized;
+  state.paperCapitalSol = capitalBefore + cfg.paperTopUpSol;
+  state.balanceSol = balanceBefore + cfg.paperTopUpSol;
+  const record = {
+    id: cfg.paperTopUpId,
+    amountSol: cfg.paperTopUpSol,
+    appliedAt: ts,
+    balanceBeforeSol: balanceBefore,
+    balanceAfterSol: state.balanceSol,
+    paperCapitalSol: state.paperCapitalSol,
+    realizedPnlSolAtTopUp: realized,
+  };
+  state.paperTopUps.push(record);
+  return record;
 }
 
 // Alasan tidak membuka posisi (null = boleh). Urutan: risiko dulu.
@@ -303,7 +352,13 @@ export function sanitizeState(state, cfg = CONFIG) {
     state.realizedPnlSol = valid.reduce((a, p) => a + (p.pnlSol || 0), 0);
   }
   if (!Number.isFinite(state.balanceSol)) {
-    state.balanceSol = cfg.paperBalanceSol + state.realizedPnlSol;
+    // Basis modal: field eksplisit sesudah top-up, atau modal awal
+    // lama (5 - 4,5 = 0,5) untuk state sebelum top-up diterapkan.
+    // Memakai modal baru di sini akan menghitung top-up dua kali.
+    const capital = Number.isFinite(state.paperCapitalSol)
+      ? state.paperCapitalSol
+      : cfg.paperBalanceSol - (cfg.paperTopUpSol || 0);
+    state.balanceSol = capital + state.realizedPnlSol;
   }
   rollDay(state);
   state.pnlTodaySol = valid
@@ -349,9 +404,20 @@ export function normalizeState(raw, cfg = CONFIG) {
   state.open = state.open.filter(p => p && typeof p === 'object' && p.mint && p.entryPriceUsd > 0);
   state.closed = state.closed.filter(p => p && typeof p === 'object');
   state.signals = state.signals.filter(p => p && typeof p === 'object');
-  for (const k of ['balanceSol', 'realizedPnlSol', 'pnlTodaySol', 'tradesToday', 'signalsToday']) {
+  for (const k of ['realizedPnlSol', 'pnlTodaySol', 'tradesToday', 'signalsToday']) {
     if (!Number.isFinite(state[k])) state[k] = fresh[k];
   }
+  // Saldo rusak dibiarkan NaN untuk dihitung ulang sanitizeState
+  // dari modal + PnL; mengisinya modal baru di sini menghapus PnL
+  // lama dan menghitung top-up dua kali pada state lama.
+  if (!Number.isFinite(state.balanceSol)) state.balanceSol = NaN;
+  // State lama tidak punya field modal/top-up: jangan warisi default
+  // state baru (modal 5 + penanda top-up), karena top-up satu kali
+  // justru harus diterapkan ke state lama itu.
+  state.paperCapitalSol = Number.isFinite(raw.paperCapitalSol) ? raw.paperCapitalSol : null;
+  state.paperTopUps = Array.isArray(raw.paperTopUps)
+    ? raw.paperTopUps.filter(t => t && typeof t === 'object' && typeof t.id === 'string')
+    : [];
   if (typeof state.day !== 'string') state.day = fresh.day;
   const feed = (raw.feed && typeof raw.feed === 'object') ? raw.feed : {};
   state.feed = { ...fresh.feed, ...feed };

@@ -5,7 +5,7 @@ import { CONFIG } from './config.js';
 import { fetchDiscovery, enrich, rugcheckSecurity, poolHighUsd, gtRateStats, startFeeClaimStream } from './sources.js';
 import { buildShadowLabel } from './shadow.js';
 import { evaluate, needsHolderMeasurement } from './scoring.js';
-import { freshState, rollDay, openBlockReason, openPosition, exitDecision, closePosition, assessPrice, sanitizeState, normalizeState } from './paper.js';
+import { freshState, rollDay, applyPaperTopUp, openBlockReason, openPosition, exitDecision, closePosition, assessPrice, sanitizeState, normalizeState } from './paper.js';
 import { createCycleRunner } from './scheduler.js';
 import { startMiniApp, funnelText } from './miniapp.js';
 import { jupiterQuoteCheck, SOL_MINT } from './jupiter.js';
@@ -49,7 +49,8 @@ function save() {
     mkdirSync(dirname(STATE_PATH), { recursive: true });
     writeFileSync(`${STATE_PATH}.tmp`, JSON.stringify(state));
     renameSync(`${STATE_PATH}.tmp`, STATE_PATH);
-  } catch (e) { log('[state] gagal simpan (bot lanjut):', e.message); }
+    return true;
+  } catch (e) { log('[state] gagal simpan (bot lanjut):', e.message); return false; }
 }
 // Quote Jupiter adalah fill paper: entry gagal = posisi tidak
 // dibuka; exit gagal = posisi tetap terbuka dan di-retry poll
@@ -575,7 +576,17 @@ const mode = process.argv[2];
 if (mode === '--demo') { await demo(); }
 else if (mode === '--smoke') { await smoke(); }
 else {
-  log(`[overlap] PAPER dipaksa, tanpa jalur live. MC $${CONFIG.mcMinUsd}-${CONFIG.mcMaxUsd}, umur <=${CONFIG.maxAgeMin}m, size ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions} posisi, TP +${CONFIG.tpPct}% SL ${CONFIG.slPct}% trailing +${CONFIG.trailingActivatePct}%/${CONFIG.trailingTrailPct}% hold maks ${CONFIG.maxHoldMin}m; batas rugi harian DIHAPUS atas perintah user 16 Des 2026, populasi trade berubah, jangan campur sampel sebelum/sesudah tanpa label`);
+  // Top-up modal paper satu kali untuk state lama (+4,5 SOL, modal
+  // 0,5 -> 5 SOL, perintah user 16 Des 2026): saldo bertambah tanpa
+  // reset sampel dan tanpa mengubah PnL/expectancy. Disimpan dulu
+  // supaya penanda idempotennya persisten sebelum poll jalan;
+  // jurnal hanya sesudah simpan berhasil.
+  const paperTopUp = applyPaperTopUp(state);
+  if (paperTopUp) {
+    if (save()) journal({ type: 'paper_top_up', ...paperTopUp });
+    log(`[overlap] top-up modal paper +${paperTopUp.amountSol} SOL tercatat satu kali (bukan PnL): saldo ${paperTopUp.balanceBeforeSol.toFixed(4)} -> ${paperTopUp.balanceAfterSol.toFixed(4)} SOL, modal paper ${paperTopUp.paperCapitalSol} SOL, sampel lanjut tanpa reset`);
+  }
+  log(`[overlap] PAPER dipaksa, tanpa jalur live. MC $${CONFIG.mcMinUsd}-${CONFIG.mcMaxUsd}, umur <=${CONFIG.maxAgeMin}m, modal paper ${CONFIG.paperBalanceSol} SOL, size ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions} posisi, TP +${CONFIG.tpPct}% SL ${CONFIG.slPct}% trailing +${CONFIG.trailingActivatePct}%/${CONFIG.trailingTrailPct}% hold maks ${CONFIG.maxHoldMin}m; batas rugi harian DIHAPUS atas perintah user 16 Des 2026, populasi trade berubah, jangan campur sampel sebelum/sesudah tanpa label`);
   const gmgnBoot = gmgnStatus();
   log(gmgnBoot.enabled
     ? `[gmgn] trenches completed AKTIF sebagai sumber utama trenches_gmgn menggantikan trending_gecko; ${gmgnServerFilterText()}; flow 1jam/prescore/momentum tetap disaring lokal; label keamanan GMGN shadow saja bukan gerbang; universe trenches_gmgn_filter_degen berubah, RESET sampel wajib, jangan campur sampel trenches tanpa filter server`

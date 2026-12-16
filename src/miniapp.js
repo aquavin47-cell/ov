@@ -74,9 +74,16 @@ export function shadowText(state) {
 export function summaryText(state, ts = Date.now()) {
   const s = stats(state);
   const when = new Date(ts).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  // Modal dan top-up ditampilkan terpisah dari PnL supaya saldo yang
+  // naik karena top-up tidak dibaca sebagai profit.
+  const capital = Number.isFinite(state.paperCapitalSol) ? state.paperCapitalSol : CONFIG.paperBalanceSol;
+  const appliedTopUps = (state.paperTopUps || []).filter(t => t.appliedAt);
+  const topUpText = appliedTopUps.length
+    ? ` · top-up paper ${appliedTopUps.map(t => `+${fmt(t.amountSol)} SOL`).join(', ')} tercatat, bukan PnL`
+    : '';
   return [
     `Overlap PAPER — ${when} WIB`,
-    `Saldo paper: ${fmt(state.balanceSol)} SOL · PnL total ${fmt(state.realizedPnlSol)} SOL · hari ini ${fmt(state.pnlTodaySol)} SOL (${state.tradesToday} trade)`,
+    `Saldo paper: ${fmt(state.balanceSol)} SOL · modal paper ${fmt(capital)} SOL${topUpText} · PnL total ${fmt(state.realizedPnlSol)} SOL · hari ini ${fmt(state.pnlTodaySol)} SOL (${state.tradesToday} trade)`,
     `Trade tertutup: ${s.closed} (menang ${s.wins} / kalah ${s.losses}) · WR ${s.wr == null ? '–' : fmt(s.wr, 1) + '%'}${s.corrupt ? ` · ${s.corrupt} trade KORUP dikarantina, tidak dihitung` : ''}`,
     `Expectancy: ${pct(s.expectancyPct)}/trade · ${s.expectancySol == null ? '–' : fmt(s.expectancySol) + ' SOL/trade'} · median ${pct(s.medianPct)}`,
     `Posisi terbuka: ${state.open.length} · sinyal hari ini: ${state.signalsToday}`,
@@ -93,6 +100,7 @@ export function publicState(state, ts = Date.now()) {
   return {
     mode: 'PAPER', updatedAt: ts,
     balanceSol: state.balanceSol, realizedPnlSol: state.realizedPnlSol,
+    paperCapitalSol: state.paperCapitalSol ?? null, paperTopUps: state.paperTopUps || [],
     pnlTodaySol: state.pnlTodaySol, tradesToday: state.tradesToday,
     signalsToday: state.signalsToday, lastResetAt: state.lastResetAt,
     feed: state.feed, stats: s, readiness: readiness(state),
