@@ -1,1 +1,16 @@
-{"description": "Bot paper ala Charon Degen dengan sumber sinyal sendiri dan transparan — PAPER dipaksa, tidak ada jalur live/wallet; private key GMGN hanya signing API read-only.", "engines": {"node": ">=20"}, "name": "overlap-paper", "private": true, "scripts": {"demo": "node src/index.js --demo", "smoke": "node src/index.js --smoke", "start": "node src/index.js", "test": "node test/run.js && node src/index.js --demo"}, "type": "module", "version": "0.1.0"}
+{
+  "description": "Bot paper pullback token tua GMGN \u2014 PAPER dipaksa, tanpa jalur live/wallet.",
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "overlap-paper",
+  "private": true,
+  "scripts": {
+    "demo": "node src/index.js --demo",
+    "smoke": "node src/index.js --smoke",
+    "start": "node src/index.js",
+    "test": "node test/run.js && node src/index.js --demo"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

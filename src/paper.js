@@ -30,7 +30,7 @@ export function freshState(cfg = CONFIG) {
     day: wibDay(), pnlTodaySol: 0, tradesToday: 0, signalsToday: 0,
     lastResetAt: null,
     feed: {
-      feeClaims: 0, polls: 0, lastPollAt: null, lastError: null, lastFunnel: null,
+      polls: 0, lastPollAt: null, lastError: null, lastFunnel: null,
       jupiter: { checks: 0, ok: 0, failed: 0, lastCheckAt: null, lastError: null },
     },
   };
@@ -139,7 +139,7 @@ export function openPosition(state, c, ev, ts = Date.now(), cfg = CONFIG) {
     // dicatat saja, tidak dibaca gerbang/exit/PnL mana pun. Trade
     // tertutup mewarisinya lewat spread posisi di closePosition.
     shadow: c.shadow ? JSON.parse(JSON.stringify(c.shadow)) : null,
-    prescore: ev.prescore, momentum: ev.momentum.score, momentumParts: ev.momentum.parts,
+    depthPct: ev.depthPct ?? null, support: ev.support ?? null, security: c.security ?? null,
     peakPct: 0, trailingArmed: false,
   };
   state.open.push(pos);
