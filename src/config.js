@@ -18,6 +18,18 @@ export const CONFIG = {
   maxTop10Rate: 0.32, // top10 holders <= 32%
   maxDevRate: 0.05, // dev holding <= 5% (dev_team_hold_rate GMGN)
   maxBundlerRate: 0.15, // bundlers <= 15% (bundler_rate GMGN)
+  // Trigger buy [User], semua harus terpenuhi sesudah lolos filter:
+  minVolume15mUsd: 6000, // volume 15 menit >= $6.000 (kline 1m GMGN, amount USD)
+  maxDrop10mPct: 12, // harga tidak turun lebih dari 12% dalam 10 menit terakhir
+  // Aktivitas beli masih berjalan [Kita, definisi dari data terlihat]:
+  // kline GMGN tidak memberi buys/sells per candle, jadi dipakai proksi
+  // volume terarah 5 menit terakhir: amount >0 di >=3 dari 5 candle 1m
+  // terakhir, amount candle hijau (close>=open) >= amount candle merah,
+  // dan candle terakhir berumur <=2 menit dengan amount >0. Ini proksi
+  // tekanan beli, bukan hitungan buy sebenarnya.
+  buyActivityWindowMin: 5,
+  buyActivityMinActiveMin: 3,
+  maxTriggerChecksPerCycle: 5, // [Kita] cap kline trigger/cycle (bobot 2)
   // Exit [User]:
   tp1Multiple: 1.35, tp1Fraction: 0.5, // TP1 +35% jual 50% posisi awal
   tp2Multiple: 1.7, tp2Fraction: 0.3, // TP2 +70% jual 30% posisi awal

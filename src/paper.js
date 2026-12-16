@@ -7,12 +7,12 @@ import { CONFIG } from './config.js';
 
 export function freshState() {
   return {
-    version: 'filter-mc100k-1', balanceSol: CONFIG.paperBalanceSol,
+    version: 'filter-mc100k-2', balanceSol: CONFIG.paperBalanceSol,
     paperCapitalSol: CONFIG.paperBalanceSol, realizedPnlSol: 0,
     pnlTodaySol: 0, tradesToday: 0, signalsToday: 0, dayKey: dayKey(),
     open: [], closed: [], signals: [], seenMints: {}, rejectCache: {},
     feed: {
-      gmgn: { rankRequests: 0, rateLimited: 0, seen: 0, lastError: null, cooldownRemainingSec: 0 },
+      gmgn: { rankRequests: 0, klineRequests: 0, rateLimited: 0, seen: 0, lastError: null, cooldownRemainingSec: 0 },
       jupiter: { checks: 0, ok: 0, failed: 0, lastError: null },
       lastCycleAt: null, lastFunnel: null, lastError: null,
     },
@@ -32,7 +32,7 @@ export function normalizeState(raw) {
   return { ...s, ...raw, feed: { ...s.feed, ...(raw.feed || {}) } };
 }
 let seq = 0;
-export function openPosition(state, { candidate, entryQuote, reason = null, now = Date.now() }) {
+export function openPosition(state, { candidate, entryQuote, reason = null, trigger = null, now = Date.now() }) {
   if (state.open.some(p => p.mint === candidate.mint)) return null;
   if (state.open.length >= CONFIG.maxPositions) return null;
   if (state.balanceSol < CONFIG.sizeSol) return null;
@@ -44,7 +44,7 @@ export function openPosition(state, { candidate, entryQuote, reason = null, now 
       holderCountGmgn: candidate.holderCountGmgn,
       top10Rate: candidate.top10Rate, devRate: candidate.devRate,
       bundlerRate: candidate.bundlerRate, volume1hUsd: candidate.volume1hUsd,
-      createdAt: candidate.createdAt, reason,
+      createdAt: candidate.createdAt, reason, trigger,
     },
     entryQuote: {
       tokenAmount: entryQuote.tokenAmount, tokenAmountRaw: entryQuote.tokenAmountRaw,

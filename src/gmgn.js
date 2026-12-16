@@ -60,7 +60,7 @@ export function gmgnStatus(env = process.env, opts = {}) {
 }
 
 const state = { cooldownUntil: 0, backoffMs: 2 * 60_000 };
-const stats = { rankRequests: 0, rateLimited: 0, seen: 0, lastError: null };
+const stats = { rankRequests: 0, klineRequests: 0, rateLimited: 0, seen: 0, lastError: null };
 export function gmgnStats(now = Date.now()) {
   return { ...stats, cooldownRemainingSec: Math.max(0, Math.ceil((state.cooldownUntil - now) / 1000)) };
 }
@@ -198,5 +198,65 @@ export async function fetchRank(now = Date.now(), opts = {}) {
     meta.error = e.message; stats.lastError = e.message;
     meta.cooldownSec = Math.max(0, Math.ceil((state.cooldownUntil - now) / 1000));
     return { candidates: [], meta };
+  }
+}
+
+// Trigger buy dari kline 1m GMGN. amount = volume USD per candle
+// (field volume = jumlah token, tidak dipakai). from/to token_kline
+// Unix MILIDETIK (pelajaran ov pullback). Candle kosong mungkin tidak
+// dikembalikan GMGN: menit tanpa candle dihitung tidak aktif.
+export function parseTrigger(payload, now = Date.now(), cfg = CONFIG) {
+  const rows = payload?.data?.list || payload?.data?.data?.list || payload?.data || [];
+  if (!Array.isArray(rows) || !rows.length) return null;
+  const candles = [];
+  for (const r of rows) {
+    const rawTime = Number(r.time);
+    const amount = numOrNull(r.amount);
+    const open = numOrNull(r.open), close = numOrNull(r.close);
+    if (!Number.isFinite(rawTime) || rawTime <= 0 || amount == null || open == null || close == null || open <= 0 || close <= 0) continue;
+    const tMs = rawTime > 1e12 ? rawTime : rawTime * 1000;
+    if (tMs > now + 60_000) continue;
+    candles.push({ tMs, amount, open, close });
+  }
+  if (!candles.length) return null;
+  candles.sort((a, b) => a.tMs - b.tMs);
+  const latest = candles[candles.length - 1];
+  const volume15mUsd = candles.filter(c => c.tMs > now - 15 * 60_000).reduce((a, c) => a + c.amount, 0);
+  // Harga 10 menit lalu: open candle terakhir yang mulai <= now-10mnt,
+  // harus dalam jendela 12 menit supaya tidak memakai harga basi.
+  const ref = [...candles].reverse().find(c => c.tMs <= now - 10 * 60_000 && c.tMs > now - 12 * 60_000);
+  const priceChange10mPct = ref ? (latest.close / ref.open - 1) * 100 : null;
+  const win = candles.filter(c => c.tMs > now - cfg.buyActivityWindowMin * 60_000);
+  const activeMin = win.filter(c => c.amount > 0).length;
+  const upAmountUsd = win.filter(c => c.close >= c.open).reduce((a, c) => a + c.amount, 0);
+  const downAmountUsd = win.filter(c => c.close < c.open).reduce((a, c) => a + c.amount, 0);
+  const latestAgeSec = Math.round((now - latest.tMs) / 1000);
+  const metrics = { volume15mUsd, priceChange10mPct, activeMin, upAmountUsd, downAmountUsd, latestAgeSec, latestAmountUsd: latest.amount };
+  const reasons = [];
+  if (volume15mUsd < cfg.minVolume15mUsd) reasons.push('volume15m_<$6k');
+  if (priceChange10mPct == null) reasons.push('harga10m_tidak_terukur');
+  else if (priceChange10mPct < -cfg.maxDrop10mPct) reasons.push('harga_turun_>12%_10m');
+  if (latestAgeSec > 120 || latest.amount <= 0 || activeMin < cfg.buyActivityMinActiveMin || upAmountUsd < downAmountUsd) {
+    reasons.push('aktivitas_beli_berhenti');
+  }
+  return { ok: reasons.length === 0, reasons, metrics };
+}
+let lastKlineAt = 0;
+export async function fetchTrigger(mint, now = Date.now(), opts = {}) {
+  const env = opts.env ?? process.env;
+  if (!gmgnStatus(env, opts).enabled || now < state.cooldownUntil) return null;
+  const waitMs = Math.max(0, lastKlineAt + 500 - now);
+  if (waitMs > 0 && !opts.noPacing) await new Promise(r => setTimeout(r, waitMs));
+  lastKlineAt = Date.now();
+  try {
+    stats.klineRequests += 1;
+    const payload = await gmgnRequest('/v1/market/token_kline', {
+      params: { chain: 'sol', address: mint, resolution: '1m', from: now - 16 * 60_000, to: now },
+      env, now: Date.now(), fetchImpl: opts.fetchImpl || globalThis.fetch, uuid: opts.uuid,
+    });
+    return parseTrigger(payload, now);
+  } catch (e) {
+    noteCooldown(e, Date.now()); stats.lastError = e.message;
+    return null;
   }
 }

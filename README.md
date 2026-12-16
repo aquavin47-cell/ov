@@ -13,6 +13,10 @@ live, yang tidak dibangun di sini.
 - Dev holding <= 5%
 - Bundlers <= 15%
 - Field tidak terukur ditolak, bukan dianggap lolos.
+- Trigger buy [User], semua harus terpenuhi sesudah lolos filter:
+  volume 15 menit >= $6.000, harga tidak turun lebih dari 12% dalam
+  10 menit terakhir, dan aktivitas beli masih berjalan bukan hanya
+  sisa volume.
 - Entry paper 0,05 SOL (saran size user 0,03-0,05), maksimal 3
   posisi [Kita, dipertahankan], satu per mint.
 - Exit: TP1 +35% jual 50%, TP2 +70% jual 30%, SL -22%.
@@ -29,10 +33,20 @@ CA, MC, liquidity, age, top10, alasan singkat, size, dan exit plan.
   filter user dari field rank (`market_cap`, `liquidity`,
   `creation_timestamp`, `top_10_holder_rate`, `dev_team_hold_rate`,
   `bundler_rate`).
-- Tidak ada trigger tambahan di luar filter: token lolos filter
-  dibuka sebagai posisi paper bila posisi belum penuh dan quote
-  entry Jupiter sah, urut volume 1h terbesar. Mint yang pernah
-  entry tidak di-entry ulang; mint ditolak di-cache 5 menit.
+- Trigger diukur dari kline 1m GMGN (amount = volume USD, maks 5
+  cek/cycle, pacing 500ms): volume15m = jumlah amount 15 candle
+  terakhir; perubahan harga 10mnt = close candle terakhir vs open
+  candle ~10 menit lalu; aktivitas beli [Kita, definisi dari data
+  terlihat] = proksi volume terarah 5 menit terakhir, karena kline
+  GMGN tidak memberi buys/sells per candle: amount >0 di >=3 dari 5
+  candle 1m terakhir, amount candle hijau (close>=open) >= amount
+  candle merah, candle terakhir berumur <=2 menit dengan amount >0.
+  Ini proksi tekanan beli, bukan hitungan buy sebenarnya. Trigger
+  tidak terukur ditolak; tolak trigger di-cache 1 menit, tolak
+  filter 5 menit.
+- Token lolos filter+trigger dibuka sebagai posisi paper bila posisi
+  belum penuh dan quote entry Jupiter sah, urut volume 1h terbesar.
+  Mint yang pernah entry tidak di-entry ulang.
 - Holder count GMGN hanya label, bukan gerbang (filter user tidak
   memuat holders). Holders aktif balance>0 tidak dipakai di play ini.
 - Fill paper quote Jupiter entry/exit (key `JUPITER_API_KEY` di
@@ -60,9 +74,9 @@ ketik RESET. Sampel trenches tidak dicampur; state definisi lama
 dibuang otomatis saat start, reset Mini App tetap wajib.
 
 Frekuensi jujur: universe rank 1h MC $100k-1,5M liquidity >=$50k
-jauh lebih besar dari trenches fresh, jadi kandidat lolos filter
-kemungkinan jauh lebih sering dan 3 posisi bisa terisi cepat;
-pergantian posisi sesudah itu dibatasi exit TP/SL/time-stop 12 jam
-dan aturan satu entry per mint. Angka pastinya hanya terbaca dari
-funnel Mini App/log sesudah deploy, bukan dijanjikan di sini.
+jauh lebih besar dari trenches fresh, tetapi trigger volume15m,
+harga10m, dan aktivitas beli menyaringnya lagi; seberapa sering
+ketiganya terpenuhi bersama hanya terbaca dari funnel Mini App/log
+sesudah deploy, bukan dijanjikan di sini. Pergantian posisi dibatasi
+exit TP/SL/time-stop 12 jam dan aturan satu entry per mint.
 Baca 50 trade untuk cek kerusakan, putuskan di 100. BELUM SIAP LIVE.

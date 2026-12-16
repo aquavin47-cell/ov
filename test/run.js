@@ -1,7 +1,7 @@
 import assert from 'node:assert';
 import { generateKeyPairSync } from 'node:crypto';
 import { freshState, normalizeState, openPosition, rawFractionOf, applySell, exitDecision, finalizePosition, stats } from '../src/paper.js';
-import { gmgnRankParams, parseRankRow, filterGate, candidateReason, fetchRank, gmgnStatus, _resetGmgnForTest } from '../src/gmgn.js';
+import { gmgnRankParams, parseRankRow, filterGate, candidateReason, parseTrigger, fetchRank, fetchTrigger, gmgnStatus, _resetGmgnForTest } from '../src/gmgn.js';
 import { countActiveFromAccounts, fetchActiveHolders } from '../src/holders.js';
 import { jupiterQuote, _resetJupiterForTest } from '../src/jupiter.js';
 import { summaryText, publicState, MINIAPP_PAGE } from '../src/miniapp.js';
@@ -48,13 +48,35 @@ ok('gerbang tolak MC/liq/age/top10/dev/bundler/tidak terukur', () => {
   assert.deepEqual(filterGate(cand({ marketCapUsd: 100000, liquidityUsd: 50000, createdAt: now - 30 * 60000, top10Rate: 0.32, devRate: 0.05, bundlerRate: 0.15 }), now), []);
   assert.deepEqual(filterGate(cand({ marketCapUsd: 1500000 }), now), []);
 });
+ok('trigger volume15m/harga10m/aktivitas beli', () => {
+  const now = 1700000000000;
+  const candle = (minAgo, amount, open, close) => ({ time: now / 1000 - minAgo * 60, amount: String(amount), open: String(open), close: String(close) });
+  // 16 candle: harga datar-naik, volume15m besar, 5mnt terakhir hijau aktif.
+  const good = { data: { list: Array.from({ length: 16 }, (_, i) => candle(15 - i, 1000, 100, 101)) } };
+  const t = parseTrigger(good, now);
+  assert.equal(t.ok, true); assert.ok(t.metrics.volume15mUsd >= 6000);
+  assert.ok(t.metrics.priceChange10mPct > -12); assert.equal(t.metrics.activeMin, 5);
+  // Volume hanya sisa lama: 15mnt cukup tapi 5mnt terakhir kosong.
+  const stale = { data: { list: Array.from({ length: 11 }, (_, i) => candle(15 - i, 1000, 100, 101)) } };
+  assert.ok(parseTrigger(stale, now).reasons.includes('aktivitas_beli_berhenti'));
+  // Turun >12% dalam 10mnt walau volume cukup.
+  const drop = { data: { list: Array.from({ length: 16 }, (_, i) => candle(15 - i, 1000, 100, i === 15 ? 80 : 100)) } };
+  assert.ok(parseTrigger(drop, now).reasons.includes('harga_turun_>12%_10m'));
+  // Volume15m kurang.
+  const thin = { data: { list: Array.from({ length: 16 }, (_, i) => candle(15 - i, 100, 100, 101)) } };
+  assert.ok(parseTrigger(thin, now).reasons.includes('volume15m_<$6k'));
+  // Merah mendominasi 5mnt terakhir = bukan aktivitas beli.
+  const red = { data: { list: Array.from({ length: 16 }, (_, i) => candle(15 - i, 1000, 100, i >= 11 ? 99 : 101)) } };
+  assert.ok(parseTrigger(red, now).reasons.includes('aktivitas_beli_berhenti'));
+  assert.equal(parseTrigger({ data: { list: [] } }, now), null);
+});
 ok('holders aktif hanya amount>0', () => {
   const acct = (amt) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(amt)); return { account: { data: [b.toString('base64'), 'base64'] } }; };
   assert.equal(countActiveFromAccounts([acct(0), acct(5), acct(0), acct(9)]), 2);
 });
 ok('state lama trenches dibuang bersih', () => {
-  const s = normalizeState({ version: 'trenches-1', balanceSol: 99, closed: [1] });
-  assert.equal(s.version, 'filter-mc100k-1'); assert.equal(s.balanceSol, CONFIG.paperBalanceSol); assert.equal(s.closed.length, 0);
+  const s = normalizeState({ version: 'filter-mc100k-1', balanceSol: 99, closed: [1] });
+  assert.equal(s.version, 'filter-mc100k-2'); assert.equal(s.balanceSol, CONFIG.paperBalanceSol); assert.equal(s.closed.length, 0);
 });
 ok('TP1 +35% jual 50%, TP2 +70% jual 30%, sisa trailing', () => {
   const s = freshState();
@@ -114,7 +136,10 @@ const seenUrls = [];
 const gmgnFetch = async (url, init) => {
   seenUrls.push(String(url));
   assert.equal(init.headers['X-APIKEY'], 'test-key');
-  return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ code: 0, data: { rank: [{ address: 'MintX', symbol: 'XXX', launchpad_platform: 'Pump.fun', market_cap: 500000, liquidity: 120000, volume: 200000, holder_count: 900, top_10_holder_rate: 0.2, dev_team_hold_rate: 0.01, bundler_rate: 0.05, creation_timestamp: Math.floor(Date.now() / 1000) - 3600 }] } }) };
+  const isKline = String(url).includes('token_kline');
+  return { ok: true, status: 200, headers: { get: () => null }, json: async () => isKline
+    ? { code: 0, data: { list: Array.from({ length: 16 }, (_, i) => ({ time: Math.floor(Date.now() / 1000) - (15 - i) * 60, amount: '1000', open: '100', close: '101' })) } }
+    : { code: 0, data: { rank: [{ address: 'MintX', symbol: 'XXX', launchpad_platform: 'Pump.fun', market_cap: 500000, liquidity: 120000, volume: 200000, holder_count: 900, top_10_holder_rate: 0.2, dev_team_hold_rate: 0.01, bundler_rate: 0.05, creation_timestamp: Math.floor(Date.now() / 1000) - 3600 }] } } };
 };
 const tr = await fetchRank(Date.now(), { ...gmgnOpts, fetchImpl: gmgnFetch });
 assert.equal(tr.candidates.length, 1); assert.deepEqual(filterGate(tr.candidates[0]), []);
@@ -126,6 +151,10 @@ assert.ok(seenUrls.some(u => {
     && parsed.searchParams.get('max_bundler_rate') === '0.15';
 }));
 n++; console.log('PASS fetch rank mock chain + filter terkirim');
+const trig = await fetchTrigger('MintX', Date.now(), { ...gmgnOpts, fetchImpl: gmgnFetch });
+assert.equal(trig.ok, true);
+assert.ok(seenUrls.some(u => u.includes('token_kline') && /from=\d{13}/.test(u)));
+n++; console.log('PASS fetch trigger mock kline milidetik');
 
 // Holders RPC mock.
 const acct = (amt) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(amt)); return { account: { data: [b.toString('base64'), 'base64'] } }; };

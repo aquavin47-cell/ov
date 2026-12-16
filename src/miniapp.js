@@ -21,12 +21,12 @@ export function summaryText(state, ts = Date.now()) {
     `Trade tertutup: ${s.closed} (menang ${s.wins} / kalah ${s.losses}) · WR ${s.wr == null ? '–' : fmt(s.wr, 1) + '%'}`,
     `Expectancy: ${pct(s.expectancyPct)}/trade · median ${pct(s.medianPct)}${s.withoutTop3Pct != null ? ` · tanpa 3 terbaik ${pct(s.withoutTop3Pct)}` : ''}`,
     `Posisi terbuka: ${state.open.length} · sinyal hari ini: ${state.signalsToday}`,
-    funnel ? `Corong siklus terakhir: discovery ${funnel.discovery} · dievaluasi ${funnel.evaluated} · lolos ${funnel.passed} · dibuka ${funnel.opened} · tolak terbanyak: ${rejects || '-'}` : 'Corong siklus terakhir: belum ada',
-    `GMGN: rank request ${f.gmgn?.rankRequests || 0} · terlihat ${f.gmgn?.seen || 0} · rate limited ${f.gmgn?.rateLimited || 0}${f.gmgn?.cooldownRemainingSec ? ` · cooldown ${f.gmgn.cooldownRemainingSec}dtk` : ''}${f.lastError ? ` · error terakhir ${f.lastError}` : ''}`,
+    funnel ? `Corong siklus terakhir: discovery ${funnel.discovery} · dievaluasi ${funnel.evaluated} · cek trigger ${funnel.triggerChecked || 0} · lolos ${funnel.passed} · dibuka ${funnel.opened} · tolak terbanyak: ${rejects || '-'}` : 'Corong siklus terakhir: belum ada',
+    `GMGN: rank request ${f.gmgn?.rankRequests || 0} · kline trigger ${f.gmgn?.klineRequests || 0} · terlihat ${f.gmgn?.seen || 0} · rate limited ${f.gmgn?.rateLimited || 0}${f.gmgn?.cooldownRemainingSec ? ` · cooldown ${f.gmgn.cooldownRemainingSec}dtk` : ''}${f.lastError ? ` · error terakhir ${f.lastError}` : ''}`,
     ...state.open.map(p => `Usulan/posisi: ${p.symbol} ${p.mint} · MC $${Math.round(p.entry.marketCapUsd || 0)} · liq $${Math.round(p.entry.liquidityUsd || 0)} · age entry ${p.entry.createdAt ? Math.round((p.openedAt - p.entry.createdAt) / 60000) + ' mnt' : '–'} · top10 ${p.entry.top10Rate == null ? '–' : (p.entry.top10Rate * 100).toFixed(1) + '%'} · alasan: ${p.entry.reason || 'lolos filter user'} · size ${p.sizeSol} SOL · exit plan TP1 +35% jual 50%, TP2 +70% jual 30%, sisa trailing ${CONFIG.trailPct}% [Kita], SL ${CONFIG.stopLossPct}%, time-stop ${CONFIG.maxHoldMin / 60} jam [Kita]`),
     `Fill quote Jupiter: ${f.jupiter?.ok || 0} sah, ${f.jupiter?.failed || 0} gagal${f.jupiter?.lastError ? `, error terakhir ${f.jupiter.lastError}` : ''} · PnL dari proceeds quote`,
     `Kesiapan live: BELUM SIAP LIVE (filter baru belum terbukti; approval user wajib sebelum buy/sell live, jalur live tidak dibangun)`,
-    `Catatan: dry-run paper filter user MC $100k-1,5M, liquidity >=$50k, age >=30mnt, top10 <=32%, dev <=5%, bundlers <=15%, tidak terukur ditolak, size ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions}, TP1 +35% jual 50% + TP2 +70% jual 30% + sisa trailing ${CONFIG.trailPct}% [Kita], SL ${CONFIG.stopLossPct}%, time-stop ${CONFIG.maxHoldMin / 60} jam [Kita], net sesudah biaya sisa ${CONFIG.quoteResidualCostPct}%, bukan uang sungguhan.`,
+    `Catatan: dry-run paper filter user MC $100k-1,5M, liquidity >=$50k, age >=30mnt, top10 <=32%, dev <=5%, bundlers <=15%, trigger volume15m >=$6k + harga tidak turun >12%/10mnt + aktivitas beli berjalan (proksi volume terarah 5mnt [Kita]), tidak terukur ditolak, size ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions}, TP1 +35% jual 50% + TP2 +70% jual 30% + sisa trailing ${CONFIG.trailPct}% [Kita], SL ${CONFIG.stopLossPct}%, time-stop ${CONFIG.maxHoldMin / 60} jam [Kita], net sesudah biaya sisa ${CONFIG.quoteResidualCostPct}%, bukan uang sungguhan.`,
   ].join('\n');
 }
 export function publicState(state, ts = Date.now()) {
@@ -79,8 +79,8 @@ function render(){ if(!data)return; const s=data.stats; const fn=data.feed.lastF
  +card('Trade tertutup',s.closed+' · WR '+(s.wr==null?'–':f(s.wr,1)+'%'))
  +card('Expectancy',pc(s.expectancyPct)+'/trade')
  +card('Posisi terbuka',data.open.length)+card('Sinyal hari ini',data.signalsToday)+'</div>'
- +'<h3>Corong discovery</h3><div class="row">'+(fn?('discovery '+fn.discovery+' · dievaluasi '+fn.evaluated+' · lolos '+fn.passed+' · dibuka '+fn.opened+'<br>tolak: '+esc(Object.entries(fn.rejects||{}).map(([k,v])=>k+'='+v).join(', ')||'-')):'belum ada siklus')
-   +'<br>GMGN rank '+data.feed.gmgn.rankRequests+' request'
+ +'<h3>Corong discovery</h3><div class="row">'+(fn?('discovery '+fn.discovery+' · dievaluasi '+fn.evaluated+' · cek trigger '+(fn.triggerChecked||0)+' · lolos '+fn.passed+' · dibuka '+fn.opened+'<br>tolak: '+esc(Object.entries(fn.rejects||{}).map(([k,v])=>k+'='+v).join(', ')||'-')):'belum ada siklus')
+   +'<br>GMGN rank '+data.feed.gmgn.rankRequests+' request · kline trigger '+(data.feed.gmgn.klineRequests||0)
    +(data.feed.lastError?'<br><span class="neg">error terakhir: '+esc(data.feed.lastError)+'</span>':'')+'</div>'
  +'<h3>Posisi terbuka</h3>'+(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.mint)
    +'<br>MC entry $'+f(p.entry.marketCapUsd,0)+' · liq $'+f(p.entry.liquidityUsd,0)

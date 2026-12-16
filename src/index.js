@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync, appendFileSync, exi
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG } from './config.js';
-import { fetchRank, filterGate, candidateReason, ageMin, gmgnStatus, gmgnStats } from './gmgn.js';
+import { fetchRank, fetchTrigger, filterGate, candidateReason, ageMin, gmgnStatus, gmgnStats } from './gmgn.js';
 import { jupiterQuote } from './jupiter.js';
 import { freshState, normalizeState, rollDay, openPosition, rawFractionOf, remainingFraction, applySell, exitDecision, positionDone, finalizePosition } from './paper.js';
 import { startMiniApp } from './miniapp.js';
@@ -81,10 +81,12 @@ async function sellPosition(pos, sellRaw, reason, proceedsKnown = null) {
 
 // Discovery: GMGN market rank 1h + gerbang lokal persis filter user
 // (MC $100k-1,5M, liquidity >=$50k, age >=30mnt, top10 <=32%,
-// dev <=5%, bundlers <=15%; tidak terukur = tolak). Tidak ada trigger
-// tambahan: token lolos filter = usulan entry paper, dibuka bila
-// posisi belum penuh dan quote entry Jupiter sah. Semua kandidat
-// tercatat funnel; yang ditolak tidak dibuka diam-diam.
+// dev <=5%, bundlers <=15%; tidak terukur = tolak), lalu trigger buy
+// user dari kline 1m GMGN: volume15m >=$6k, harga tidak turun >12%
+// dalam 10mnt, aktivitas beli masih berjalan (proksi volume terarah
+// 5mnt [Kita], lihat config). Lolos filter+trigger = usulan entry
+// paper, dibuka bila posisi belum penuh dan quote entry Jupiter sah.
+// Semua kandidat tercatat funnel; yang ditolak tidak dibuka diam-diam.
 let discovering = false;
 async function discoveryCycle() {
   if (discovering) return;
@@ -95,17 +97,19 @@ async function discoveryCycle() {
     const { candidates, meta } = await fetchRank(now);
     if (gen !== generation) return;
     state.feed.gmgn = gmgnStats();
-    const funnel = { at: now, discovery: candidates.length, evaluated: 0, passed: 0, opened: 0, rejects: {}, gmgn: meta };
+    const funnel = { at: now, discovery: candidates.length, evaluated: 0, triggerChecked: 0, passed: 0, opened: 0, rejects: {}, gmgn: meta };
     const signalFields = (c) => ({
       marketCapUsd: c.marketCapUsd, liquidityUsd: c.liquidityUsd,
       ageMin: ageMin(c, Date.now()), top10Rate: c.top10Rate,
       devRate: c.devRate, bundlerRate: c.bundlerRate,
       holderCountGmgn: c.holderCountGmgn, volume1hUsd: c.volume1hUsd,
     });
-    const reject = (c, reasons) => {
+    const reject = (c, reasons, extra = {}, cacheMin = CONFIG.rejectCacheMin) => {
       for (const r of reasons) funnel.rejects[r] = (funnel.rejects[r] || 0) + 1;
-      recordSignal({ at: Date.now(), mint: c.mint, symbol: c.symbol, opened: false, reasons, ...signalFields(c) });
-      state.rejectCache[c.mint] = Date.now();
+      recordSignal({ at: Date.now(), mint: c.mint, symbol: c.symbol, opened: false, reasons, ...signalFields(c), ...extra });
+      // Cache tolak trigger lebih pendek (1 mnt) supaya trigger yang
+      // baru menyala tidak tertahan cache filter 5 menit.
+      state.rejectCache[c.mint] = Date.now() - (CONFIG.rejectCacheMin - cacheMin) * 60_000;
     };
     const sorted = [...candidates].sort((a, b) => (b.volume1hUsd || 0) - (a.volume1hUsd || 0));
     for (const c of sorted) {
@@ -116,9 +120,16 @@ async function discoveryCycle() {
       funnel.evaluated += 1;
       const gateReasons = filterGate(c, Date.now());
       if (gateReasons.length) { reject(c, gateReasons); continue; }
-      if (state.open.length >= CONFIG.maxPositions) { reject(c, ['posisi_penuh']); continue; }
+      if (state.open.length >= CONFIG.maxPositions) { reject(c, ['posisi_penuh'], {}, 1); continue; }
+      if (funnel.triggerChecked >= CONFIG.maxTriggerChecksPerCycle) { funnel.rejects.antre_cek_trigger = (funnel.rejects.antre_cek_trigger || 0) + 1; continue; }
+      funnel.triggerChecked += 1;
+      const trigger = await fetchTrigger(c.mint, Date.now());
+      if (gen !== generation) return;
+      state.feed.gmgn = gmgnStats();
+      if (!trigger) { reject(c, ['trigger_tidak_terukur'], {}, 1); continue; }
+      if (!trigger.ok) { reject(c, trigger.reasons, { trigger: trigger.metrics }, 1); continue; }
       funnel.passed += 1;
-      const reason = candidateReason(c, Date.now());
+      const reason = `${candidateReason(c, Date.now())} · trigger vol15m $${Math.round(trigger.metrics.volume15mUsd)} · harga10m ${trigger.metrics.priceChange10mPct.toFixed(1)}% · aktivitas beli ${trigger.metrics.activeMin}/5 mnt hijau $${Math.round(trigger.metrics.upAmountUsd)}>=merah $${Math.round(trigger.metrics.downAmountUsd)}`;
       const entryQuote = await quote({ mint: c.mint, side: 'entry', sizeSol: CONFIG.sizeSol });
       if (gen !== generation) return;
       if (!entryQuote.ok) {
@@ -126,8 +137,8 @@ async function discoveryCycle() {
         log(`[signal] ${c.symbol} lolos filter tapi TIDAK dibuka: quote entry ${entryQuote.error || entryQuote.skipped}`);
         continue;
       }
-      const pos = openPosition(state, { candidate: c, entryQuote, reason });
-      recordSignal({ at: Date.now(), mint: c.mint, symbol: c.symbol, opened: Boolean(pos), reasons: pos ? [] : ['gagal_buka'], reason, sizeSol: CONFIG.sizeSol, ...signalFields(c) });
+      const pos = openPosition(state, { candidate: c, entryQuote, reason, trigger: trigger.metrics });
+      recordSignal({ at: Date.now(), mint: c.mint, symbol: c.symbol, opened: Boolean(pos), reasons: pos ? [] : ['gagal_buka'], reason, trigger: trigger.metrics, sizeSol: CONFIG.sizeSol, ...signalFields(c) });
       if (pos) {
         funnel.opened += 1;
         log(`[open] PAPER ${pos.symbol} ${pos.mint} ${reason} size ${CONFIG.sizeSol} SOL exit TP1 +35% jual 50%, TP2 +70% jual 30%, SL ${CONFIG.stopLossPct}%`);
@@ -137,7 +148,7 @@ async function discoveryCycle() {
     state.feed.lastCycleAt = Date.now();
     state.feed.lastFunnel = funnel;
     state.feed.lastError = meta.error || null;
-    log(`[funnel] discovery ${funnel.discovery} dievaluasi ${funnel.evaluated} lolos ${funnel.passed} dibuka ${funnel.opened} tolak ${JSON.stringify(funnel.rejects)}${meta.skipped ? ` gmgn=${meta.skipped} cooldown ${meta.cooldownSec}dtk` : ''}${meta.error ? ` error=${meta.error}` : ''}${!meta.enabled ? ` gmgn_mati=${meta.reason}` : ''}`);
+    log(`[funnel] discovery ${funnel.discovery} dievaluasi ${funnel.evaluated} cekTrigger ${funnel.triggerChecked} lolos ${funnel.passed} dibuka ${funnel.opened} tolak ${JSON.stringify(funnel.rejects)}${meta.skipped ? ` gmgn=${meta.skipped} cooldown ${meta.cooldownSec}dtk` : ''}${meta.error ? ` error=${meta.error}` : ''}${!meta.enabled ? ` gmgn_mati=${meta.reason}` : ''}`);
     save();
   } catch (e) {
     state.feed.lastError = e.message;
@@ -223,8 +234,8 @@ else if (mode === '--smoke') {
   console.log('[smoke] PASS');
 } else {
   const gmgn = gmgnStatus();
-  log(`[overlap] PAPER dipaksa, tanpa jalur live. FILTER BARU menggantikan semua filter trenches 16 Des 2026: MC $100k-1,5M, liquidity >=$50k, age >=30mnt, top10 <=32%, dev <=5%, bundlers <=15%, tidak terukur ditolak; entry paper ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions}; TP1 +35% jual 50%, TP2 +70% jual 30%, sisa trailing ${CONFIG.trailPct}% [Kita], SL ${CONFIG.stopLossPct}%, time-stop ${CONFIG.maxHoldMin / 60} jam [Kita]; modal paper ${CONFIG.paperBalanceSol} SOL; RESET sampel wajib`);
-  log(gmgn.enabled ? '[gmgn] market rank 1h AKTIF (prefilter server + gerbang lokal persis filter user)' : `[gmgn] MATI (${gmgn.reason}): discovery tidak jalan, posisi tidak dibuka`);
+  log(`[overlap] PAPER dipaksa, tanpa jalur live. FILTER BARU menggantikan semua filter trenches 16 Des 2026: MC $100k-1,5M, liquidity >=$50k, age >=30mnt, top10 <=32%, dev <=5%, bundlers <=15%, trigger volume15m >=$6k + harga tidak turun >12%/10mnt + aktivitas beli berjalan, tidak terukur ditolak; entry paper ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions}; TP1 +35% jual 50%, TP2 +70% jual 30%, sisa trailing ${CONFIG.trailPct}% [Kita], SL ${CONFIG.stopLossPct}%, time-stop ${CONFIG.maxHoldMin / 60} jam [Kita]; modal paper ${CONFIG.paperBalanceSol} SOL; RESET sampel wajib`);
+  log(gmgn.enabled ? '[gmgn] market rank 1h + kline trigger AKTIF (prefilter server + gerbang lokal + trigger volume15m/harga10m/aktivitas beli)' : `[gmgn] MATI (${gmgn.reason}): discovery tidak jalan, posisi tidak dibuka`);
   log(CONFIG.jupiterQuoteEnabled ? '[jupiter] fill paper quote AKTIF (entry token amount, exit proceeds)' : '[jupiter] JUPITER_API_KEY kosong: posisi TIDAK dibuka tanpa quote entry');
   startMiniApp(() => state, resetData);
   discoveryCycle();
