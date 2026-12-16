@@ -68,6 +68,9 @@ export function openPosition(state, c, ev, ts = Date.now(), cfg = CONFIG) {
     entryPriceUsd: c.priceUsd, entryMcUsd: c.mcUsd,
     fillMode: 'jupiter_quote',
     entryQuotePriceUsd: entryQuote.impliedPriceUsd ?? null,
+    // Harga fill entry dalam SOL per token (size/token amount quote):
+    // basis pemicu exit, lihat triggerPct.
+    entryQuotePriceSol: cfg.sizeSol / entryQuote.tokenAmount,
     tokenAmount: entryQuote.tokenAmount,
     tokenAmountRaw: String(entryQuote.tokenAmountRaw),
     tokenDecimals: entryQuote.decimals ?? null,
@@ -76,7 +79,7 @@ export function openPosition(state, c, ev, ts = Date.now(), cfg = CONFIG) {
     sizeSol: cfg.sizeSol, openedAt: ts,
     sources: [...new Set(c.sources || [])],
     // Identitas pair harga masuk: poll posisi memprioritaskan pair yang
-    // sama, bukan memilih ulang pair berlikuiditas terbesar tiap 30 detik
+    // sama, bukan memilih ulang pair berlikuiditas terbesar tiap poll posisi
     // (pair bisa berganti ke pool lain token sama dengan harga liar).
     pairAddress: c.pairAddress ?? null,
     dexId: c.dexId ?? null,
@@ -101,7 +104,7 @@ export function openPosition(state, c, ev, ts = Date.now(), cfg = CONFIG) {
 // pool dimanipulasi, atau glitch enrichment. Harga tersangka harus
 // terkonfirmasi poll berikutnya pada level serupa sebelum diterima; bila
 // harga kembali normal, tersangka dibuang. Gerak sah bertahap tidak kena
-// karena tiap poll 30 detik dibandingkan ke harga sah terakhir.
+// karena tiap poll posisi dibandingkan ke harga sah terakhir.
 // MC yang menyiratkan supply jauh beda dari entry (FDV vs MC, pair lain)
 // hanya menandai MC tersangka — PnL dihitung dari harga, dan exitMcUsd
 // diturunkan dari entryMc, bukan MC observasi.
@@ -162,11 +165,30 @@ export function exitFillPct(pos, reason, observedPct, cfg = CONFIG) {
   return Math.min(cfg.tpPct, observedPct);
 }
 
+// Persen gerak untuk pemicu exit, dihitung dari harga FILL entry
+// quote, bukan harga observasi entry (perbaikan 16 Des 2026).
+// Entry quote rata-rata +2,52% lebih mahal dari observasi (impact +
+// fee router), jadi pemicu berbasis observasi membuat TP efektif
+// lebih jauh dan SL efektif lebih dalam dari ambang Degen yang sama:
+// asimetri sistematis merugikan. Ambang TP/SL/trailing TIDAK berubah,
+// hanya basis persennya yang sekarang harga yang benar-benar dibayar.
+// Urutan basis: harga native SOL pair entry vs SOL/token fill
+// (murni SOL/SOL, bebas gerak harga SOL), lalu harga implisit quote
+// USD, lalu harga observasi entry (posisi definisi lama tanpa quote).
+export function triggerPct(pos, priceUsd, priceNativeSol = null) {
+  if (priceNativeSol > 0 && pos.entryQuotePriceSol > 0) {
+    return (priceNativeSol / pos.entryQuotePriceSol - 1) * 100;
+  }
+  const base = pos.entryQuotePriceUsd > 0 ? pos.entryQuotePriceUsd : pos.entryPriceUsd;
+  return (priceUsd / base - 1) * 100;
+}
+
 // Keputusan exit untuk satu posisi pada harga observasi yang SUDAH
 // lolos assessPrice. Mengembalikan { exit, reason, pct, fillPct } —
-// pct/fillPct observasi pemicu; PnL ditentukan quote exit.
-export function exitDecision(pos, priceUsd, ts = Date.now(), cfg = CONFIG) {
-  const pct = (priceUsd / pos.entryPriceUsd - 1) * 100;
+// pct/fillPct persen pemicu terhadap harga fill entry quote; PnL
+// ditentukan quote exit.
+export function exitDecision(pos, priceUsd, ts = Date.now(), cfg = CONFIG, priceNativeSol = null) {
+  const pct = triggerPct(pos, priceUsd, priceNativeSol);
   pos.peakPct = Math.max(pos.peakPct, pct);
   if (pct >= cfg.trailingActivatePct) pos.trailingArmed = true;
   let reason = null;
@@ -295,6 +317,11 @@ export function sanitizeState(state, cfg = CONFIG) {
     return true;
   });
   for (const pos of state.open) {
+    // Posisi terbuka dari sebelum basis pemicu fill quote: turunkan
+    // SOL/token fill dari size/token amount yang sudah tersimpan.
+    if (!(pos.entryQuotePriceSol > 0) && pos.tokenAmount > 0 && pos.sizeSol > 0) {
+      pos.entryQuotePriceSol = pos.sizeSol / pos.tokenAmount;
+    }
     if (pos.peakPct > cfg.tpPct) {
       // Peak liar warisan bug harga lama: jangan dijepit ke TP (itu
       // mengarm trailing pada level palsu dan bisa mencatat fill

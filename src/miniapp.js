@@ -84,7 +84,7 @@ export function summaryText(state, ts = Date.now()) {
     jupiterText(state),
     ...shadowText(state),
     `Kesiapan live: ${readiness(state).status} (kriteria buatan kita, bukan janji profit)`,
-    `Catatan: paper fill quote Jupiter (entry token amount quote, exit proceeds quote; DexScreener hanya pemicu), net sesudah biaya sisa ${CONFIG.quoteResidualCostPct}% untuk jaringan/deviasi eksekusi (fee pool/impact sudah di quote), exit TP +${CONFIG.tpPct}%/SL ${CONFIG.slPct}%/trailing/hold maks ${CONFIG.maxHoldMin} menit, bukan uang sungguhan.`,
+    `Catatan: paper fill quote Jupiter (entry token amount quote, exit proceeds quote; DexScreener hanya pemicu dari harga fill entry quote, poll posisi 10dtk jalur terpisah), net sesudah biaya sisa ${CONFIG.quoteResidualCostPct}% untuk jaringan/deviasi eksekusi (fee pool/impact sudah di quote), exit TP +${CONFIG.tpPct}%/SL ${CONFIG.slPct}%/trailing/hold maks ${CONFIG.maxHoldMin} menit, bukan uang sungguhan.`,
   ].join('\n');
 }
 

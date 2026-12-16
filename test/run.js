@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 import { evaluate, momentumScore, filterReasons, needsHolderMeasurement } from '../src/scoring.js';
-import { freshState, openPosition, exitDecision, closePosition, openBlockReason, stats, assessPrice, sanitizeState, isCorruptClosed, quoteStats, normalizeState } from '../src/paper.js';
+import { freshState, openPosition, exitDecision, triggerPct, closePosition, openBlockReason, stats, assessPrice, sanitizeState, isCorruptClosed, quoteStats, normalizeState } from '../src/paper.js';
 import { parseDistFees, base58, createFeeClaimDeduper, feeClaimKey, gtPoolEnrichment, mergeEnrichment, fetchDiscovery, parseHoldersProxy, holdersProxy, selectPair, KNOWN_QUOTES, parseRugcheckSecurity, rugcheckSecurity, parseOhlcvHigh, poolHighUsd, gtRateStats, _resetGtRateForTest, GT_LIMITS, enrich, startFeeClaimStream, jupiterTokenEnrichment, jupiterTrendingStats, _resetJupiterTrendingForTest } from '../src/sources.js';
 import { readiness } from '../src/readiness.js';
 import { publicState, summaryText, funnelText, jupiterText, shadowText, escapeHtml, MINIAPP_PAGE } from '../src/miniapp.js';
@@ -98,6 +98,47 @@ check('exit TP/SL/trailing/time-stop', () => {
   const pos4 = openPosition(freshState(), good, ev, 0);
   assert.equal(exitDecision(pos4, good.priceUsd * 1.02, 31 * 60_000).reason, 'time_stop');
 });
+check('pemicu exit dari harga fill entry quote, bukan observasi (asimetri)', () => {
+  // Entry quote 2,5% lebih mahal dari observasi (impact+fee router).
+  const c = { ...good, jupiterEntry: { ...good.jupiterEntry,
+    impliedPriceUsd: good.priceUsd * 1.025 } };
+  const pos = openPosition(freshState(), c, evaluate(good), 0);
+  // Observasi +50% hanya +46,3% terhadap fill: TP belum menyala.
+  assert.equal(exitDecision(pos, good.priceUsd * 1.50, 60_000).exit, false);
+  // Observasi +53,75% = +50% terhadap fill: TP menyala, ambang sama.
+  assert.equal(exitDecision(pos, good.priceUsd * 1.5375, 60_000).reason, 'tp');
+  // SL menyala lebih awal: observasi -18% = -20% terhadap fill.
+  const pos2 = openPosition(freshState(), c, evaluate(good), 0);
+  assert.equal(exitDecision(pos2, good.priceUsd * 0.819, 60_000).reason, 'sl');
+  // Basis native SOL murni: fill 0,05 SOL/1.000 token = 0,00005
+  // SOL/token; harga native +50% menyala TP walau USD datar.
+  const pos3 = openPosition(freshState(), good, evaluate(good), 0);
+  assert.ok(Math.abs(pos3.entryQuotePriceSol - 0.00005) < 1e-12);
+  assert.ok(Math.abs(triggerPct(pos3, good.priceUsd, 0.000075) - 50) < 1e-6);
+  assert.equal(exitDecision(pos3, good.priceUsd, 60_000, undefined, 0.0000751).reason, 'tp');
+  // Posisi lama tanpa quote: jatuh ke basis observasi.
+  assert.ok(Math.abs(triggerPct({ entryPriceUsd: 2 }, 3) - 50) < 1e-9);
+});
+{
+  // Jalur terpisah: poll posisi tidak antre di belakang siklus
+  // kandidat, tetapi sesama jalur tetap terserialisasi.
+  const candidateRunner = createCycleRunner();
+  const positionRunner = createCycleRunner();
+  const order = [];
+  const slow = (name, ms) => async () => {
+    order.push(`${name}:mulai`);
+    await new Promise(r => setTimeout(r, ms));
+    order.push(`${name}:selesai`);
+  };
+  const a = candidateRunner.run('poll', slow('poll', 40));
+  const b = positionRunner.run('posisi', slow('posisi', 1));
+  const dupPos = positionRunner.run('posisi', slow('posisi2', 1));
+  assert.equal(dupPos, null); // sesama posisi tidak didobelkan
+  await Promise.all([a, b]);
+  // Posisi selesai sebelum kandidat yang mulai lebih dulu.
+  assert.deepEqual(order, ['poll:mulai', 'posisi:mulai', 'posisi:selesai', 'poll:selesai']);
+  n += 1; console.log('ok poll posisi jalur terpisah, tidak antre di belakang kandidat');
+}
 check('close PnL dari proceeds quote, biaya sisa 1% bukan dobel 2%', () => {
   const s = freshState(); const pos = openPosition(s, good, evaluate(good), 0);
   assert.equal(pos.tokenAmountRaw, '1000000000');

@@ -599,6 +599,9 @@ export async function enrich(mints, fallbacks = null, preferredPairs = null) {
         oldestPairAt: oldest,
         symbol: pair.baseToken?.symbol,
         priceUsd: Number(pair.priceUsd) || 0,
+        // Harga dalam mata uang quote pair (SOL untuk pair SOL):
+        // basis pemicu exit murni SOL/SOL di paper.js triggerPct.
+        priceNative: Number(pair.priceNative) || null,
         mcUsd: pair.marketCap || pair.fdv || 0,
         liquidityUsd: pair.liquidity?.usd || 0,
         volumeH1Usd: pair.volume?.h1 || 0,

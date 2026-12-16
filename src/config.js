@@ -50,9 +50,16 @@ export const CONFIG = {
   minFeeClaimSol: 2,             // [Charon] ambang bawaan kode Kaiser.charon
   overlapWindowMin: 30,          // [Kita] jendela tumpang tindih antar sumber
   pollSec: 60,                   // [Kita] hemat rate limit sumber publik
-  positionPollSec: 30,           // [Kita]
+  // [Kita] Poll posisi jalur sendiri (tidak antre di belakang siklus
+  // kandidat) tiap 10 detik. Anggaran: maks 1 request batch
+  // DexScreener/10dtk = 6/menit dan hanya bila ada posisi terbuka
+  // (maks 3 mint satu batch); quote exit Jupiter hanya saat pemicu
+  // menyala/exitPending retry. Inspeksi 16 Des 2026: antrean bersama
+  // membuat exit bisa telat satu siklus kandidat penuh (exit quote
+  // rata-rata -19,61% vs pemicu pada sampel 69 trade).
+  positionPollSec: 10,           // [Kita]
   // Sanity harga posisi [Kita], bukan ambang strategi: lonjakan >3x (atau
-  // jatuh <1/3) dalam satu poll 30 detik tidak langsung jadi PnL/peak;
+  // jatuh <1/3) dalam satu poll posisi tidak langsung jadi PnL/peak;
   // harus terkonfirmasi poll berikutnya pada level serupa (dalam faktor 2).
   // Kasus G20 2026-12-15: exit TP tercatat +11.929% karena harga observasi
   // liar dipakai apa adanya. Fill exit selalu dibatasi level aturan.

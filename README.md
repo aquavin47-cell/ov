@@ -163,8 +163,38 @@ npm start         # bot + Mini App
 Tanpa dependensi npm. Node >= 20 (WebSocket dan fetch bawaan).
 
 State di `data/state.json` (atomik), jurnal sinyal/order di
-`data/overlap.jsonl`. Harga observasi posisi dicek tiap 30 detik via
+`data/overlap.jsonl`. Harga observasi posisi dicek tiap 10 detik via
 DexScreener sebagai pemicu exit; fill-nya quote Jupiter.
+
+## Poll posisi dan basis pemicu exit (perbaikan 16 Des 2026)
+
+Inspeksi sampel 69 trade (expectancy -11,12%, exit quote rata-rata
+-19,61% vs pemicu) menemukan dua cacat operasional, diperbaiki tanpa
+mengubah filter Degen, sumber, momentum, size, atau ambang
+TP/SL/trailing:
+
+- Poll posisi sekarang jalur terserialisasi **sendiri** tiap 10 detik,
+  tidak antre di belakang siklus kandidat 60 detik yang berjalan
+  sekuensial per mint. Sebelumnya exit bisa telat satu siklus
+  kandidat penuh di atas interval 30 detiknya. Sesama kandidat dan
+  sesama posisi tetap tidak tumpang tindih; open/close idempoten dan
+  cek maks 3 posisi/mint sama sinkron di mesin paper menjaga dua
+  jalur yang berjalan bersamaan. Posisi dalam satu poll diproses
+  paralel (maks 3). Anggaran: maks 1 request batch DexScreener per
+  10 detik (6/menit) dan hanya bila ada posisi terbuka; quote exit
+  Jupiter hanya saat pemicu menyala atau `exitPending` retry.
+- Persen pemicu TP/SL/trailing dihitung dari **harga fill entry
+  quote**, bukan harga observasi entry. Entry quote rata-rata
+  +2,52% lebih mahal dari observasi, jadi basis observasi membuat
+  TP efektif lebih jauh dan SL efektif lebih dalam dari ambang yang
+  sama. Basisnya harga native SOL pair entry vs SOL/token fill
+  (murni SOL/SOL), jatuh ke harga implisit quote USD, lalu observasi
+  untuk posisi lama tanpa quote.
+
+Populasi exit berubah sejak deploy ini: sampel sebelum/sesudah
+dibaca terpisah, tidak dicampur tanpa label. Reset tidak wajib
+secara teknis, tetapi angka expectancy gabungan sesudah deploy
+bukan satu definisi exit.
 
 ## Integritas harga posisi (perbaikan 15 Des 2026)
 
@@ -181,7 +211,7 @@ Perbaikannya, tanpa mengubah ambang strategi:
   persis mint posisi dan berquote dikenal (SOL/USDC/USDT), kecuali
   persis pair entry.
 - Lonjakan harga >3x (atau jatuh <1/3) terhadap harga sah terakhir
-  dalam satu poll 30 detik ditahan sebagai tersangka dan tidak
+  dalam satu poll posisi ditahan sebagai tersangka dan tidak
   menyentuh peak/PnL; kenaikan baru diterima bila poll berikutnya
   mengonfirmasi level serupa, sedangkan kejatuhan tersangka dua
   poll berurutan diterima walau terus jatuh (rug tidak boleh
@@ -228,7 +258,7 @@ Jalur aman quote gagal:
   dibuka**, alasan `quote_entry_*` tercatat di sinyal/corong.
   Tidak ada fill harga observasi sebagai cadangan.
 - Exit quote gagal/tidak sah: posisi **tetap terbuka** berlabel
-  `exitPending`, di-retry tiap poll posisi 30 detik. Tidak ditutup
+  `exitPending`, di-retry tiap poll posisi 10 detik. Tidak ditutup
   dengan harga karangan.
 - Exit quote tanpa rute (HTTP 400) berulang >= 3 kali dan sudah
   lewat hold maks + grace 5 menit: ditutup proceeds 0 berlabel

@@ -8,7 +8,7 @@ import { evaluate, needsHolderMeasurement } from './scoring.js';
 import { freshState, rollDay, openBlockReason, openPosition, exitDecision, closePosition, assessPrice, sanitizeState, normalizeState } from './paper.js';
 import { createCycleRunner } from './scheduler.js';
 import { startMiniApp, funnelText } from './miniapp.js';
-import { jupiterQuoteCheck } from './jupiter.js';
+import { jupiterQuoteCheck, SOL_MINT } from './jupiter.js';
 import { gmgnStatus, gmgnStats, gmgnTokenLabel, gmgnServerFilterText } from './gmgn.js';
 
 // Overlap paper: Charon Degen versi sumber sendiri. PAPER dipaksa —
@@ -382,7 +382,11 @@ async function pollPositions() {
   const preferred = new Map(state.open.map(p => [p.mint, p.pairAddress]));
   const enriched = await enrich(state.open.map(p => p.mint), null, preferred);
   if (gen !== stateGeneration) return;
-  for (const pos of [...state.open]) {
+  // Posisi diproses paralel (maks 3, mint berbeda): quote exit satu
+  // posisi yang lambat tidak menunda exit posisi lain. Close
+  // idempoten di paper.js; reset di tengah membuat closePosition
+  // mengembalikan null untuk posisi generasi lama.
+  await Promise.all([...state.open].map(async (pos) => {
     const e = enriched.get(pos.mint);
     const overdue = now - pos.openedAt
       >= (CONFIG.maxHoldMin + CONFIG.staleExitGraceMin) * 60_000;
@@ -394,7 +398,7 @@ async function pollPositions() {
       const closed = await closeWithQuote(pos, price, e?.mcUsd ?? pos.lastMcUsd,
         pos.exitPending.reason, now, pos.exitPending.stale);
       if (closed) log(`[close] ${closed.symbol} ${closed.exitReason} net ${closed.netPct.toFixed(2)}% (observasi ${closed.observedPct.toFixed(2)}%, proceeds ${closed.proceedsSol.toFixed(4)} SOL) PnL ${closed.pnlSol.toFixed(4)} SOL`);
-      continue;
+      return;
     }
     if (!e?.priceUsd) {
       // Tanpa harga observasi: pemicu tidak bisa dinilai. Lewat hold
@@ -405,7 +409,7 @@ async function pollPositions() {
           pos.lastMcUsd, 'time_stop', now, true);
         if (closed) log(`[close] ${closed.symbol} time_stop STALE net ${closed.netPct.toFixed(2)}% (proceeds ${closed.proceedsSol.toFixed(4)} SOL) PnL ${closed.pnlSol.toFixed(4)} SOL`);
       }
-      continue;
+      return;
     }
     // Sanity dulu: lonjakan liar satu poll tidak menyentuh peak/PnL
     // sebelum terkonfirmasi poll berikutnya.
@@ -418,20 +422,23 @@ async function pollPositions() {
           pos.lastMcUsd, 'time_stop', now, true);
         if (closed) log(`[close] ${closed.symbol} time_stop STALE (harga tersangka tak terkonfirmasi) net ${closed.netPct.toFixed(2)}% (proceeds ${closed.proceedsSol.toFixed(4)} SOL) PnL ${closed.pnlSol.toFixed(4)} SOL`);
       }
-      continue;
+      return;
     }
     if (sanity.reason === 'lonjakan_terkonfirmasi') {
       log(`[posisi] ${pos.symbol} gerak harga terkonfirmasi dua poll, diterima sebagai pemicu; fill dari quote exit`);
     }
     pos.lastPriceUsd = e.priceUsd;
     if (e.mcUsd && !sanity.mcSuspect) pos.lastMcUsd = e.mcUsd;
-    const d = exitDecision(pos, e.priceUsd, now);
+    // Harga native hanya sah sebagai basis SOL bila quote pair ini
+    // SOL; pair quote lain jatuh ke basis implisit quote USD.
+    const priceNativeSol = e.quoteMint === SOL_MINT ? e.priceNative : null;
+    const d = exitDecision(pos, e.priceUsd, now, CONFIG, priceNativeSol);
     if (d.exit) {
       const closed = await closeWithQuote(pos, e.priceUsd, e.mcUsd, d.reason, now);
       if (closed) log(`[close] ${closed.symbol} ${closed.exitReason} net ${closed.netPct.toFixed(2)}% (observasi ${closed.observedPct.toFixed(2)}%, proceeds ${closed.proceedsSol.toFixed(4)} SOL) PnL ${closed.pnlSol.toFixed(4)} SOL`);
     }
-  }
-  save();
+  }));
+  if (gen === stateGeneration) save();
 }
 
 function resetData() {
@@ -576,15 +583,24 @@ else {
   log(CONFIG.jupiterQuoteEnabled
     ? '[jupiter] fill paper dari quote Jupiter AKTIF: entry menyimpan token amount quote, exit PnL dari proceeds quote, DexScreener hanya pemicu TP/SL/trailing/time-stop, biaya sisa 1% (fee pool/impact sudah di quote); definisi fill berubah sejak deploy ini, RESET sampel wajib, jangan campur sampel lama'
     : '[jupiter] JUPITER_API_KEY kosong: fill quote mati, posisi TIDAK dibuka (tidak ada fill harga observasi)');
+  log(`[overlap] poll posisi jalur terpisah tiap ${CONFIG.positionPollSec}dtk (tidak antre di belakang siklus kandidat), pemicu exit dari harga fill entry quote; ambang TP/SL/trailing tidak berubah; populasi exit berubah sejak deploy ini, baca sampel sebelum/sesudah terpisah`);
   startFeeClaimStream(onFeeClaim);
   startMiniApp(() => state, resetData);
-  // Semua siklus terserialisasi: poll kandidat dan posisi tidak pernah
-  // tumpang tindih (posisi dobel / close dobel / save race).
-  const runner = createCycleRunner((name, e) => {
+  // Dua jalur terserialisasi masing-masing: sesama kandidat dan
+  // sesama posisi tidak pernah tumpang tindih (posisi dobel / close
+  // dobel), tetapi poll posisi tidak lagi menunggu siklus kandidat
+  // penuh. Open/close idempoten + cek maks posisi sinkron di
+  // paper.js menjaga jalur yang berjalan bersamaan.
+  const onCycleError = (name, e) => {
     state.feed.lastError = `${name}: ${e.message}`;
     log(`[${name}] error:`, e.message);
-  });
-  await runner.run('poll', pollCandidates);
-  setInterval(() => runner.run('poll', pollCandidates), CONFIG.pollSec * 1000);
-  setInterval(() => runner.run('posisi', pollPositions), CONFIG.positionPollSec * 1000);
+  };
+  const candidateRunner = createCycleRunner(onCycleError);
+  const positionRunner = createCycleRunner(onCycleError);
+  // Posisi terbuka warisan restart dicek segera, bukan menunggu
+  // siklus kandidat pertama selesai.
+  positionRunner.run('posisi', pollPositions);
+  candidateRunner.run('poll', pollCandidates);
+  setInterval(() => candidateRunner.run('poll', pollCandidates), CONFIG.pollSec * 1000);
+  setInterval(() => positionRunner.run('posisi', pollPositions), CONFIG.positionPollSec * 1000);
 }
