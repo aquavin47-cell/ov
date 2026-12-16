@@ -1,61 +1,39 @@
-# Overlap Pullback Paper
+# Overlap Dry-Run Copy AZ1S (PAPER)
 
-Play pullback token tua GMGN, menggantikan total play trenches/momentum
-lama pada 16 Des 2026 atas perintah user. Repo, pm2 `overlap`, dan Mini
-App port 8793 sama; sampel lama tidak dicampur, **reset data Mini App
-wajib sesudah deploy**.
+Ov diganti total 16 Des 2026 atas perintah user: play pullback GMGN
+dihapus, sekarang dry-run paper penuh mengikuti buy wallet AZ1S
+(`AZ1SxJ6uXriFd7KvQB2PGPvncRUPvcgUzyzzrKSE8KND`). Bukan shadow label:
+posisi paper dibuka, exit dry-run, PnL dari fill quote Jupiter.
+PAPER dipaksa, tanpa jalur live/wallet/private key.
 
-PAPER dipaksa. Tidak ada wallet Solana, private key wallet, swap, atau
-jalur live. Private key Ed25519 GMGN hanya signing API read-only.
+## Cara kerja
+- Stream `logsSubscribe` mentions wallet di RPC publik (volume terukur
+  16 Des 2026: 1 pesan/20 detik saat sepi, hanya tx dia; tidak ada RPC
+  berbayar). Signature dia diambil `getTransaction`, delta token/SOL
+  wallet di-parse, harga fill dia dihitung.
+- Buy dia >=0,5 SOL di mint baru = sinyal. Adds dia diabaikan (jendela
+  mint 15 menit), maks 3 posisi, size paper 0,05 SOL, modal paper 5 SOL.
+- Entry paper = quote Jupiter SOL->mint (key `JUPITER_API_KEY` di `.env`
+  VPS; kosong = posisi tidak dibuka). Selisih harga entry kita vs fill
+  dia dan latensi stream dicatat per episode — variabel penentu copy.
+- Dua lengan exit dari entry yang sama:
+  - **Mirror (utama, masuk saldo/PnL)**: jual fraksi sama saat dia jual,
+    time-stop 15 menit.
+  - **Mekanis (pembanding, tidak masuk saldo)**: cut -15%, cut 90 detik
+    bila belum +20%, TP 25% di 2x dan 3x, sisa trailing 25%, time 15mnt.
+- Exit quote gagal = lengan tetap terbuka, retry poll posisi 5 detik.
+  Net sesudah biaya sisa 1%.
 
-## Aturan (dikunci sebelum uji)
-
-- Discovery GMGN rank 24h: token sudah migrasi, umur >=24 jam,
-  MC $100-500K, likuiditas >=$25K, volume 24h >=$15K.
-- Pullback close 25-60% di bawah high 24 jam dari kline GMGN 15m
-  (candle tertutup saja).
-- Support swing low disentuh >=2x dalam 12 jam (toleransi 3%, gap
-  >=2 candle), pantulan >=8% pernah terjadi; trigger candle hijau,
-  low <= support+3%, close support-3% s.d. +5%.
-  Aturan persis backtest mid-cap kita: 205 trade, expectancy
-  +3,41%/trade, positif train/test, survivorship caveat. Paper-worthy,
-  bukan bukti live.
-- Gerbang keamanan: mint/freeze renounced, bukan wash trading,
-  honeypot terukur ditolak, top10 <=30%, dev <=3%, bundler <=30%,
-  insider <=5%. Field tidak terukur ditolak, bukan dianggap 0.
-- Smart degen, KOL, fee claim: label shadow saja, bukan gerbang.
-  Fee claim belum ada sumber event di play ini (tidak terukur).
-- Exit TP +30%, SL -15%, time-stop 24 jam, cooldown 24 jam/token.
-  Tanpa trailing. Size 0,05 SOL, maks 3 posisi, modal paper 5 SOL.
-- Fill paper dari quote Jupiter entry/exit; DexScreener hanya pemicu
-  exit dan harga entry segar. Tanpa key Jupiter posisi tidak dibuka.
-- Semua kandidat tercatat di sinyal/jurnal, termasuk yang ditolak
-  beserta alasannya.
-
-## Menjalankan di VPS
-
-Key hanya di `.env` VPS, jangan pernah di chat/repo:
-
-```
-GMGN_API_KEY=<key user>
-GMGN_PRIVATE_KEY_PATH=/home/ubuntu/gmgn_private.pem
-JUPITER_API_KEY=<key user>
-```
-
+## Deploy VPS
 ```
 cd ~/ov && git pull
 pm2 restart overlap
 pm2 logs overlap --lines 30 --nostream | grep -a overlap
 ```
+Mini App port 8793 sama, badge PAPER, keterangan siap salin, reset
+ketik RESET. Sampel play lama tidak dicampur; state definisi lama
+dibuang otomatis saat start, reset Mini App tetap dianjurkan.
 
-Log harus menyebut PLAY BARU pullback token tua GMGN. Sesudah itu reset
-data Mini App (ketik RESET). Mini App read-only + reset, badge PAPER,
-keterangan siap salin; siapa pun yang tahu alamat bisa melihat dan
-mereset data paper, tidak bisa trading.
-
-Frekuensi jujur: jauh lebih rendah dari play lama. Backtest menghasilkan
-205 trade dari 54 pool selama berbulan-bulan; perkiraan kasar 0-3
-trade/hari, bisa nol berhari-hari. Baca hasil di 50 trade untuk cek
-kerusakan, keputusan awal di 100 trade; jangan live sebelum >=100
-trade positif sesudah biaya, bertahan tanpa 3 terbaik, >=3 sesi dan
->=3 hari.
+Baca 50 episode untuk cek kerusakan, putuskan di 100: expectancy
+mirror sesudah biaya positif dan bertahan tanpa 3 terbaik, selisih
+entry vs dia rata-rata di bawah titik impas ~7,5%.

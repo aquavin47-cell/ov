@@ -1,129 +1,82 @@
 import assert from 'node:assert';
-import { evaluatePullback, findSupport } from '../src/scoring.js';
-import { freshState, openPosition, exitDecision, closePosition, openBlockReason, stats, normalizeState } from '../src/paper.js';
-import { selectPair, KNOWN_QUOTES } from '../src/sources.js';
-import { readiness } from '../src/readiness.js';
-import { summaryText, funnelText, MINIAPP_PAGE, publicState } from '../src/miniapp.js';
-import { buildShadowLabel, shadowStats } from '../src/shadow.js';
-import { parseDotEnv } from '../src/env.js';
-import { createCycleRunner } from '../src/scheduler.js';
-import { generateKeyPairSync } from 'node:crypto';
-import { writeFileSync, unlinkSync } from 'node:fs';
-import { gmgnStatus, gmgnSign, gmgnRankParams, parseRankRow, parseKline, fetchGmgnRank, fetchGmgnKline, _resetGmgnForTest } from '../src/gmgn.js';
-let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
-function candles() {
-  const base = Math.floor(Date.now() / 1000) - 120 * 900; const out = [];
-  for (let i = 0; i < 120; i++) {
-    let close = 2; if (i >= 72) close = 1.02 + (i % 10 === 0 ? 0.1 : 0);
-    out.push({ time: base + i * 900, open: close, high: close * 1.01,
-      low: i >= 72 && i % 8 === 0 ? 1 : close * 0.99, close });
-  }
-  out[119] = { ...out[119], open: 1, low: 1, close: 1.03, high: 1.04 };
-  return out;
+import { parseWalletTx } from '../src/az1s.js';
+import { freshState, openEpisode, rawFraction, applyArmSell, mechanicalDecision, finalizeEpisode, stats } from '../src/paper.js';
+import { jupiterQuote, _resetJupiterForTest } from '../src/jupiter.js';
+import { summaryText, publicState, MINIAPP_PAGE } from '../src/miniapp.js';
+import { CONFIG } from '../src/config.js';
+let n = 0; const ok = (name, fn) => { fn(); n++; console.log('PASS', name); };
+const W = CONFIG.wallet;
+function fakeTx({ solBefore, solAfter, fee = 5000, pre = [], post = [] }) {
+  return { blockTime: 1700000000, meta: { err: null, fee, preBalances: [solBefore], postBalances: [solAfter],
+    preTokenBalances: pre.map(([mint, amt]) => ({ owner: W, mint, uiTokenAmount: { uiAmount: amt } })),
+    postTokenBalances: post.map(([mint, amt]) => ({ owner: W, mint, uiTokenAmount: { uiAmount: amt } })) },
+    transaction: { signatures: ['sig1'], message: { accountKeys: [{ pubkey: W }] } } };
 }
-const cand = () => ({ mint: 'Mint11111111111111111111111111111111111111', symbol: 'T',
-  priceUsd: 1.03, mcUsd: 200000, liquidityUsd: 50000, volume24Usd: 50000,
-  ageHours: 72, migrated: true, sources: ['gmgn_rank24h'],
-  security: { renouncedMint: true, renouncedFreeze: true, washTrading: false, honeypot: null,
-    top10Pct: 15, devPct: 0, bundlerPct: 0, insiderPct: 0 },
-  shadow: { smartDegenCount: 2, renownedCount: 0, feeClaim: null } });
-const ev = evaluatePullback(cand(), candles());
-ok(ev.pass, 'pullback support lolos: ' + ev.reasons);
-ok(ev.depthPct > 48 && ev.depthPct < 50, 'depth dari high24');
-ok(findSupport(candles(), 119).touches >= 2, 'support >=2');
-ok(!evaluatePullback({ ...cand(), ageHours: 2 }, candles()).pass, 'umur muda gugur');
-ok(!evaluatePullback({ ...cand(), migrated: false }, candles()).pass, 'belum migrasi gugur');
-const badSec = cand(); badSec.security = { ...badSec.security, bundlerPct: 80 };
-ok(evaluatePullback(badSec, candles()).reasons.some(r => r.startsWith('bundler')), 'bundler gerbang');
-const noSec = cand(); noSec.security = { ...noSec.security, top10Pct: null };
-ok(!evaluatePullback(noSec, candles()).pass, 'tidak terukur bukan 0');
-ok(evaluatePullback(cand(), candles().slice(0, 50)).reasons.includes('kline_kurang'), 'kline kurang');
-// GMGN rank parse + params
-const row = parseRankRow({ address: cand().mint, symbol: 'T', price: '1.03', market_cap: 200000,
-  liquidity: 50000, volume: 50000, creation_timestamp: Date.now() / 1000 - 72 * 3600,
-  exchange: 'pump_amm', renounced_mint: 1, renounced_freeze_account: 1, is_wash_trading: false,
-  top_10_holder_rate: 0.15, dev_team_hold_rate: 0, bundler_rate: 0, rat_trader_amount_rate: 0,
-  smart_degen_count: 2, renowned_count: 0 });
-ok(row.migrated && row.security.top10Pct === 15 && row.security.devPct === 0, 'rank parse');
-const rp = gmgnRankParams();
-ok(rp.interval === '24h' && rp.min_marketcap === 100000 && rp.min_created === '24h', 'rank params');
-const kl = parseKline({ data: { list: [
-  { time: Math.floor(Date.now() / 1000) - 1800, open: '1', high: '1.1', low: '0.9', close: '1.05', amount: '100' },
-  { time: Math.floor(Date.now() / 1000) - 60, open: '1', high: '1.1', low: '0.9', close: '1.05', amount: '100' },
-] } });
-ok(kl.length === 1, 'candle berjalan dibuang');
-// GMGN auth status + signing mock
-const { privateKey } = generateKeyPairSync('ed25519');
-const pemPath = '/tmp/gmgn-test.pem';
-writeFileSync(pemPath, privateKey.export({ type: 'pkcs8', format: 'pem' }));
-ok(gmgnStatus({ GMGN_API_KEY: 'x', GMGN_PRIVATE_KEY_PATH: pemPath }).enabled, 'gmgn aktif key+file');
-ok(!gmgnStatus({}).enabled, 'tanpa key mati');
-ok(gmgnSign(privateKey, '/v1/market/rank', { chain: 'sol' }, null, 1).length > 20, 'signing');
-_resetGmgnForTest();
-let rankUrl = null;
-const fetched = await fetchGmgnRank(Date.now(), {
-  env: { GMGN_API_KEY: 'x', GMGN_PRIVATE_KEY_PATH: pemPath },
-  fetchImpl: async (url) => { rankUrl = String(url); return { ok: true, headers: { get: () => null },
-    json: async () => ({ code: 0, data: { rank: [{ address: cand().mint, symbol: 'T', price: 1,
-      market_cap: 200000, liquidity: 50000, volume: 50000,
-      creation_timestamp: Date.now() / 1000 - 72 * 3600, exchange: 'raydium',
-      renounced_mint: 1, renounced_freeze_account: 1, is_wash_trading: false,
-      top_10_holder_rate: 0.1, dev_team_hold_rate: 0, bundler_rate: 0, rat_trader_amount_rate: 0 }] } }) }; },
+ok('parse buy dia: harga fill dari SOL bersih/token', () => {
+  const p = parseWalletTx(fakeTx({ solBefore: 10e9, solAfter: 10e9 - 3.01e9 - 5000, post: [['MintA', 3010]] }));
+  assert.equal(p.events[0].side, 'buy'); assert.ok(Math.abs(p.events[0].solAmount - 3.01) < 1e-6);
+  assert.ok(Math.abs(p.events[0].priceSolPerToken - 0.001) < 1e-9);
 });
-ok(fetched.candidates.length === 1 && rankUrl.includes('/v1/market/rank'), 'rank fetch mock');
-// Kline: from/to wajib milidetik (detik = jendela 1970, list kosong)
-_resetGmgnForTest();
-let klineUrl = null; const klineNow = Date.now();
-const klFetched = await fetchGmgnKline(cand().mint, klineNow, {
-  env: { GMGN_API_KEY: 'x', GMGN_PRIVATE_KEY_PATH: pemPath }, noPacing: true,
-  fetchImpl: async (url) => { klineUrl = new URL(String(url)); return { ok: true,
-    headers: { get: () => null },
-    json: async () => ({ code: 0, data: { list: Array.from({ length: 120 }, (_, i) => ({
-      time: Math.floor(klineNow / 1000) - (120 - i) * 900, open: '1', high: '1.1',
-      low: '0.9', close: '1.05', amount: '100' })) } }) }; },
+ok('parse sell parsial: fraksi dari saldo dia sebelum', () => {
+  const p = parseWalletTx(fakeTx({ solBefore: 10e9, solAfter: 10e9 + 1.5e9 - 5000, pre: [['MintA', 3010]], post: [['MintA', 1505]] }));
+  assert.equal(p.events[0].side, 'sell'); assert.ok(Math.abs(p.events[0].sellFraction - 0.5) < 1e-9);
 });
-ok(Number(klineUrl.searchParams.get('to')) > 1e12
-  && Number(klineUrl.searchParams.get('to')) - Number(klineUrl.searchParams.get('from')) === 36 * 3600 * 1000,
-  'kline from/to milidetik');
-ok(klFetched.length >= 97, 'kline candle cukup: ' + klFetched.length);
-unlinkSync(pemPath);
-// Paper fill quote, exit TP/SL/time, cooldown 24j
-const s = freshState(); ok(s.balanceSol === 5, 'modal 5');
-const c = cand(); c.shadow = buildShadowLabel(c, ev);
-c.jupiterEntry = { ok: true, side: 'entry', tokenAmount: 1000, tokenAmountRaw: '1000000000',
-  decimals: 6, impliedPriceUsd: 1.03, diffPct: 0 };
-const pos = openPosition(s, c, ev); ok(pos && pos.depthPct != null, 'open quote');
-ok(exitDecision(pos, 1.03 * 1.31).reason === 'tp', 'TP30');
-const closed = closePosition(s, pos, 1.03 * 1.31, 262000, 'tp', Date.now(),
-  { ok: true, side: 'exit', proceedsSol: 0.065, impliedPriceUsd: 1.339, diffPct: 0 });
-ok(Math.abs(closed.netPct - 29) < 0.01, 'net proceeds-biaya sisa');
-ok(openBlockReason(s, c.mint, Date.now()) === 'cooldown', 'cooldown 24j');
-ok(stats(s).closed === 1 && shadowStats(s).groups.smart.ada.n === 1, 'stats shadow');
-ok(summaryText(s).includes('Pullback PAPER') && summaryText(s).includes('BELUM SIAP LIVE'), 'keterangan');
-ok(funnelText({ discovery: 3, evaluated: 3, passed: 1, opened: 1, rejectReasons: {}, gmgn: {}, klineRequests: 1 }).includes('pullback_token_tua_gmgn'), 'funnel');
-ok(MINIAPP_PAGE.includes('PAPER') && MINIAPP_PAGE.includes('Salin keterangan'), 'miniapp badge salin');
-// Script halaman wajib ter-parse: escape di template literal yang
-// bocor jadi newline asli mematikan seluruh JS (keterangan macet
-// di memuat..., update terakhir kosong).
-let pageJsOk = false;
-try { new Function(MINIAPP_PAGE.match(/<script>([\s\S]*)<\/script>/)[1]); pageJsOk = true; } catch {}
-ok(pageJsOk, 'script miniapp ter-parse');
-// State play lama (shadow bentuk lama) tidak boleh membuat
-// /api/state gagal sebelum reset sampel dilakukan user.
-const oldState = freshState();
-oldState.closed = [{ id: '1', mint: cand().mint, symbol: 'OLD', netPct: -99.74, pnlSol: -0.05,
-  closedAt: Date.now(), exitReason: 'sl', entryMcUsd: 50000, exitMcUsd: 100, holdSec: 60,
-  fillMode: 'jupiter_quote', proceedsSol: 0.00013, sizeSol: 0.05, residualCostPct: 1,
-  shadow: { sourceType: 'overlap', momentumBand: 'tinggi' },
-  jupiterEntry: { ok: true, side: 'entry', diffPct: 2 },
-  jupiterExit: { ok: true, side: 'exit', diffPct: -47, proceedsSol: 0.00013 } }];
-oldState.signals = [{ symbol: 'SIG', sources: ['trenches_gmgn'], reasons: ['momentum_kurang'], opened: false, shadow: {} }];
-ok(publicState(oldState).summary.includes('Overlap Pullback PAPER'), 'publicState state lama');
-ok(readiness(s).status === 'BELUM SIAP LIVE', 'readiness');
-ok(parseDotEnv('A=1 # x\nB="2"').A === '1', 'dotenv');
-ok(selectPair([{ chainId: 'solana', baseToken: { address: c.mint }, priceUsd: '1',
-  quoteToken: { address: [...KNOWN_QUOTES][0] }, liquidity: { usd: 1 }, pairAddress: 'P' }], c.mint)?.pairAddress === 'P', 'pair identitas');
-ok(normalizeState(null).balanceSol === 5, 'normalize');
-let ran = 0; const runner = createCycleRunner(() => {});
-await runner.run('x', async () => { ran++; }); ok(ran === 1, 'runner');
+ok('tx gagal / wallet tidak ada -> null', () => {
+  assert.equal(parseWalletTx({ meta: { err: {} } }), null);
+});
+ok('rawFraction BigInt persis', () => {
+  assert.equal(rawFraction('45000001', 0.5), '22500000');
+  assert.equal(rawFraction('45000001', 1), '45000001');
+});
+ok('mekanis: cut -15, cut 90dtk, TP 2x/3x, trailing, time-stop', () => {
+  const s = freshState();
+  const mk = () => openEpisode(s, { mint: 'M' + Math.random(), hisBuy: { solAmount: 3, priceSolPerToken: 1, signature: 'x' }, entryQuote: { tokenAmount: 1, tokenAmountRaw: '100', impliedSolPerToken: 1, diffVsHisPct: 5 }, latencyMs: 1, now: 1000000 });
+  let p = mk(); assert.equal(mechanicalDecision(p, 0.84, 1005000).reason, 'cut_15'); s.open.pop();
+  p = mk(); assert.equal(mechanicalDecision(p, 1.05, 1000000 + 91000).reason, 'cut_90dtk'); s.open.pop();
+  p = mk(); assert.equal(mechanicalDecision(p, 1.25, 1000000 + 91000), null); s.open.pop(); // pernah +25% lolos cut 90dtk
+  p = mk();
+  assert.equal(mechanicalDecision(p, 2.1, 1060000).reason, 'tp_2x');
+  assert.equal(mechanicalDecision(p, 3.2, 1120000).reason, 'tp_3x');
+  assert.equal(mechanicalDecision(p, 3.2 * 0.74, 1180000).reason, 'trailing'); s.open.pop();
+  p = mk(); mechanicalDecision(p, 1.5, 1060000);
+  assert.equal(mechanicalDecision(p, 1.4, 1000000 + 16 * 60000).reason, 'time_stop'); s.open.pop();
+});
+ok('saldo hanya lengan mirror, mekanis pembanding', () => {
+  const s = freshState();
+  const p = openEpisode(s, { mint: 'MintB', hisBuy: { solAmount: 3, priceSolPerToken: 1, signature: 'x' }, entryQuote: { tokenAmount: 45, tokenAmountRaw: '45000000', impliedSolPerToken: 1, diffVsHisPct: 10 }, latencyMs: 900 });
+  applyArmSell(p, 'mirror', p.arms.mirror.remainingRaw, 0.07, 'mirror_exit_dia');
+  applyArmSell(p, 'mekanis', p.arms.mekanis.remainingRaw, 0.02, 'cut_15');
+  const rec = finalizeEpisode(s, p);
+  assert.ok(Math.abs(s.balanceSol - (5 + rec.pnlSol)) < 1e-9);
+  assert.ok(rec.netPct > 0 && rec.mekanis.netPct < 0);
+  assert.equal(stats(s).closed, 1);
+});
+ok('maks 3 posisi, satu per mint', () => {
+  const s = freshState();
+  const q = { tokenAmount: 1, tokenAmountRaw: '100', impliedSolPerToken: 1, diffVsHisPct: 0 };
+  for (let i = 0; i < 3; i++) assert.ok(openEpisode(s, { mint: 'M' + i, hisBuy: { solAmount: 3, priceSolPerToken: 1, signature: 'x' }, entryQuote: q, latencyMs: 1 }));
+  assert.equal(openEpisode(s, { mint: 'M9', hisBuy: { solAmount: 3, priceSolPerToken: 1, signature: 'x' }, entryQuote: q, latencyMs: 1 }), null);
+});
+ok('summary + publicState + script halaman parse', () => {
+  const s = freshState();
+  assert.match(summaryText(s), /Dry-Run Copy AZ1S PAPER/);
+  assert.match(summaryText(s), /BELUM SIAP LIVE/);
+  assert.equal(publicState(s).mode, 'PAPER');
+  const script = MINIAPP_PAGE.match(/<script>([\s\S]*)<\/script>/)[1];
+  new Function(script.replace(/load\(\); setInterval\(load,3000\);/, ''));
+});
+// Quote Jupiter mock: entry selisih vs dia, sanity entry liar ditolak.
+_resetJupiterForTest();
+const mockFetch = async (url) => ({
+  ok: true, status: 200,
+  json: async () => String(url).includes('/price/')
+    ? { MintA: { decimals: 6 } }
+    : { outAmount: '45000000', router: 'mock', priceImpact: 1.2 },
+});
+const q = await jupiterQuote({ mint: 'MintA', side: 'entry', sizeSol: 0.05, hisPriceSolPerToken: 0.001, env: { JUPITER_API_KEY: 'x' }, fetchImpl: mockFetch });
+assert.equal(q.ok, true); assert.ok(Math.abs(q.diffVsHisPct - 11.11) < 0.1); n++; console.log('PASS quote entry selisih vs dia');
+const qBad = await jupiterQuote({ mint: 'MintA', side: 'entry', sizeSol: 0.05, hisPriceSolPerToken: 0.00001, env: { JUPITER_API_KEY: 'x' }, fetchImpl: mockFetch });
+assert.equal(qBad.ok, false); n++; console.log('PASS quote entry liar ditolak');
+const qNoKey = await jupiterQuote({ mint: 'MintA', side: 'entry', sizeSol: 0.05, env: {}, fetchImpl: mockFetch });
+assert.equal(qNoKey.skipped, 'tanpa_key'); n++; console.log('PASS tanpa key tidak ada posisi');
 console.log(`${n} check PASS`);

@@ -1,104 +1,46 @@
 import { createServer } from 'node:http';
 import { CONFIG } from './config.js';
-import { stats, quoteStats } from './paper.js';
-import { readiness } from './readiness.js';
-import { shadowStats } from './shadow.js';
+import { stats } from './paper.js';
 
-// Mini App read-only + reset data (ketik RESET). Tidak ada tombol live,
-// tidak ada ubah setting. Terbuka di IP publik tanpa login: siapa pun yang
-// tahu alamat bisa melihat posisi/PnL dan mereset data paper. Hanya
-// simulasi yang hilang, bukan uang — tidak ada jalur live di bot ini.
-
+// Mini App read-only + reset ketik RESET. Badge PAPER, tanpa tombol live.
 export function escapeHtml(v) {
-  return String(v ?? '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  }[c]));
+  return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 const fmt = (n, d = 4) => n == null ? '–' : Number(n).toFixed(d).replace('.', ',');
 const pct = (n) => n == null ? '–' : `${n >= 0 ? '+' : ''}${fmt(n, 2)}%`;
+const armLine = (label, a) => `${label}: n=${a.n} exp ${pct(a.expectancyPct)}/trade WR ${a.wr == null ? '–' : fmt(a.wr, 0) + '%'} median ${pct(a.medianPct)} PnL ${fmt(a.pnlSol)} SOL${a.withoutTop3Pct != null ? ` tanpa 3 terbaik ${pct(a.withoutTop3Pct)}` : ''}`;
 
-// Ringkasan corong satu siklus poll: discovery per sumber, ter-enrich,
-// dievaluasi, lolos, dibuka, dan alasan tolak terbanyak. Membuat penolakan
-// massal terlihat, bukan diam seperti sebelumnya.
-export function funnelText(f) {
-  if (!f) return 'Corong siklus terakhir: belum ada poll';
-  const top = Object.entries(f.rejectReasons || {}).sort((a,b)=>b[1]-a[1]).slice(0,4)
-    .map(([k,v])=>`${k}=${v}`).join(', ') || '–';
-  const g = f.gmgn ? ` · GMGN rank request ${f.gmgn.requests||0} terlihat ${f.gmgn.seen||0} kline ${f.klineRequests||0}${f.gmgn.skipped?' dilewati '+f.gmgn.skipped:''}${f.gmgn.cooldownSec?', backoff GMGN sisa '+f.gmgn.cooldownSec+'dtk':''}` : '';
-  return `Corong siklus terakhir: discovery ${f.discovery} (gmgn_rank24h) universe pullback_token_tua_gmgn · dievaluasi ${f.evaluated} · lolos ${f.passed} · dibuka ${f.opened} · tolak terbanyak: ${top}${g}`;
-}
-export function jupiterText(state) {
-  const q = quoteStats(state);
-  if (!CONFIG.jupiterQuoteEnabled && !q.checks) {
-    return 'Fill quote Jupiter: mati (JUPITER_API_KEY kosong), posisi tidak dibuka tanpa quote entry';
-  }
-  if (!q.ok) {
-    return `Fill quote Jupiter: aktif, ${q.checks} cek, ${q.failed} gagal, belum ada fill terukur`;
-  }
-  return `Fill quote Jupiter: ${q.ok} fill sah (entry ${q.entryChecks}, exit ${q.exitChecks}), ${q.failed} gagal${q.invalid ? `, ${q.invalid} tidak sah ditolak` : ''} · selisih quote vs observasi pemicu rata-rata ${pct(q.avgDiffPct)} (abs ${pct(q.avgAbsDiffPct)}) · entry ${pct(q.avgEntryDiffPct)} · exit ${pct(q.avgExitDiffPct)} · PnL dari proceeds quote`;
-}
-
-// Ringkasan label shadow: hasil trade tertutup sah dipecah per sumber,
-// smart/KOL/kedalaman. Label saja, bukan gerbang;
-// kelompok kecil diberi peringatan supaya tidak dibaca sebagai bukti.
-export function shadowText(state) {
-  const sh = shadowStats(state);
-  const g = (x) => `n=${x.n} exp ${pct(x.expectancyPct)} WR ${x.wr == null ? '–' : fmt(x.wr, 0) + '%'}`;
-  const lines = [
-    `Shadow (label saja, bukan gerbang): berlabel ${sh.labeled}/${sh.validClosed} trade sah`,
-    `Shadow smart degen: ada ${g(sh.groups.smart.ada)} / tidak ${g(sh.groups.smart.tidak)} · KOL ada ${g(sh.groups.kol.ada)} / tidak ${g(sh.groups.kol.tidak)} · fee claim tidak terukur`,
-    `Shadow kedalaman pullback: <40% ${g(sh.groups.depth.dangkal)} / >=40% ${g(sh.groups.depth.dalam)}`,
-  ];
-  if (sh.smallSample) lines.push(`Peringatan shadow: sampel kecil (${sh.smallGroups.join(', ')}; patokan n>=30/kelompok) — jangan jadikan gerbang.`);
-  return lines;
-}
 export function summaryText(state, ts = Date.now()) {
   const s = stats(state);
   const when = new Date(ts).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  // Modal dan top-up ditampilkan terpisah dari PnL supaya saldo yang
-  // naik karena top-up tidak dibaca sebagai profit.
-  const capital = Number.isFinite(state.paperCapitalSol) ? state.paperCapitalSol : CONFIG.paperBalanceSol;
-  const appliedTopUps = (state.paperTopUps || []).filter(t => t.appliedAt);
-  const topUpText = appliedTopUps.length
-    ? ` · top-up paper ${appliedTopUps.map(t => `+${fmt(t.amountSol)} SOL`).join(', ')} tercatat, bukan PnL`
-    : '';
+  const f = state.feed || {};
   return [
-    `Overlap Pullback PAPER — ${when} WIB`,
-    `Saldo paper: ${fmt(state.balanceSol)} SOL · modal paper ${fmt(capital)} SOL${topUpText} · PnL total ${fmt(state.realizedPnlSol)} SOL · hari ini ${fmt(state.pnlTodaySol)} SOL (${state.tradesToday} trade)`,
-    `Trade tertutup: ${s.closed} (menang ${s.wins} / kalah ${s.losses}) · WR ${s.wr == null ? '–' : fmt(s.wr, 1) + '%'}${s.corrupt ? ` · ${s.corrupt} trade KORUP dikarantina, tidak dihitung` : ''}`,
-    `Expectancy: ${pct(s.expectancyPct)}/trade · ${s.expectancySol == null ? '–' : fmt(s.expectancySol) + ' SOL/trade'} · median ${pct(s.medianPct)}`,
-    `Posisi terbuka: ${state.open.length} · sinyal hari ini: ${state.signalsToday}`,
-    funnelText(state.feed?.lastFunnel),
-    jupiterText(state),
-    ...shadowText(state),
-    `Kesiapan live: ${readiness(state).status} (kriteria buatan kita, bukan janji profit)`,
-    `Catatan: paper fill quote Jupiter (entry token amount quote, exit proceeds quote; DexScreener hanya pemicu dari harga fill entry quote, poll posisi 10dtk jalur terpisah), net sesudah biaya sisa ${CONFIG.quoteResidualCostPct}% untuk jaringan/deviasi eksekusi (fee pool/impact sudah di quote), exit TP +${CONFIG.tpPct}%/SL ${CONFIG.slPct}%/time-stop 24 jam, pullback 25-60% support 15m, MC $100-500K umur>=24jam, bukan uang sungguhan.`,
+    `Overlap Dry-Run Copy AZ1S PAPER — ${when} WIB`,
+    `Saldo paper: ${fmt(state.balanceSol)} SOL · modal paper ${fmt(state.paperCapitalSol)} SOL · PnL total ${fmt(state.realizedPnlSol)} SOL · hari ini ${fmt(state.pnlTodaySol)} SOL (${state.tradesToday} trade)`,
+    `Trade tertutup (lengan utama mirror): ${s.closed} (menang ${s.wins} / kalah ${s.losses}) · WR ${s.wr == null ? '–' : fmt(s.wr, 1) + '%'}`,
+    `Expectancy: ${pct(s.expectancyPct)}/trade · median ${pct(s.medianPct)}${s.withoutTop3Pct != null ? ` · tanpa 3 terbaik ${pct(s.withoutTop3Pct)}` : ''}`,
+    armLine('Lengan mekanis pembanding (tidak masuk saldo)', s.mekanis),
+    `Selisih harga entry kita vs fill dia rata-rata: ${pct(s.avgEntryDiffVsHisPct)} · latensi stream rata-rata: ${s.avgLatencyMs == null ? '–' : s.avgLatencyMs + 'ms'}`,
+    `Posisi terbuka: ${state.open.length} · sinyal hari ini: ${state.signalsToday} · buy dia terlihat ${f.buysSeen || 0} · sell dia ${f.sellsSeen || 0} · stream ${f.streamMessages || 0} pesan ${f.streamBytes || 0} byte`,
+    `Fill quote Jupiter: ${f.jupiter?.ok || 0} sah, ${f.jupiter?.failed || 0} gagal${f.jupiter?.lastError ? `, error terakhir ${f.jupiter.lastError}` : ''} · PnL dari proceeds quote`,
+    `Kesiapan live: BELUM SIAP LIVE (dry-run copy belum terbukti; baca 50 episode cek kerusakan, putuskan di 100)`,
+    `Catatan: dry-run paper mengikuti buy AZ1S >=${CONFIG.minBuySol} SOL, size ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions}, adds diabaikan, exit utama mirror fraksi sell dia, pembanding mekanis cut-15%/90dtk tanpa+20%/TP25% 2x+3x/trailing/time-stop ${CONFIG.maxHoldMin}mnt, net sesudah biaya sisa ${CONFIG.quoteResidualCostPct}%, bukan uang sungguhan.`,
   ].join('\n');
 }
-
 export function publicState(state, ts = Date.now()) {
-  const s = stats(state);
   return {
-    mode: 'PAPER', updatedAt: ts,
-    balanceSol: state.balanceSol, realizedPnlSol: state.realizedPnlSol,
-    paperCapitalSol: state.paperCapitalSol ?? null, paperTopUps: state.paperTopUps || [],
-    pnlTodaySol: state.pnlTodaySol, tradesToday: state.tradesToday,
-    signalsToday: state.signalsToday, lastResetAt: state.lastResetAt,
-    feed: state.feed, stats: s, readiness: readiness(state),
-    jupiter: { enabled: CONFIG.jupiterQuoteEnabled, ...quoteStats(state) },
-    shadow: shadowStats(state),
-    open: state.open.map(p => ({
-      ...p, ageSec: Math.round((ts - p.openedAt) / 1000),
-      pctNow: (p.lastPriceUsd / p.entryPriceUsd - 1) * 100,
-    })),
+    mode: 'PAPER', updatedAt: ts, balanceSol: state.balanceSol,
+    paperCapitalSol: state.paperCapitalSol, realizedPnlSol: state.realizedPnlSol,
+    pnlTodaySol: state.pnlTodaySol, tradesToday: state.tradesToday, signalsToday: state.signalsToday,
+    feed: state.feed, stats: stats(state),
+    open: state.open.map(p => ({ ...p, ageSec: Math.round((ts - p.openedAt) / 1000) })),
     closed: [...state.closed].slice(-100).reverse(),
     signals: [...state.signals].slice(-50).reverse(),
     summary: summaryText(state, ts),
   };
 }
-
 export const MINIAPP_PAGE = `<!doctype html><html lang="id"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Overlap Pullback Paper</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Overlap Dry-Run AZ1S</title>
 <style>body{font-family:system-ui;background:#0b0f17;color:#e8edf5;margin:0;padding:16px}
 .badge{background:#14532d;color:#bbf7d0;padding:2px 10px;border-radius:99px;font-size:13px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0}
@@ -106,10 +48,10 @@ export const MINIAPP_PAGE = `<!doctype html><html lang="id"><head><meta charset=
 .card b{font-size:22px;display:block;margin-top:4px}
 button{background:#1d2739;color:#e8edf5;border:0;border-radius:99px;padding:8px 18px}
 button.on{background:#2563eb}pre{white-space:pre-wrap;background:#141b29;padding:14px;border-radius:14px}
-.row{background:#141b29;border-radius:12px;padding:10px 14px;margin:8px 0;font-size:14px}
+.row{background:#141b29;border-radius:12px;padding:10px 14px;margin:8px 0;font-size:14px;word-break:break-all}
 .pos{color:#4ade80}.neg{color:#f87171}input{background:#141b29;color:#fff;border:1px solid #334155;border-radius:8px;padding:8px}</style>
 </head><body>
-<h2 style="display:inline">Overlap</h2> <span class="badge">PAPER</span>
+<h2 style="display:inline">Overlap Dry-Run AZ1S</h2> <span class="badge">PAPER</span>
 <span id="clock" style="float:right;color:#93a4bd"></span>
 <div style="margin:12px 0"><button id="bDash" class="on">Dashboard</button> <button id="bOrd">Orders</button></div>
 <div id="dash"></div><div id="orders" style="display:none"></div>
@@ -129,56 +71,31 @@ const pc=n=>n==null?'–':(n>=0?'+':'')+f(n,2)+'%';
 const cls=n=>n>=0?'pos':'neg';
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function card(l,v){return '<div class="card"><small>'+l+'</small><b>'+v+'</b></div>'}
-function shLine(p){const s=p&&p.shadow;if(!s)return '';
- return '<br><small>shadow pullback '+(s.depthPct==null?'tidak terukur':f(s.depthPct,1)+'%')
-  +' · support '+(s.supportTouches??'–')+' sentuhan · smart '+(s.smartDegenCount??'tidak terukur')
-  +' · KOL '+(s.renownedCount??'tidak terukur')+' · fee claim tidak terukur</small>'}
-function shGroup(label,x){return label+' n='+x.n+' exp '+pc(x.expectancyPct)+' WR '+(x.wr==null?'–':f(x.wr,0)+'%')}
-// Label quote tidak masuk akal (termasuk label lama sebelum sanity)
-// tidak ditampilkan sebagai angka selisih.
-function qLine(l,side){if(!l)return '';
- if(l.terminalZero)return '<br>fill quote Jupiter exit TANPA RUTE berulang, proceeds 0';
- if(l.ok&&(l.rugQuote||(l.diffPct>-95&&l.diffPct<1900)))return '<br>fill quote Jupiter '+side+' selisih vs observasi '+pc(l.diffPct)+(l.rugQuote?' (rug, proceeds nyaris nol)':'')+(side==='exit'&&l.proceedsSol!=null?' · proceeds '+f(l.proceedsSol)+' SOL':'')+(side==='entry'&&l.tokenAmount!=null?' · token '+f(l.tokenAmount,2):'');
- if(l.invalid||(l.ok&&!(l.diffPct>-95&&l.diffPct<1900)))return '<br>quote Jupiter '+side+' tidak sah, fill ditolak';
- return '<br>quote Jupiter '+side+' gagal: '+esc(l.error||l.skipped||'-')}
 function render(){ if(!data)return; const s=data.stats;
  document.getElementById('dash').innerHTML='<div class="grid">'
  +card('Saldo paper',f(data.balanceSol)+' SOL')+card('PnL hari ini',f(data.pnlTodaySol)+' SOL')
  +card('Trade tertutup',s.closed+' · WR '+(s.wr==null?'–':f(s.wr,1)+'%'))
- +card('Expectancy',pc(s.expectancyPct)+'/trade')
- +card('Posisi terbuka',data.open.length)+card('Sinyal hari ini',data.signalsToday)+'</div>'
- +'<h3>Feed screening</h3><div class="row">polls '+data.feed.polls
-   +(data.feed.lastError?'<br><span class="neg">error terakhir: '+esc(data.feed.lastError)+'</span>':'')
-   +'<br>'+esc((data.summary.split('\\n').find(x=>x.startsWith('Corong'))||'corong belum ada'))+'</div>'
- +'<h3>Label shadow</h3><div class="row">berlabel '+data.shadow.labeled+'/'+data.shadow.validClosed+' trade sah'
-   +'<br>smart degen: '+shGroup('ada',data.shadow.groups.smart.ada)+' · '+shGroup('tidak',data.shadow.groups.smart.tidak)
-   +'<br>KOL: '+shGroup('ada',data.shadow.groups.kol.ada)+' · '+shGroup('tidak',data.shadow.groups.kol.tidak)
-   +'<br>kedalaman: '+shGroup('<40%',data.shadow.groups.depth.dangkal)+' · '+shGroup('>=40%',data.shadow.groups.depth.dalam)
-   +(data.shadow.smallSample?'<br><span class="neg">sampel kecil — label saja</span>':'')+'</div>'
- +'<h3>Kesiapan live</h3><div class="row"><b class="'+(data.readiness.ready?'pos':'neg')+'">'+data.readiness.status+'</b><br>'
-   +data.readiness.criteria.map(c=>(c.ok?'✓ ':'✗ ')+c.label+' — '+c.detail).join('<br>')
-   +'<br><small>'+data.readiness.note+'</small></div>'
- +'<h3>Posisi terbuka</h3>'+(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.sources.join('+'))
-   +' · MC entry $'+Math.round(p.entryMcUsd).toLocaleString()+' → $'+Math.round(p.lastMcUsd).toLocaleString()
-   +' · <span class="'+cls(p.pctNow)+'">'+pc(p.pctNow)+'</span> · umur '+p.ageSec+'dtk'+(p.exitPending?' · <span class="neg">exit pending quote ('+esc(p.exitPending.reason)+', coba '+p.exitPending.attempts+'x)</span>':'')+'</div>').join('')||'<div class="row">belum ada</div>')
- ;
+ +card('Expectancy mirror',pc(s.expectancyPct)+'/trade')
+ +card('Posisi terbuka',data.open.length)+card('Selisih entry vs dia',pc(s.avgEntryDiffVsHisPct))+'</div>'
+ +'<h3>Stream AZ1S</h3><div class="row">buy dia terlihat '+data.feed.buysSeen+' · sell dia '+data.feed.sellsSeen
+   +' · stream '+data.feed.streamMessages+' pesan '+data.feed.streamBytes+' byte'
+   +(data.feed.lastError?'<br><span class="neg">error terakhir: '+esc(data.feed.lastError)+'</span>':'')+'</div>'
+ +'<h3>Lengan mekanis pembanding</h3><div class="row">n='+s.mekanis.n+' exp '+pc(s.mekanis.expectancyPct)
+   +' WR '+(s.mekanis.wr==null?'–':f(s.mekanis.wr,0)+'%')+' median '+pc(s.mekanis.medianPct)
+   +'<br><small>tidak masuk saldo, hanya pembanding exit</small></div>'
+ +'<h3>Posisi terbuka</h3>'+(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> buy dia '+f(p.hisBuySol,2)
+   +' SOL · selisih entry '+pc(p.entryQuote.diffVsHisPct)+' · umur '+p.ageSec+'dtk · multiple terakhir '+f(p.lastMultiple,2)+'x'
+   +'<br>mirror '+(p.arms.mirror.closedAt?'tutup '+esc(p.arms.mirror.exitReason):'terbuka, '+p.arms.mirror.sells.length+' sell parsial')
+   +' · mekanis '+(p.arms.mekanis.closedAt?'tutup '+esc(p.arms.mekanis.exitReason):'terbuka')+'</div>').join('')||'<div class="row">belum ada</div>');
  document.getElementById('orders').innerHTML='<h3>Open</h3>'
- +(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.mint)+'<br>sumber '+esc(p.sources.join('+'))
-   +' · pullback '+(p.depthPct==null?'–':f(p.depthPct,1)+'%')+' · size '+p.sizeSol+' SOL · umur '+p.ageSec+'dtk'
-   +shLine(p)
-   +qLine(p.jupiterEntry,'entry')
-   +'</div>').join('')||'<div class="row">belum ada</div>')
- +'<h3>Closed</h3>'+(data.closed.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.exitReason)
-   +(p.corrupt?' · <span class="neg">KORUP — tidak dihitung</span>':'')
-   +(p.stalePrice?' · harga stale':'')
-   +' · MC $'+Math.round(p.entryMcUsd).toLocaleString()+' → $'+Math.round(p.exitMcUsd||0).toLocaleString()
+ +(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.mint)+'<br>buy dia '+f(p.hisBuySol,2)
+   +' SOL · latensi '+(p.latencyMs==null?'–':p.latencyMs+'ms')+' · selisih entry '+pc(p.entryQuote.diffVsHisPct)+'</div>').join('')||'<div class="row">belum ada</div>')
+ +'<h3>Closed</h3>'+(data.closed.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> mirror '+esc(p.exitReason)
    +' · <span class="'+cls(p.netPct)+'">'+pc(p.netPct)+'</span> · '+f(p.pnlSol)+' SOL · hold '+p.holdSec+'dtk'
-   +shLine(p)
-   +qLine(p.jupiterEntry,'entry')
-   +qLine(p.jupiterExit,'exit')
-   +'</div>').join('')||'<div class="row">belum ada</div>')
- +'<h3>Sinyal terakhir</h3>'+data.signals.map(x=>'<div class="row">'+esc(x.symbol)+' '+esc(x.sources.join('+'))
-   +' · '+(x.opened?'DIBUKA':esc(x.reasons.join(', ')))+shLine(x)+'</div>').join('');
+   +'<br>mekanis '+esc(p.mekanis.exitReason)+' · <span class="'+cls(p.mekanis.netPct)+'">'+pc(p.mekanis.netPct)+'</span>'
+   +' · selisih entry '+pc(p.entryDiffVsHisPct)+' · latensi '+(p.latencyMs==null?'–':p.latencyMs+'ms')+'</div>').join('')||'<div class="row">belum ada</div>')
+ +'<h3>Sinyal terakhir</h3>'+data.signals.map(x=>'<div class="row">'+esc(x.symbol)+' buy dia '+f(x.hisSol,2)
+   +' SOL · '+(x.opened?'DIBUKA dry-run':esc((x.reasons||[]).join(', ')))+'</div>').join('');
 }
 let copyManual=false,copyTimer=null;
 function setCopyMsg(msg,ok){const el=document.getElementById('copyMsg');el.textContent=msg;el.style.color=ok?'#4ade80':'#fbbf24'}
@@ -231,16 +148,11 @@ export function startMiniApp(getState, onReset, cfg = CONFIG, log = console.log)
     }
     if (req.method === 'POST' && req.url === '/api/reset') {
       let body = '';
-      for await (const chunk of req) {
-        body += chunk;
-        if (body.length > 1024) { res.writeHead(413); return res.end('terlalu besar'); }
-      }
-      let confirm = null;
-      try { confirm = JSON.parse(body).confirm; } catch {}
+      for await (const chunk of req) { body += chunk; if (body.length > 1024) { res.writeHead(413); return res.end('terlalu besar'); } }
+      let confirm = null; try { confirm = JSON.parse(body).confirm; } catch {}
       if (confirm !== 'RESET') { res.writeHead(400); return res.end('ketik RESET'); }
       onReset();
-      res.writeHead(200, { 'content-type': 'application/json' });
-      return res.end(JSON.stringify({ ok: true }));
+      res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ ok: true }));
     }
     res.writeHead(405); res.end('read-only');
   } catch (e) {
@@ -248,9 +160,7 @@ export function startMiniApp(getState, onReset, cfg = CONFIG, log = console.log)
     if (!res.headersSent) res.writeHead(500);
     res.end('error');
   } });
-  // Port terpakai/error listen tidak boleh mematikan bot paper-nya.
   server.on('error', (e) => log(`[miniapp] error server (bot lanjut tanpa Mini App): ${e.message}`));
-  server.listen(cfg.miniappPort, '0.0.0.0', () =>
-    log(`[miniapp] read-only http://0.0.0.0:${cfg.miniappPort}/`));
+  server.listen(cfg.miniappPort, '0.0.0.0', () => log(`[miniapp] read-only http://0.0.0.0:${cfg.miniappPort}/`));
   return server;
 }
