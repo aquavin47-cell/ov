@@ -4,7 +4,7 @@ import { freshState, normalizeState, openPosition, rawFractionOf, applySell, exi
 import { gmgnRankParams, parseRankRow, filterGate, candidateReason, parseTrigger, fetchRank, fetchTrigger, gmgnStatus, _resetGmgnForTest } from '../src/gmgn.js';
 import { countActiveFromAccounts, fetchActiveHolders } from '../src/holders.js';
 import { jupiterQuote, _resetJupiterForTest } from '../src/jupiter.js';
-import { summaryText, publicState, MINIAPP_PAGE } from '../src/miniapp.js';
+import { summaryText, publicState, formatSignalText, MINIAPP_PAGE } from '../src/miniapp.js';
 import { CONFIG } from '../src/config.js';
 let n = 0; const ok = (name, fn) => { fn(); n++; console.log('PASS', name); };
 
@@ -115,8 +115,25 @@ ok('maks 3 posisi satu per mint', () => {
   assert.equal(openPosition(s, { candidate: cand({ mint: 'M9' }), entryQuote, reason: 'uji' }), null);
   assert.equal(openPosition(s, { candidate: cand({ mint: 'M0' }), entryQuote, reason: 'uji' }), null);
 });
+ok('format usulan/sinyal wajib lengkap', () => {
+  const text = formatSignalText({
+    symbol: 'AAA', mint: 'MintA111', opened: true, sizeSol: 0.05,
+    marketCapUsd: 500000, liquidityUsd: 120000, ageMin: 90,
+    top10Rate: 0.2, devRate: 0.01, bundlerRate: 0.05,
+    trigger: { volume15mUsd: 9000 }, reason: 'lolos filter+trigger uji',
+  });
+  for (const part of ['AAA MintA111', 'MC $500000', 'liquidity $120000', 'age 1,5 jam',
+    'top10 20,0%', 'dev 1,0%', 'bundlers 5,0%', 'volume15m $9000',
+    'alasan: lolos filter+trigger uji',
+    'rencana exit: TP1 +35% jual 50%, TP2 +70% jual 30%, sisa trailing 20% [Kita], hard SL -22%']) {
+    assert.ok(text.includes(part), part);
+  }
+});
 ok('summary + publicState + script halaman parse', () => {
   const s = freshState();
+  s.signals.push({ symbol: 'AAA', mint: 'MintA111', opened: true, sizeSol: 0.05, marketCapUsd: 500000, liquidityUsd: 120000, ageMin: 90, top10Rate: 0.2, devRate: 0.01, bundlerRate: 0.05, trigger: { volume15mUsd: 9000 }, reason: 'lolos filter+trigger uji' });
+  assert.match(summaryText(s), /Sinyal terakhir/);
+  assert.match(summaryText(s), /volume15m \$9000/);
   assert.match(summaryText(s), /Overlap Filter MC100k PAPER/);
   assert.match(summaryText(s), /BELUM SIAP LIVE/);
   assert.equal(publicState(s).mode, 'PAPER');

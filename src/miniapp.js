@@ -9,6 +9,35 @@ export function escapeHtml(v) {
 const fmt = (n, d = 4) => n == null ? '–' : Number(n).toFixed(d).replace('.', ',');
 const pct = (n) => n == null ? '–' : `${n >= 0 ? '+' : ''}${fmt(n, 2)}%`;
 
+// Format usulan/sinyal wajib [User]: ticker+CA, MC, liquidity, age,
+// top10%, dev%, bundlers%, volume15menit, alasan lolos filter+trigger,
+// rencana exit TP1+35 jual50 TP2+70 jual30 sisa trailing hard SL-22.
+export function exitPlanText() {
+  return `TP1 +35% jual 50%, TP2 +70% jual 30%, sisa trailing ${CONFIG.trailPct}% [Kita], hard SL ${CONFIG.stopLossPct}%, time-stop ${CONFIG.maxHoldMin / 60} jam [Kita]`;
+}
+const ratePct = (v) => v == null ? '–' : `${(v * 100).toFixed(1).replace('.', ',')}%`;
+const ageText = (ageMin) => ageMin == null ? '–' : ageMin >= 1440 ? `${(ageMin / 1440).toFixed(1).replace('.', ',')} hari` : ageMin >= 60 ? `${(ageMin / 60).toFixed(1).replace('.', ',')} jam` : `${Math.round(ageMin)} mnt`;
+export function formatSignalText(x) {
+  const alasan = x.opened
+    ? (x.reason || 'lolos filter+trigger')
+    : `tidak dibuka: ${(x.reasons || []).join(', ') || '-'}${x.reason ? ` · ${x.reason}` : ''}`;
+  return [
+    `${x.symbol} ${x.mint}${x.opened ? ` · DIBUKA paper size ${x.sizeSol ?? CONFIG.sizeSol} SOL` : ''}`,
+    `MC $${Math.round(x.marketCapUsd || 0)} · liquidity $${Math.round(x.liquidityUsd || 0)} · age ${ageText(x.ageMin)} · top10 ${ratePct(x.top10Rate)} · dev ${ratePct(x.devRate)} · bundlers ${ratePct(x.bundlerRate)} · volume15m ${x.trigger?.volume15mUsd == null ? 'tidak terukur' : '$' + Math.round(x.trigger.volume15mUsd)}`,
+    `alasan: ${alasan}`,
+    `rencana exit: ${exitPlanText()}`,
+  ].join('\n');
+}
+export function positionSignal(p) {
+  return {
+    symbol: p.symbol, mint: p.mint, opened: true, sizeSol: p.sizeSol,
+    marketCapUsd: p.entry.marketCapUsd, liquidityUsd: p.entry.liquidityUsd,
+    ageMin: p.entry.createdAt ? (p.openedAt - p.entry.createdAt) / 60000 : null,
+    top10Rate: p.entry.top10Rate, devRate: p.entry.devRate, bundlerRate: p.entry.bundlerRate,
+    trigger: p.entry.trigger, reason: p.entry.reason,
+  };
+}
+
 export function summaryText(state, ts = Date.now()) {
   const s = stats(state);
   const when = new Date(ts).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -23,7 +52,8 @@ export function summaryText(state, ts = Date.now()) {
     `Posisi terbuka: ${state.open.length} · sinyal hari ini: ${state.signalsToday}`,
     funnel ? `Corong siklus terakhir: discovery ${funnel.discovery} · dievaluasi ${funnel.evaluated} · cek trigger ${funnel.triggerChecked || 0} · lolos ${funnel.passed} · dibuka ${funnel.opened} · tolak terbanyak: ${rejects || '-'}` : 'Corong siklus terakhir: belum ada',
     `GMGN: rank request ${f.gmgn?.rankRequests || 0} · kline trigger ${f.gmgn?.klineRequests || 0} · terlihat ${f.gmgn?.seen || 0} · rate limited ${f.gmgn?.rateLimited || 0}${f.gmgn?.cooldownRemainingSec ? ` · cooldown ${f.gmgn.cooldownRemainingSec}dtk` : ''}${f.lastError ? ` · error terakhir ${f.lastError}` : ''}`,
-    ...state.open.map(p => `Usulan/posisi: ${p.symbol} ${p.mint} · MC $${Math.round(p.entry.marketCapUsd || 0)} · liq $${Math.round(p.entry.liquidityUsd || 0)} · age entry ${p.entry.createdAt ? Math.round((p.openedAt - p.entry.createdAt) / 60000) + ' mnt' : '–'} · top10 ${p.entry.top10Rate == null ? '–' : (p.entry.top10Rate * 100).toFixed(1) + '%'} · alasan: ${p.entry.reason || 'lolos filter user'} · size ${p.sizeSol} SOL · exit plan TP1 +35% jual 50%, TP2 +70% jual 30%, sisa trailing ${CONFIG.trailPct}% [Kita], SL ${CONFIG.stopLossPct}%, time-stop ${CONFIG.maxHoldMin / 60} jam [Kita]`),
+    ...state.open.map(p => `Usulan/posisi:\n${formatSignalText(positionSignal(p))}`),
+    ...(state.signals.length ? [`Sinyal terakhir:\n${[...state.signals].slice(-5).reverse().map(formatSignalText).join('\n---\n')}`] : []),
     `Fill quote Jupiter: ${f.jupiter?.ok || 0} sah, ${f.jupiter?.failed || 0} gagal${f.jupiter?.lastError ? `, error terakhir ${f.jupiter.lastError}` : ''} · PnL dari proceeds quote`,
     `Kesiapan live: BELUM SIAP LIVE (filter baru belum terbukti; approval user wajib sebelum buy/sell live, jalur live tidak dibangun)`,
     `Catatan: dry-run paper filter user MC $100k-1,5M, liquidity >=$50k, age >=30mnt, top10 <=32%, dev <=5%, bundlers <=15%, trigger volume15m >=$6k + harga tidak turun >12%/10mnt + aktivitas beli berjalan (proksi volume terarah 5mnt [Kita]), tidak terukur ditolak, size ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions}, TP1 +35% jual 50% + TP2 +70% jual 30% + sisa trailing ${CONFIG.trailPct}% [Kita], SL ${CONFIG.stopLossPct}%, time-stop ${CONFIG.maxHoldMin / 60} jam [Kita], net sesudah biaya sisa ${CONFIG.quoteResidualCostPct}%, bukan uang sungguhan.`,
@@ -98,9 +128,14 @@ function render(){ if(!data)return; const s=data.stats; const fn=data.feed.lastF
  +'<h3>Closed</h3>'+(data.closed.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.exitReason)
    +' · <span class="'+cls(p.netPct)+'">'+pc(p.netPct)+'</span> · '+f(p.pnlSol)+' SOL · hold '+p.holdSec+'dtk · peak '+f(p.peakMultiple,2)+'x</div>').join('')||'<div class="row">belum ada</div>')
  +'<h3>Sinyal terakhir</h3>'+data.signals.map(x=>'<div class="row"><b>'+esc(x.symbol)+'</b> '+esc(x.mint)
-   +'<br>MC $'+f(x.marketCapUsd,0)+' · liq $'+f(x.liquidityUsd,0)+' · age '+(x.ageMin==null?'–':f(x.ageMin,0)+' mnt')
+   +(x.opened?' · DIBUKA paper size '+x.sizeSol+' SOL':'')
+   +'<br>MC $'+f(x.marketCapUsd,0)+' · liquidity $'+f(x.liquidityUsd,0)+' · age '+(x.ageMin==null?'–':f(x.ageMin,0)+' mnt')
    +' · top10 '+(x.top10Rate==null?'–':f(x.top10Rate*100,1)+'%')
-   +' · '+(x.opened?'DIBUKA paper size '+x.sizeSol+' SOL · exit TP1 +35% 50%, TP2 +70% 30%, SL -22%':esc((x.reasons||[]).join(', ')))+'</div>').join('');
+   +' · dev '+(x.devRate==null?'–':f(x.devRate*100,1)+'%')
+   +' · bundlers '+(x.bundlerRate==null?'–':f(x.bundlerRate*100,1)+'%')
+   +' · volume15m '+(!x.trigger||x.trigger.volume15mUsd==null?'tidak terukur':'$'+f(x.trigger.volume15mUsd,0))
+   +'<br>alasan: '+esc(x.opened?(x.reason||'lolos filter+trigger'):'tidak dibuka: '+((x.reasons||[]).join(', ')||'-'))
+   +'<br>rencana exit: TP1 +35% jual 50%, TP2 +70% jual 30%, sisa trailing 20% [Kita], hard SL -22%, time-stop 12 jam [Kita]</div>').join('');
 }
 let copyManual=false,copyTimer=null;
 function setCopyMsg(msg,ok){const el=document.getElementById('copyMsg');el.textContent=msg;el.style.color=ok?'#4ade80':'#fbbf24'}

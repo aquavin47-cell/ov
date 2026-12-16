@@ -21,8 +21,11 @@ live, yang tidak dibangun di sini.
   posisi [Kita, dipertahankan], satu per mint.
 - Exit: TP1 +35% jual 50%, TP2 +70% jual 30%, SL -22%.
 
-Setiap usulan/posisi di Mini App dan keterangan menyertakan ticker +
-CA, MC, liquidity, age, top10, alasan singkat, size, dan exit plan.
+Setiap usulan/sinyal di Mini App dan keterangan (5 sinyal terakhir)
+memakai format wajib: ticker + CA, MC, liquidity, age, top10%, dev%,
+bundlers%, volume15menit, alasan lolos filter+trigger (atau alasan
+tidak dibuka), size, dan rencana exit TP1 +35% jual 50%, TP2 +70%
+jual 30%, sisa trailing, hard SL -22%.
 
 ## Operasional [Kita]
 - Discovery GMGN market rank interval 1h, poll 60 detik (bobot 1,
