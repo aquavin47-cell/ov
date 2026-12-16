@@ -3,7 +3,7 @@ import { evaluatePullback, findSupport } from '../src/scoring.js';
 import { freshState, openPosition, exitDecision, closePosition, openBlockReason, stats, normalizeState } from '../src/paper.js';
 import { selectPair, KNOWN_QUOTES } from '../src/sources.js';
 import { readiness } from '../src/readiness.js';
-import { summaryText, funnelText, MINIAPP_PAGE } from '../src/miniapp.js';
+import { summaryText, funnelText, MINIAPP_PAGE, publicState } from '../src/miniapp.js';
 import { buildShadowLabel, shadowStats } from '../src/shadow.js';
 import { parseDotEnv } from '../src/env.js';
 import { createCycleRunner } from '../src/scheduler.js';
@@ -102,6 +102,23 @@ ok(stats(s).closed === 1 && shadowStats(s).groups.smart.ada.n === 1, 'stats shad
 ok(summaryText(s).includes('Pullback PAPER') && summaryText(s).includes('BELUM SIAP LIVE'), 'keterangan');
 ok(funnelText({ discovery: 3, evaluated: 3, passed: 1, opened: 1, rejectReasons: {}, gmgn: {}, klineRequests: 1 }).includes('pullback_token_tua_gmgn'), 'funnel');
 ok(MINIAPP_PAGE.includes('PAPER') && MINIAPP_PAGE.includes('Salin keterangan'), 'miniapp badge salin');
+// Script halaman wajib ter-parse: escape di template literal yang
+// bocor jadi newline asli mematikan seluruh JS (keterangan macet
+// di memuat..., update terakhir kosong).
+let pageJsOk = false;
+try { new Function(MINIAPP_PAGE.match(/<script>([\s\S]*)<\/script>/)[1]); pageJsOk = true; } catch {}
+ok(pageJsOk, 'script miniapp ter-parse');
+// State play lama (shadow bentuk lama) tidak boleh membuat
+// /api/state gagal sebelum reset sampel dilakukan user.
+const oldState = freshState();
+oldState.closed = [{ id: '1', mint: cand().mint, symbol: 'OLD', netPct: -99.74, pnlSol: -0.05,
+  closedAt: Date.now(), exitReason: 'sl', entryMcUsd: 50000, exitMcUsd: 100, holdSec: 60,
+  fillMode: 'jupiter_quote', proceedsSol: 0.00013, sizeSol: 0.05, residualCostPct: 1,
+  shadow: { sourceType: 'overlap', momentumBand: 'tinggi' },
+  jupiterEntry: { ok: true, side: 'entry', diffPct: 2 },
+  jupiterExit: { ok: true, side: 'exit', diffPct: -47, proceedsSol: 0.00013 } }];
+oldState.signals = [{ symbol: 'SIG', sources: ['trenches_gmgn'], reasons: ['momentum_kurang'], opened: false, shadow: {} }];
+ok(publicState(oldState).summary.includes('Overlap Pullback PAPER'), 'publicState state lama');
 ok(readiness(s).status === 'BELUM SIAP LIVE', 'readiness');
 ok(parseDotEnv('A=1 # x\nB="2"').A === '1', 'dotenv');
 ok(selectPair([{ chainId: 'solana', baseToken: { address: c.mint }, priceUsd: '1',

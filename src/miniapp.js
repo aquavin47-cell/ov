@@ -149,7 +149,7 @@ function render(){ if(!data)return; const s=data.stats;
  +card('Posisi terbuka',data.open.length)+card('Sinyal hari ini',data.signalsToday)+'</div>'
  +'<h3>Feed screening</h3><div class="row">polls '+data.feed.polls
    +(data.feed.lastError?'<br><span class="neg">error terakhir: '+esc(data.feed.lastError)+'</span>':'')
-   +'<br>'+esc((data.summary.split('\n').find(x=>x.startsWith('Corong'))||'corong belum ada'))+'</div>'
+   +'<br>'+esc((data.summary.split('\\n').find(x=>x.startsWith('Corong'))||'corong belum ada'))+'</div>'
  +'<h3>Label shadow</h3><div class="row">berlabel '+data.shadow.labeled+'/'+data.shadow.validClosed+' trade sah'
    +'<br>smart degen: '+shGroup('ada',data.shadow.groups.smart.ada)+' · '+shGroup('tidak',data.shadow.groups.smart.tidak)
    +'<br>KOL: '+shGroup('ada',data.shadow.groups.kol.ada)+' · '+shGroup('tidak',data.shadow.groups.kol.tidak)
