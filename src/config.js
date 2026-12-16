@@ -16,7 +16,10 @@ export const CONFIG = {
   paperBalanceSol: 0.5,          // [Kita] pola modal paper bot kita sebelumnya
   sizeSol: 0.05,                 // [Degen]
   maxPositions: 3,               // [Degen]
-  dailyLossLimitSol: 0.15,       // [Kita] pengaman sampel, bukan aturan Charon
+  // Batas rugi harian (dulu 0,15 SOL [Kita]) DIHAPUS 16 Des 2026 atas
+  // perintah user sesudah trade berhenti di PnL hari itu -0,1657 SOL.
+  // Tidak ada gerbang PnL harian lagi; populasi trade berubah sejak
+  // deploy ini, sampel sebelum/sesudah tidak dicampur tanpa label.
   costPct: 2,                    // [Kita] definisi lama pra-quote, hanya untuk
                                  // mengenali trade korup sampel lama
   // Fill paper sekarang dari quote Jupiter: fee pool, price impact,

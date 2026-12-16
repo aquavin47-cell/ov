@@ -106,7 +106,8 @@ tidak dihitung `holder_tidak_terukur` di corong.
 | Fee claim min | 2 SOL | bawaan kode Kaiser.charon |
 | Overlap | komponen skor terbesar | desain Charon |
 | Biaya sisa quote | 1% round-trip | buatan kita: fee jaringan/priority + deviasi eksekusi; fee pool/impact/router sudah di amount quote, biaya model lama 2% tidak dikurangkan lagi |
-| Modal paper / batas rugi harian / cooldown | 0,5 SOL / 0,15 SOL / 30 menit | buatan kita |
+| Modal paper / cooldown | 0,5 SOL / 30 menit | buatan kita |
+| Batas rugi harian | tidak ada | dihapus 16 Des 2026 atas perintah user sesudah trade berhenti di PnL hari itu -0,1657 SOL; populasi trade berubah, sampel sebelum/sesudah penghapusan tidak dicampur tanpa label |
 | Jendela overlap | 30 menit | buatan kita |
 
 Skor momentum 0–1 dihitung dari komponen tercatat: overlap sumber

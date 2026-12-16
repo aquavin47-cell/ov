@@ -38,7 +38,9 @@ export function openBlockReason(state, mint, ts = Date.now(), cfg = CONFIG) {
   rollDay(state, ts);
   if (state.open.length >= cfg.maxPositions) return 'posisi_penuh';
   if (state.open.some(p => p.mint === mint)) return 'sudah_terbuka';
-  if (state.pnlTodaySol <= -cfg.dailyLossLimitSol) return 'batas_rugi_harian';
+  // Batas rugi harian dihapus 16 Des 2026 atas perintah user:
+  // PnL hari berjalan (pnlTodaySol) hanya statistik Mini App,
+  // tidak lagi menggerbang pembukaan posisi.
   const exposure = state.open.reduce((a, p) => a + p.sizeSol, 0);
   if (state.balanceSol - exposure < cfg.sizeSol) return 'saldo_tidak_cukup';
   const last = [...state.closed].reverse().find(p => p.mint === mint && !p.corrupt);

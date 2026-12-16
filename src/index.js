@@ -568,7 +568,7 @@ const mode = process.argv[2];
 if (mode === '--demo') { await demo(); }
 else if (mode === '--smoke') { await smoke(); }
 else {
-  log(`[overlap] PAPER dipaksa, tanpa jalur live. MC $${CONFIG.mcMinUsd}-${CONFIG.mcMaxUsd}, umur <=${CONFIG.maxAgeMin}m, size ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions} posisi, TP +${CONFIG.tpPct}% SL ${CONFIG.slPct}% trailing +${CONFIG.trailingActivatePct}%/${CONFIG.trailingTrailPct}% hold maks ${CONFIG.maxHoldMin}m`);
+  log(`[overlap] PAPER dipaksa, tanpa jalur live. MC $${CONFIG.mcMinUsd}-${CONFIG.mcMaxUsd}, umur <=${CONFIG.maxAgeMin}m, size ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions} posisi, TP +${CONFIG.tpPct}% SL ${CONFIG.slPct}% trailing +${CONFIG.trailingActivatePct}%/${CONFIG.trailingTrailPct}% hold maks ${CONFIG.maxHoldMin}m; batas rugi harian DIHAPUS atas perintah user 16 Des 2026, populasi trade berubah, jangan campur sampel sebelum/sesudah tanpa label`);
   const gmgnBoot = gmgnStatus();
   log(gmgnBoot.enabled
     ? `[gmgn] trenches completed AKTIF sebagai sumber utama trenches_gmgn menggantikan trending_gecko; ${gmgnServerFilterText()}; flow 1jam/prescore/momentum tetap disaring lokal; label keamanan GMGN shadow saja bukan gerbang; universe trenches_gmgn_filter_degen berubah, RESET sampel wajib, jangan campur sampel trenches tanpa filter server`

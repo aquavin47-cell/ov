@@ -254,12 +254,14 @@ check('selectPair: identitas mint, pair entry diprioritaskan, quote aneh ditolak
   assert.equal(selectPair([pairs[3]], 'Mint111'), null);
   assert.equal(selectPair(pairs, 'MintTidakAda'), null);
 });
-check('maks 3 posisi dan batas rugi harian', () => {
+check('maks 3 posisi, tanpa batas rugi harian', () => {
   const s = freshState();
   for (let i = 0; i < 3; i++) openPosition(s, { ...good, mint: `M${i}` }, evaluate(good));
   assert.equal(openBlockReason(s, 'M9'), 'posisi_penuh');
+  // Batas rugi harian dihapus atas perintah user 16 Des 2026:
+  // PnL hari berjalan sangat negatif tidak lagi memblokir entry.
   const s2 = freshState(); s2.pnlTodaySol = -0.2;
-  assert.equal(openBlockReason(s2, 'M1'), 'batas_rugi_harian');
+  assert.equal(openBlockReason(s2, 'M1'), null);
 });
 
 check('parse event distribusi fee', () => {
