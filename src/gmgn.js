@@ -176,7 +176,9 @@ export async function fetchTrenches(now = Date.now(), opts = {}) {
   try {
     meta.requests += 1; stats.trenchesRequests += 1;
     const payload = await gmgnRequest('/v1/trenches', {
-      method: 'POST', body: gmgnTrenchesBody(), env, now,
+      // chain wajib sebagai query param (docs resmi gmgn-market:
+      // trenches --chain sol); tanpa ini API balas HTTP 400 missing chain.
+      method: 'POST', params: { chain: 'sol' }, body: gmgnTrenchesBody(), env, now,
       fetchImpl: opts.fetchImpl || globalThis.fetch, uuid: opts.uuid,
     });
     const rows = payload?.data?.new_creation || payload?.data?.data?.new_creation || [];

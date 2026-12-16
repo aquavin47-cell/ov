@@ -127,7 +127,9 @@ const gmgnFetch = async (url, init) => {
 };
 const tr = await fetchTrenches(Date.now(), { ...gmgnOpts, fetchImpl: gmgnFetch });
 assert.equal(tr.candidates.length, 1); assert.deepEqual(trenchesGate(tr.candidates[0]), []);
-n++; console.log('PASS fetch trenches mock');
+// Regresi HTTP 400 missing chain: chain=sol wajib terkirim sebagai query.
+assert.ok(seenUrls.some(u => u.includes('/v1/trenches') && new URL(u).searchParams.get('chain') === 'sol'));
+n++; console.log('PASS fetch trenches mock chain=sol terkirim');
 const vol = await fetchVolume5m('MintX', Date.now(), { ...gmgnOpts, fetchImpl: gmgnFetch });
 assert.equal(vol, 7000);
 assert.ok(seenUrls.some(u => u.includes('token_kline') && /from=\d{13}/.test(u)));
