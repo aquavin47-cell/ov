@@ -21,7 +21,7 @@ async function decimalsOf(mint, apiKey, fetchImpl, timeoutMs) {
   decimalsCache.set(mint, d); return d;
 }
 // side entry: SOL->mint sizeSol. side exit: mint->SOL tokenAmountRaw persis.
-// hisPriceSolPerToken: harga fill dia, untuk selisih harga copy.
+// hisPriceSolPerToken opsional untuk label selisih; bot trenches tidak memakainya.
 export async function jupiterQuote({ mint, side, sizeSol, tokenAmountRaw = null, hisPriceSolPerToken = null, env = process.env, fetchImpl = globalThis.fetch, timeoutMs = 8000, now = Date.now() } = {}) {
   const base = { side, at: now, source: 'jupiter_quote' };
   if (!jupiterEnabled(env)) return { ...base, ok: false, skipped: 'tanpa_key' };
@@ -40,7 +40,7 @@ export async function jupiterQuote({ mint, side, sizeSol, tokenAmountRaw = null,
     else { tokenAmount = Number(amountRaw) / 10 ** decimals; proceedsSol = Number(outRaw) / 1e9; impliedSolPerToken = proceedsSol / tokenAmount; }
     const diffVsHisPct = hisPriceSolPerToken > 0 ? (impliedSolPerToken / hisPriceSolPerToken - 1) * 100 : null;
     const label = { ...base, ok: true, router: q.router ?? null, priceImpactPct: Number(q.priceImpact) || 0, decimals, tokenAmount, tokenAmountRaw: side === 'entry' ? String(outRaw) : amountRaw, proceedsSol, impliedSolPerToken, diffVsHisPct };
-    // Sanity: entry jauh lebih mahal dari fill dia = quote/pair salah, jangan buka.
+    // Sanity bila harga pembanding diberikan: selisih liar = quote/pair salah.
     if (side === 'entry' && diffVsHisPct != null && (diffVsHisPct > 300 || diffVsHisPct < -80)) {
       return { ...label, ok: false, invalid: 'selisih_vs_dia_tidak_masuk_akal', error: `selisih vs fill dia ${diffVsHisPct.toFixed(1)}%` };
     }

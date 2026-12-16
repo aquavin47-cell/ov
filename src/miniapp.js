@@ -8,23 +8,24 @@ export function escapeHtml(v) {
 }
 const fmt = (n, d = 4) => n == null ? '–' : Number(n).toFixed(d).replace('.', ',');
 const pct = (n) => n == null ? '–' : `${n >= 0 ? '+' : ''}${fmt(n, 2)}%`;
-const armLine = (label, a) => `${label}: n=${a.n} exp ${pct(a.expectancyPct)}/trade WR ${a.wr == null ? '–' : fmt(a.wr, 0) + '%'} median ${pct(a.medianPct)} PnL ${fmt(a.pnlSol)} SOL${a.withoutTop3Pct != null ? ` tanpa 3 terbaik ${pct(a.withoutTop3Pct)}` : ''}`;
 
 export function summaryText(state, ts = Date.now()) {
   const s = stats(state);
   const when = new Date(ts).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const f = state.feed || {};
+  const funnel = f.lastFunnel;
+  const rejects = funnel ? Object.entries(funnel.rejects || {}).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([k,v])=>`${k}=${v}`).join(', ') : '-';
   return [
-    `Overlap Dry-Run Copy AZ1S PAPER — ${when} WIB`,
+    `Overlap Trenches PAPER — ${when} WIB`,
     `Saldo paper: ${fmt(state.balanceSol)} SOL · modal paper ${fmt(state.paperCapitalSol)} SOL · PnL total ${fmt(state.realizedPnlSol)} SOL · hari ini ${fmt(state.pnlTodaySol)} SOL (${state.tradesToday} trade)`,
-    `Trade tertutup (lengan utama mirror): ${s.closed} (menang ${s.wins} / kalah ${s.losses}) · WR ${s.wr == null ? '–' : fmt(s.wr, 1) + '%'}`,
+    `Trade tertutup: ${s.closed} (menang ${s.wins} / kalah ${s.losses}) · WR ${s.wr == null ? '–' : fmt(s.wr, 1) + '%'}`,
     `Expectancy: ${pct(s.expectancyPct)}/trade · median ${pct(s.medianPct)}${s.withoutTop3Pct != null ? ` · tanpa 3 terbaik ${pct(s.withoutTop3Pct)}` : ''}`,
-    armLine('Lengan mekanis pembanding (tidak masuk saldo)', s.mekanis),
-    `Selisih harga entry kita vs fill dia rata-rata: ${pct(s.avgEntryDiffVsHisPct)} · latensi stream rata-rata: ${s.avgLatencyMs == null ? '–' : s.avgLatencyMs + 'ms'}`,
-    `Posisi terbuka: ${state.open.length} · sinyal hari ini: ${state.signalsToday} · buy dia terlihat ${f.buysSeen || 0} · sell dia ${f.sellsSeen || 0} · stream ${f.streamMessages || 0} pesan ${f.streamBytes || 0} byte`,
+    `Posisi terbuka: ${state.open.length} · sinyal hari ini: ${state.signalsToday}`,
+    funnel ? `Corong siklus terakhir: discovery ${funnel.discovery} · dievaluasi ${funnel.evaluated} · cek volume ${funnel.volumeChecked} · cek holders ${funnel.holderChecked} · lolos ${funnel.passed} · dibuka ${funnel.opened} · tolak terbanyak: ${rejects || '-'}` : 'Corong siklus terakhir: belum ada',
+    `GMGN: trenches request ${f.gmgn?.trenchesRequests || 0} · kline ${f.gmgn?.klineRequests || 0} · terlihat ${f.gmgn?.seen || 0} · rate limited ${f.gmgn?.rateLimited || 0}${f.gmgn?.cooldownRemainingSec ? ` · cooldown ${f.gmgn.cooldownRemainingSec}dtk` : ''}${f.lastError ? ` · error terakhir ${f.lastError}` : ''}`,
     `Fill quote Jupiter: ${f.jupiter?.ok || 0} sah, ${f.jupiter?.failed || 0} gagal${f.jupiter?.lastError ? `, error terakhir ${f.jupiter.lastError}` : ''} · PnL dari proceeds quote`,
-    `Kesiapan live: BELUM SIAP LIVE (dry-run copy belum terbukti; baca 50 episode cek kerusakan, putuskan di 100)`,
-    `Catatan: dry-run paper mengikuti buy AZ1S >=${CONFIG.minBuySol} SOL, size ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions}, adds diabaikan, exit utama mirror fraksi sell dia, pembanding mekanis cut-15%/90dtk tanpa+20%/TP25% 2x+3x/trailing/time-stop ${CONFIG.maxHoldMin}mnt, net sesudah biaya sisa ${CONFIG.quoteResidualCostPct}%, bukan uang sungguhan.`,
+    `Kesiapan live: BELUM SIAP LIVE (play trenches belum terbukti; approval user wajib sebelum buy/sell live, jalur live tidak dibangun)`,
+    `Catatan: dry-run paper fresh pump.fun bonding curve <40%, holders aktif balance>0 >50, top10 GMGN <30%, volume5m kline GMGN >$5k, bundler <=30% bukan wash, size ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions}, TP 30% di 2x + 40% di 4x + sisa trailing ${CONFIG.trailPct}%, SL ${CONFIG.stopLossPct}%, volume drop <=${CONFIG.volumeDropRatio * 100}% entry, time-stop ${CONFIG.maxHoldMin}mnt, net sesudah biaya sisa ${CONFIG.quoteResidualCostPct}%, bukan uang sungguhan.`,
   ].join('\n');
 }
 export function publicState(state, ts = Date.now()) {
@@ -40,7 +41,7 @@ export function publicState(state, ts = Date.now()) {
   };
 }
 export const MINIAPP_PAGE = `<!doctype html><html lang="id"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Overlap Dry-Run AZ1S</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Overlap Trenches</title>
 <style>body{font-family:system-ui;background:#0b0f17;color:#e8edf5;margin:0;padding:16px}
 .badge{background:#14532d;color:#bbf7d0;padding:2px 10px;border-radius:99px;font-size:13px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0}
@@ -51,7 +52,7 @@ button.on{background:#2563eb}pre{white-space:pre-wrap;background:#141b29;padding
 .row{background:#141b29;border-radius:12px;padding:10px 14px;margin:8px 0;font-size:14px;word-break:break-all}
 .pos{color:#4ade80}.neg{color:#f87171}input{background:#141b29;color:#fff;border:1px solid #334155;border-radius:8px;padding:8px}</style>
 </head><body>
-<h2 style="display:inline">Overlap Dry-Run AZ1S</h2> <span class="badge">PAPER</span>
+<h2 style="display:inline">Overlap Trenches</h2> <span class="badge">PAPER</span>
 <span id="clock" style="float:right;color:#93a4bd"></span>
 <div style="margin:12px 0"><button id="bDash" class="on">Dashboard</button> <button id="bOrd">Orders</button></div>
 <div id="dash"></div><div id="orders" style="display:none"></div>
@@ -71,31 +72,27 @@ const pc=n=>n==null?'–':(n>=0?'+':'')+f(n,2)+'%';
 const cls=n=>n>=0?'pos':'neg';
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function card(l,v){return '<div class="card"><small>'+l+'</small><b>'+v+'</b></div>'}
-function render(){ if(!data)return; const s=data.stats;
+function render(){ if(!data)return; const s=data.stats; const fn=data.feed.lastFunnel;
  document.getElementById('dash').innerHTML='<div class="grid">'
  +card('Saldo paper',f(data.balanceSol)+' SOL')+card('PnL hari ini',f(data.pnlTodaySol)+' SOL')
  +card('Trade tertutup',s.closed+' · WR '+(s.wr==null?'–':f(s.wr,1)+'%'))
- +card('Expectancy mirror',pc(s.expectancyPct)+'/trade')
- +card('Posisi terbuka',data.open.length)+card('Selisih entry vs dia',pc(s.avgEntryDiffVsHisPct))+'</div>'
- +'<h3>Stream AZ1S</h3><div class="row">buy dia terlihat '+data.feed.buysSeen+' · sell dia '+data.feed.sellsSeen
-   +' · stream '+data.feed.streamMessages+' pesan '+data.feed.streamBytes+' byte'
+ +card('Expectancy',pc(s.expectancyPct)+'/trade')
+ +card('Posisi terbuka',data.open.length)+card('Sinyal hari ini',data.signalsToday)+'</div>'
+ +'<h3>Corong discovery</h3><div class="row">'+(fn?('discovery '+fn.discovery+' · dievaluasi '+fn.evaluated+' · cek volume '+fn.volumeChecked+' · cek holders '+fn.holderChecked+' · lolos '+fn.passed+' · dibuka '+fn.opened+'<br>tolak: '+esc(Object.entries(fn.rejects||{}).map(([k,v])=>k+'='+v).join(', ')||'-')):'belum ada siklus')
+   +'<br>GMGN trenches '+data.feed.gmgn.trenchesRequests+' request · kline '+data.feed.gmgn.klineRequests
    +(data.feed.lastError?'<br><span class="neg">error terakhir: '+esc(data.feed.lastError)+'</span>':'')+'</div>'
- +'<h3>Lengan mekanis pembanding</h3><div class="row">n='+s.mekanis.n+' exp '+pc(s.mekanis.expectancyPct)
-   +' WR '+(s.mekanis.wr==null?'–':f(s.mekanis.wr,0)+'%')+' median '+pc(s.mekanis.medianPct)
-   +'<br><small>tidak masuk saldo, hanya pembanding exit</small></div>'
- +'<h3>Posisi terbuka</h3>'+(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> buy dia '+f(p.hisBuySol,2)
-   +' SOL · selisih entry '+pc(p.entryQuote.diffVsHisPct)+' · umur '+p.ageSec+'dtk · multiple terakhir '+f(p.lastMultiple,2)+'x'
-   +'<br>mirror '+(p.arms.mirror.closedAt?'tutup '+esc(p.arms.mirror.exitReason):'terbuka, '+p.arms.mirror.sells.length+' sell parsial')
-   +' · mekanis '+(p.arms.mekanis.closedAt?'tutup '+esc(p.arms.mekanis.exitReason):'terbuka')+'</div>').join('')||'<div class="row">belum ada</div>');
+ +'<h3>Posisi terbuka</h3>'+(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> MC entry $'+f(p.entry.marketCapUsd,0)
+   +' · holders aktif '+p.entry.activeHolders+' · vol5m entry $'+f(p.entry.volume5mUsd,0)+' sekarang $'+f(p.lastVolume5mUsd,0)
+   +' · umur '+p.ageSec+'dtk · multiple '+f(p.lastMultiple,2)+'x peak '+f(p.peakMultiple,2)+'x'
+   +'<br>TP1 '+(p.tp1Done?'sudah':'belum')+' · TP2 '+(p.tp2Done?'sudah':'belum')+' · sell parsial '+p.sells.length
+   +(p.exitPending?'<br><span class="neg">exit pending '+esc(p.exitPending.reason)+': '+esc(p.exitPending.error)+'</span>':'')+'</div>').join('')||'<div class="row">belum ada</div>');
  document.getElementById('orders').innerHTML='<h3>Open</h3>'
- +(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.mint)+'<br>buy dia '+f(p.hisBuySol,2)
-   +' SOL · latensi '+(p.latencyMs==null?'–':p.latencyMs+'ms')+' · selisih entry '+pc(p.entryQuote.diffVsHisPct)+'</div>').join('')||'<div class="row">belum ada</div>')
- +'<h3>Closed</h3>'+(data.closed.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> mirror '+esc(p.exitReason)
-   +' · <span class="'+cls(p.netPct)+'">'+pc(p.netPct)+'</span> · '+f(p.pnlSol)+' SOL · hold '+p.holdSec+'dtk'
-   +'<br>mekanis '+esc(p.mekanis.exitReason)+' · <span class="'+cls(p.mekanis.netPct)+'">'+pc(p.mekanis.netPct)+'</span>'
-   +' · selisih entry '+pc(p.entryDiffVsHisPct)+' · latensi '+(p.latencyMs==null?'–':p.latencyMs+'ms')+'</div>').join('')||'<div class="row">belum ada</div>')
- +'<h3>Sinyal terakhir</h3>'+data.signals.map(x=>'<div class="row">'+esc(x.symbol)+' buy dia '+f(x.hisSol,2)
-   +' SOL · '+(x.opened?'DIBUKA dry-run':esc((x.reasons||[]).join(', ')))+'</div>').join('');
+ +(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.mint)+'<br>curve '+(p.entry.progress==null?'server<40%':f(p.entry.progress*100,1)+'%')
+   +' · top10 '+f(p.entry.top10Rate*100,1)+'% · bundler '+f(p.entry.bundlerRate*100,1)+'% · multiple '+f(p.lastMultiple,2)+'x</div>').join('')||'<div class="row">belum ada</div>')
+ +'<h3>Closed</h3>'+(data.closed.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.exitReason)
+   +' · <span class="'+cls(p.netPct)+'">'+pc(p.netPct)+'</span> · '+f(p.pnlSol)+' SOL · hold '+p.holdSec+'dtk · peak '+f(p.peakMultiple,2)+'x</div>').join('')||'<div class="row">belum ada</div>')
+ +'<h3>Sinyal terakhir</h3>'+data.signals.map(x=>'<div class="row">'+esc(x.symbol)+' MC $'+f(x.marketCapUsd,0)
+   +' · '+(x.opened?'DIBUKA paper':esc((x.reasons||[]).join(', ')))+'</div>').join('');
 }
 let copyManual=false,copyTimer=null;
 function setCopyMsg(msg,ok){const el=document.getElementById('copyMsg');el.textContent=msg;el.style.color=ok?'#4ade80':'#fbbf24'}
