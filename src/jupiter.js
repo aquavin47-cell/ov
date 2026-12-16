@@ -21,7 +21,7 @@ async function decimalsOf(mint, apiKey, fetchImpl, timeoutMs) {
   decimalsCache.set(mint, d); return d;
 }
 // side entry: SOL->mint sizeSol. side exit: mint->SOL tokenAmountRaw persis.
-// hisPriceSolPerToken opsional untuk label selisih; bot trenches tidak memakainya.
+// hisPriceSolPerToken opsional untuk label selisih; bot ini tidak memakainya.
 export async function jupiterQuote({ mint, side, sizeSol, tokenAmountRaw = null, hisPriceSolPerToken = null, env = process.env, fetchImpl = globalThis.fetch, timeoutMs = 8000, now = Date.now() } = {}) {
   const base = { side, at: now, source: 'jupiter_quote' };
   if (!jupiterEnabled(env)) return { ...base, ok: false, skipped: 'tanpa_key' };

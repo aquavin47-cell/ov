@@ -16,16 +16,17 @@ export function summaryText(state, ts = Date.now()) {
   const funnel = f.lastFunnel;
   const rejects = funnel ? Object.entries(funnel.rejects || {}).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([k,v])=>`${k}=${v}`).join(', ') : '-';
   return [
-    `Overlap Trenches PAPER — ${when} WIB`,
+    `Overlap Filter MC100k PAPER — ${when} WIB`,
     `Saldo paper: ${fmt(state.balanceSol)} SOL · modal paper ${fmt(state.paperCapitalSol)} SOL · PnL total ${fmt(state.realizedPnlSol)} SOL · hari ini ${fmt(state.pnlTodaySol)} SOL (${state.tradesToday} trade)`,
     `Trade tertutup: ${s.closed} (menang ${s.wins} / kalah ${s.losses}) · WR ${s.wr == null ? '–' : fmt(s.wr, 1) + '%'}`,
     `Expectancy: ${pct(s.expectancyPct)}/trade · median ${pct(s.medianPct)}${s.withoutTop3Pct != null ? ` · tanpa 3 terbaik ${pct(s.withoutTop3Pct)}` : ''}`,
     `Posisi terbuka: ${state.open.length} · sinyal hari ini: ${state.signalsToday}`,
-    funnel ? `Corong siklus terakhir: discovery ${funnel.discovery} · dievaluasi ${funnel.evaluated} · cek volume ${funnel.volumeChecked} · cek holders ${funnel.holderChecked} · lolos ${funnel.passed} · dibuka ${funnel.opened} · tolak terbanyak: ${rejects || '-'}` : 'Corong siklus terakhir: belum ada',
-    `GMGN: trenches request ${f.gmgn?.trenchesRequests || 0} · kline ${f.gmgn?.klineRequests || 0} · terlihat ${f.gmgn?.seen || 0} · rate limited ${f.gmgn?.rateLimited || 0}${f.gmgn?.cooldownRemainingSec ? ` · cooldown ${f.gmgn.cooldownRemainingSec}dtk` : ''}${f.lastError ? ` · error terakhir ${f.lastError}` : ''}`,
+    funnel ? `Corong siklus terakhir: discovery ${funnel.discovery} · dievaluasi ${funnel.evaluated} · lolos ${funnel.passed} · dibuka ${funnel.opened} · tolak terbanyak: ${rejects || '-'}` : 'Corong siklus terakhir: belum ada',
+    `GMGN: rank request ${f.gmgn?.rankRequests || 0} · terlihat ${f.gmgn?.seen || 0} · rate limited ${f.gmgn?.rateLimited || 0}${f.gmgn?.cooldownRemainingSec ? ` · cooldown ${f.gmgn.cooldownRemainingSec}dtk` : ''}${f.lastError ? ` · error terakhir ${f.lastError}` : ''}`,
+    ...state.open.map(p => `Usulan/posisi: ${p.symbol} ${p.mint} · MC $${Math.round(p.entry.marketCapUsd || 0)} · liq $${Math.round(p.entry.liquidityUsd || 0)} · age entry ${p.entry.createdAt ? Math.round((p.openedAt - p.entry.createdAt) / 60000) + ' mnt' : '–'} · top10 ${p.entry.top10Rate == null ? '–' : (p.entry.top10Rate * 100).toFixed(1) + '%'} · alasan: ${p.entry.reason || 'lolos filter user'} · size ${p.sizeSol} SOL · exit plan TP1 +35% jual 50%, TP2 +70% jual 30%, sisa trailing ${CONFIG.trailPct}% [Kita], SL ${CONFIG.stopLossPct}%, time-stop ${CONFIG.maxHoldMin / 60} jam [Kita]`),
     `Fill quote Jupiter: ${f.jupiter?.ok || 0} sah, ${f.jupiter?.failed || 0} gagal${f.jupiter?.lastError ? `, error terakhir ${f.jupiter.lastError}` : ''} · PnL dari proceeds quote`,
-    `Kesiapan live: BELUM SIAP LIVE (play trenches belum terbukti; approval user wajib sebelum buy/sell live, jalur live tidak dibangun)`,
-    `Catatan: dry-run paper fresh pump.fun bonding curve <40%, holders aktif balance>0 >50, top10 GMGN <30%, volume5m kline GMGN >$5k, bundler <=30% bukan wash, size ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions}, TP 30% di 2x + 40% di 4x + sisa trailing ${CONFIG.trailPct}%, SL ${CONFIG.stopLossPct}%, volume drop <=${CONFIG.volumeDropRatio * 100}% entry, time-stop ${CONFIG.maxHoldMin}mnt, net sesudah biaya sisa ${CONFIG.quoteResidualCostPct}%, bukan uang sungguhan.`,
+    `Kesiapan live: BELUM SIAP LIVE (filter baru belum terbukti; approval user wajib sebelum buy/sell live, jalur live tidak dibangun)`,
+    `Catatan: dry-run paper filter user MC $100k-1,5M, liquidity >=$50k, age >=30mnt, top10 <=32%, dev <=5%, bundlers <=15%, tidak terukur ditolak, size ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions}, TP1 +35% jual 50% + TP2 +70% jual 30% + sisa trailing ${CONFIG.trailPct}% [Kita], SL ${CONFIG.stopLossPct}%, time-stop ${CONFIG.maxHoldMin / 60} jam [Kita], net sesudah biaya sisa ${CONFIG.quoteResidualCostPct}%, bukan uang sungguhan.`,
   ].join('\n');
 }
 export function publicState(state, ts = Date.now()) {
@@ -41,7 +42,7 @@ export function publicState(state, ts = Date.now()) {
   };
 }
 export const MINIAPP_PAGE = `<!doctype html><html lang="id"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Overlap Trenches</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Overlap Filter MC100k</title>
 <style>body{font-family:system-ui;background:#0b0f17;color:#e8edf5;margin:0;padding:16px}
 .badge{background:#14532d;color:#bbf7d0;padding:2px 10px;border-radius:99px;font-size:13px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0}
@@ -52,7 +53,7 @@ button.on{background:#2563eb}pre{white-space:pre-wrap;background:#141b29;padding
 .row{background:#141b29;border-radius:12px;padding:10px 14px;margin:8px 0;font-size:14px;word-break:break-all}
 .pos{color:#4ade80}.neg{color:#f87171}input{background:#141b29;color:#fff;border:1px solid #334155;border-radius:8px;padding:8px}</style>
 </head><body>
-<h2 style="display:inline">Overlap Trenches</h2> <span class="badge">PAPER</span>
+<h2 style="display:inline">Overlap Filter MC100k</h2> <span class="badge">PAPER</span>
 <span id="clock" style="float:right;color:#93a4bd"></span>
 <div style="margin:12px 0"><button id="bDash" class="on">Dashboard</button> <button id="bOrd">Orders</button></div>
 <div id="dash"></div><div id="orders" style="display:none"></div>
@@ -78,21 +79,28 @@ function render(){ if(!data)return; const s=data.stats; const fn=data.feed.lastF
  +card('Trade tertutup',s.closed+' · WR '+(s.wr==null?'–':f(s.wr,1)+'%'))
  +card('Expectancy',pc(s.expectancyPct)+'/trade')
  +card('Posisi terbuka',data.open.length)+card('Sinyal hari ini',data.signalsToday)+'</div>'
- +'<h3>Corong discovery</h3><div class="row">'+(fn?('discovery '+fn.discovery+' · dievaluasi '+fn.evaluated+' · cek volume '+fn.volumeChecked+' · cek holders '+fn.holderChecked+' · lolos '+fn.passed+' · dibuka '+fn.opened+'<br>tolak: '+esc(Object.entries(fn.rejects||{}).map(([k,v])=>k+'='+v).join(', ')||'-')):'belum ada siklus')
-   +'<br>GMGN trenches '+data.feed.gmgn.trenchesRequests+' request · kline '+data.feed.gmgn.klineRequests
+ +'<h3>Corong discovery</h3><div class="row">'+(fn?('discovery '+fn.discovery+' · dievaluasi '+fn.evaluated+' · lolos '+fn.passed+' · dibuka '+fn.opened+'<br>tolak: '+esc(Object.entries(fn.rejects||{}).map(([k,v])=>k+'='+v).join(', ')||'-')):'belum ada siklus')
+   +'<br>GMGN rank '+data.feed.gmgn.rankRequests+' request'
    +(data.feed.lastError?'<br><span class="neg">error terakhir: '+esc(data.feed.lastError)+'</span>':'')+'</div>'
- +'<h3>Posisi terbuka</h3>'+(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> MC entry $'+f(p.entry.marketCapUsd,0)
-   +' · holders aktif '+p.entry.activeHolders+' · vol5m entry $'+f(p.entry.volume5mUsd,0)+' sekarang $'+f(p.lastVolume5mUsd,0)
-   +' · umur '+p.ageSec+'dtk · multiple '+f(p.lastMultiple,2)+'x peak '+f(p.peakMultiple,2)+'x'
+ +'<h3>Posisi terbuka</h3>'+(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.mint)
+   +'<br>MC entry $'+f(p.entry.marketCapUsd,0)+' · liq $'+f(p.entry.liquidityUsd,0)
+   +' · top10 '+f(p.entry.top10Rate*100,1)+'% · dev '+f(p.entry.devRate*100,1)+'% · bundler '+f(p.entry.bundlerRate*100,1)+'%'
+   +'<br>alasan: '+esc(p.entry.reason||'lolos filter user')+' · size '+p.sizeSol+' SOL'
+   +'<br>exit plan TP1 +35% jual 50%, TP2 +70% jual 30%, SL -22%'
+   +' · umur posisi '+p.ageSec+'dtk · multiple '+f(p.lastMultiple,2)+'x peak '+f(p.peakMultiple,2)+'x'
    +'<br>TP1 '+(p.tp1Done?'sudah':'belum')+' · TP2 '+(p.tp2Done?'sudah':'belum')+' · sell parsial '+p.sells.length
    +(p.exitPending?'<br><span class="neg">exit pending '+esc(p.exitPending.reason)+': '+esc(p.exitPending.error)+'</span>':'')+'</div>').join('')||'<div class="row">belum ada</div>');
  document.getElementById('orders').innerHTML='<h3>Open</h3>'
- +(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.mint)+'<br>curve '+(p.entry.progress==null?'server<40%':f(p.entry.progress*100,1)+'%')
-   +' · top10 '+f(p.entry.top10Rate*100,1)+'% · bundler '+f(p.entry.bundlerRate*100,1)+'% · multiple '+f(p.lastMultiple,2)+'x</div>').join('')||'<div class="row">belum ada</div>')
+ +(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.mint)
+   +'<br>MC $'+f(p.entry.marketCapUsd,0)+' · liq $'+f(p.entry.liquidityUsd,0)
+   +' · top10 '+f(p.entry.top10Rate*100,1)+'% · dev '+f(p.entry.devRate*100,1)+'% · bundler '+f(p.entry.bundlerRate*100,1)+'%'
+   +' · multiple '+f(p.lastMultiple,2)+'x</div>').join('')||'<div class="row">belum ada</div>')
  +'<h3>Closed</h3>'+(data.closed.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.exitReason)
    +' · <span class="'+cls(p.netPct)+'">'+pc(p.netPct)+'</span> · '+f(p.pnlSol)+' SOL · hold '+p.holdSec+'dtk · peak '+f(p.peakMultiple,2)+'x</div>').join('')||'<div class="row">belum ada</div>')
- +'<h3>Sinyal terakhir</h3>'+data.signals.map(x=>'<div class="row">'+esc(x.symbol)+' MC $'+f(x.marketCapUsd,0)
-   +' · '+(x.opened?'DIBUKA paper':esc((x.reasons||[]).join(', ')))+'</div>').join('');
+ +'<h3>Sinyal terakhir</h3>'+data.signals.map(x=>'<div class="row"><b>'+esc(x.symbol)+'</b> '+esc(x.mint)
+   +'<br>MC $'+f(x.marketCapUsd,0)+' · liq $'+f(x.liquidityUsd,0)+' · age '+(x.ageMin==null?'–':f(x.ageMin,0)+' mnt')
+   +' · top10 '+(x.top10Rate==null?'–':f(x.top10Rate*100,1)+'%')
+   +' · '+(x.opened?'DIBUKA paper size '+x.sizeSol+' SOL · exit TP1 +35% 50%, TP2 +70% 30%, SL -22%':esc((x.reasons||[]).join(', ')))+'</div>').join('');
 }
 let copyManual=false,copyTimer=null;
 function setCopyMsg(msg,ok){const el=document.getElementById('copyMsg');el.textContent=msg;el.style.color=ok?'#4ade80':'#fbbf24'}

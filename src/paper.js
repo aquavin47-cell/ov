@@ -1,20 +1,20 @@
-// Mesin paper bot trenches. Satu posisi per mint, maks 3, size 0,05.
-// Exit: TP 30% awal di 2x, 40% awal di 4x, sisa trailing 25% puncak,
-// SL -25%, volume5m drop ke <=30% entry, time-stop 60mnt [Kita].
+// Mesin paper filter baru user. Satu posisi per mint, maks 3, size 0,05.
+// Exit: TP1 +35% jual 50% awal, TP2 +70% jual 30% awal, sisa 20%
+// trailing 20% puncak [Kita], SL -22%, time-stop 12 jam [Kita].
 // Multiple dinilai dari quote jual sisa Jupiter (proceeds executable),
 // bukan harga observasi. PnL dari proceeds quote parsial + sisa.
 import { CONFIG } from './config.js';
 
 export function freshState() {
   return {
-    version: 'trenches-1', balanceSol: CONFIG.paperBalanceSol,
+    version: 'filter-mc100k-1', balanceSol: CONFIG.paperBalanceSol,
     paperCapitalSol: CONFIG.paperBalanceSol, realizedPnlSol: 0,
     pnlTodaySol: 0, tradesToday: 0, signalsToday: 0, dayKey: dayKey(),
     open: [], closed: [], signals: [], seenMints: {}, rejectCache: {},
     feed: {
-      gmgn: { trenchesRequests: 0, klineRequests: 0, rateLimited: 0, seen: 0, lastError: null, cooldownRemainingSec: 0 },
+      gmgn: { rankRequests: 0, rateLimited: 0, seen: 0, lastError: null, cooldownRemainingSec: 0 },
       jupiter: { checks: 0, ok: 0, failed: 0, lastError: null },
-      holderChecks: 0, lastCycleAt: null, lastFunnel: null, lastError: null,
+      lastCycleAt: null, lastFunnel: null, lastError: null,
     },
     lastResetAt: null,
   };
@@ -28,11 +28,11 @@ export function rollDay(state, ts = Date.now()) {
 }
 export function normalizeState(raw) {
   const s = freshState();
-  if (!raw || raw.version !== s.version) return s; // definisi lama (AZ1S): mulai bersih, reset wajib
+  if (!raw || raw.version !== s.version) return s; // definisi lama (trenches/AZ1S): mulai bersih, reset wajib
   return { ...s, ...raw, feed: { ...s.feed, ...(raw.feed || {}) } };
 }
 let seq = 0;
-export function openPosition(state, { candidate, entryQuote, volume5mUsd, activeHolders, now = Date.now() }) {
+export function openPosition(state, { candidate, entryQuote, reason = null, now = Date.now() }) {
   if (state.open.some(p => p.mint === candidate.mint)) return null;
   if (state.open.length >= CONFIG.maxPositions) return null;
   if (state.balanceSol < CONFIG.sizeSol) return null;
@@ -40,11 +40,11 @@ export function openPosition(state, { candidate, entryQuote, volume5mUsd, active
     id: `${now}-${++seq}`, mint: candidate.mint, symbol: candidate.symbol,
     openedAt: now, sizeSol: CONFIG.sizeSol,
     entry: {
-      marketCapUsd: candidate.marketCapUsd, progress: candidate.progress,
-      holderCountGmgn: candidate.holderCountGmgn, activeHolders,
-      top10Rate: candidate.top10Rate, bundlerRate: candidate.bundlerRate,
-      volume5mUsd, volume1hUsd: candidate.volume1hUsd,
-      createdAt: candidate.createdAt,
+      marketCapUsd: candidate.marketCapUsd, liquidityUsd: candidate.liquidityUsd,
+      holderCountGmgn: candidate.holderCountGmgn,
+      top10Rate: candidate.top10Rate, devRate: candidate.devRate,
+      bundlerRate: candidate.bundlerRate, volume1hUsd: candidate.volume1hUsd,
+      createdAt: candidate.createdAt, reason,
     },
     entryQuote: {
       tokenAmount: entryQuote.tokenAmount, tokenAmountRaw: entryQuote.tokenAmountRaw,
@@ -52,7 +52,7 @@ export function openPosition(state, { candidate, entryQuote, volume5mUsd, active
     },
     remainingRaw: entryQuote.tokenAmountRaw, proceedsSol: 0, sells: [],
     tp1Done: false, tp2Done: false, peakMultiple: 1, lastMultiple: 1,
-    lastVolume5mUsd: volume5mUsd, lastVolumeCheckAt: now, exitPending: null,
+    exitPending: null,
   };
   state.open.push(pos);
   state.seenMints[candidate.mint] = now;
@@ -72,26 +72,21 @@ export function applySell(pos, sellRaw, proceedsSol, reason, now = Date.now()) {
   pos.proceedsSol += proceedsSol;
   pos.sells.push({ at: now, reason, sellRaw, proceedsSol });
   pos.exitPending = null;
-  if (reason === 'tp_2x') pos.tp1Done = true;
-  if (reason === 'tp_4x') pos.tp2Done = true;
+  if (reason === 'tp1_+35%') pos.tp1Done = true;
+  if (reason === 'tp2_+70%') pos.tp2Done = true;
   return pos;
 }
 export function positionDone(pos) { return BigInt(pos.remainingRaw) <= 0n; }
-// Keputusan exit dari multiple quote sisa + volume5m terakhir.
-// Prioritas: SL > volume drop > TP bertahap > trailing > time-stop.
-// Gap loncat melewati 2x dan 4x: TP1 dulu, TP2 poll berikutnya.
+// Keputusan exit dari multiple quote sisa.
+// Prioritas: SL > TP bertahap > trailing sisa > time-stop.
+// Gap loncat melewati TP1 dan TP2: TP1 dulu, TP2 poll berikutnya.
 export function exitDecision(pos, multiple, now = Date.now(), cfg = CONFIG) {
   pos.peakMultiple = Math.max(pos.peakMultiple, multiple);
   pos.lastMultiple = multiple;
   const ageSec = (now - pos.openedAt) / 1000;
   if (multiple <= 1 + cfg.stopLossPct / 100) return { fractionOfRemaining: 1, reason: 'stop_loss' };
-  if (ageSec >= cfg.volumeDropMinAgeSec && pos.entry.volume5mUsd > 0
-      && pos.lastVolume5mUsd != null
-      && pos.lastVolume5mUsd <= cfg.volumeDropRatio * pos.entry.volume5mUsd) {
-    return { fractionOfRemaining: 1, reason: 'volume_drop' };
-  }
-  if (!pos.tp1Done && multiple >= cfg.tp1Multiple) return { fractionOfOriginal: cfg.tp1Fraction, reason: 'tp_2x' };
-  if (pos.tp1Done && !pos.tp2Done && multiple >= cfg.tp2Multiple) return { fractionOfOriginal: cfg.tp2Fraction, reason: 'tp_4x' };
+  if (!pos.tp1Done && multiple >= cfg.tp1Multiple) return { fractionOfOriginal: cfg.tp1Fraction, reason: 'tp1_+35%' };
+  if (pos.tp1Done && !pos.tp2Done && multiple >= cfg.tp2Multiple) return { fractionOfOriginal: cfg.tp2Fraction, reason: 'tp2_+70%' };
   if (pos.tp2Done && multiple <= pos.peakMultiple * (1 - cfg.trailPct / 100)) {
     return { fractionOfRemaining: 1, reason: 'trailing' };
   }
