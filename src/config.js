@@ -17,60 +17,61 @@ export function loadConfig(path = join(ROOT, 'config.json')) {
 }
 export function validateConfig(cfg) {
   const need = [
-    ['play', 'minAgeHours'], ['play', 'minMarketCapUsd'], ['play', 'maxMarketCapUsd'],
-    ['play', 'minPullbackPct'], ['play', 'maxPullbackPct'], ['play', 'minVolume24hUsd'],
-    ['play', 'candleMinutes'], ['play', 'historyCandles'], ['play', 'supportWindowCandles'],
-    ['play', 'supportTolerancePct'], ['play', 'supportMinTouches'], ['play', 'supportBouncePct'],
-    ['play', 'relvolMin'], ['play', 'relvolMax'], ['play', 'cooldownHoursPerMint'],
-    ['shadow', 'expanding2hMinRatio'],
-    ['exit', 'takeProfitPct'], ['exit', 'stopLossPct'], ['exit', 'timeStopHours'], ['exit', 'positionPollSec'],
+    ['play', 'minAgeHours'], ['play', 'minMarketCapUsd'], ['play', 'minVolume24hUsd'],
+    ['play', 'candleMinutes'], ['play', 'historyCandles'], ['play', 'cooldownHoursPerMint'],
+    ['play', 'ema1Short'], ['play', 'ema1Long'], ['play', 'ema2Short'], ['play', 'ema2Long'],
+    ['play', 'nearEmaPct'], ['play', 'slopeCandles'], ['play', 'minSlopeEma25Pct'],
+    ['play', 'minReturn24hPct'], ['play', 'maxDrawdownFromHigh24Pct'],
+    ['play', 'stochRsiPeriod'], ['play', 'stochPeriod'], ['play', 'stochK'], ['play', 'stochD'],
+    ['play', 'stochBottomMax'], ['play', 'stochBottomingKMax'],
+    ['sampah', 'maxDevPct'], ['sampah', 'maxBundlerPct'], ['sampah', 'maxTop10Pct'], ['sampah', 'minHolders'],
+    ['exit', 'takeProfitPct'], ['exit', 'stopLossPct'], ['exit', 'timeStopHours'],
+    ['exit', 'positionPollSec'], ['exit', 'rsiPeakMin'],
     ['trade', 'sizeSolPerTrade'], ['trade', 'maxOpenPositions'], ['trade', 'maxSlippageBps'],
     ['paper', 'capitalSol'], ['paper', 'residualCostPct'],
-    ['discovery', 'rankPollSec'], ['discovery', 'shortlistMax'], ['discovery', 'klineChecksPerCycle'],
+    ['discovery', 'rankPollSec'], ['discovery', 'shortlistMax'], ['discovery', 'checksPerCycle'],
     ['discovery', 'cycleSec'], ['discovery', 'maxEntryDelayMin'], ['discovery', 'rankLimit'],
-    ['discovery', 'prefilterMcMinUsd'], ['discovery', 'prefilterMcMaxUsd'],
-    ['discovery', 'prefilterVolume24hMinUsd'], ['discovery', 'gmgnPacingMs'],
-    ['play', 'supportTouchGapCandles'], ['play', 'triggerLowTolerancePct'],
-    ['play', 'triggerCloseMinPct'], ['play', 'triggerCloseMaxPct'],
+    ['discovery', 'gmgnPacingMs'],
     ['ops', 'miniappPort'], ['ops', 'heartbeatSec'], ['ops', 'httpTimeoutMs'],
     ['ops', 'maxEvaluatedKeys'], ['ops', 'maxStoredClosed'], ['ops', 'maxStoredSignals'],
   ];
   for (const [sec, key] of need) {
     if (!cfg?.[sec] || !Number.isFinite(Number(cfg[sec][key]))) throw new Error(`config.json: ${sec}.${key} wajib angka`);
   }
-  const pos = [['discovery','cycleSec'],['discovery','rankPollSec'],['discovery','shortlistMax'],
-    ['discovery','klineChecksPerCycle'],['play','candleMinutes'],['play','historyCandles'],
-    ['trade','sizeSolPerTrade'],['trade','maxOpenPositions'],['paper','capitalSol'],['ops','miniappPort']];
-  for (const [sec, key] of pos) if (!(Number(cfg[sec][key]) > 0)) throw new Error(`config.json: ${sec}.${key} wajib > 0`);
-  if (cfg.play.minMarketCapUsd >= cfg.play.maxMarketCapUsd) throw new Error('config.json: MC min wajib < MC maks');
-  if (cfg.play.relvolMin >= cfg.play.relvolMax) throw new Error('config.json: relvol min wajib < relvol maks');
-  if (cfg.play.minPullbackPct >= cfg.play.maxPullbackPct) throw new Error('config.json: pullback min wajib < maks');
-  if (cfg.discovery.maxEntryDelayMin >= cfg.play.candleMinutes) throw new Error('config.json: maxEntryDelayMin wajib < candleMinutes');
-  // Rentang masuk akal: config korup tidak boleh membuat bot sibuk
-  // (interval 0), exit terbalik, atau slice state aneh.
-  const intPos = [['play','candleMinutes'],['play','historyCandles'],['play','supportWindowCandles'],
-    ['play','supportMinTouches'],['play','supportTouchGapCandles'],['trade','maxOpenPositions'],
-    ['discovery','shortlistMax'],['discovery','klineChecksPerCycle'],['discovery','rankLimit'],
-    ['ops','miniappPort'],['ops','maxEvaluatedKeys'],['ops','maxStoredClosed'],['ops','maxStoredSignals']];
+  const intPos = [['play', 'candleMinutes'], ['play', 'historyCandles'], ['play', 'ema1Short'],
+    ['play', 'ema1Long'], ['play', 'ema2Short'], ['play', 'ema2Long'], ['play', 'slopeCandles'],
+    ['play', 'stochRsiPeriod'], ['play', 'stochPeriod'], ['play', 'stochK'], ['play', 'stochD'],
+    ['sampah', 'minHolders'], ['trade', 'maxOpenPositions'],
+    ['discovery', 'shortlistMax'], ['discovery', 'checksPerCycle'], ['discovery', 'rankLimit'],
+    ['ops', 'miniappPort'], ['ops', 'maxEvaluatedKeys'], ['ops', 'maxStoredClosed'], ['ops', 'maxStoredSignals']];
   for (const [sec, key] of intPos) {
     if (!Number.isInteger(Number(cfg[sec][key])) || Number(cfg[sec][key]) <= 0) {
       throw new Error(`config.json: ${sec}.${key} wajib bilangan bulat > 0`);
     }
   }
+  if (!(cfg.play.ema1Short < cfg.play.ema1Long && cfg.play.ema1Long <= cfg.play.ema2Short
+    && cfg.play.ema2Short < cfg.play.ema2Long)) throw new Error('config.json: urutan EMA wajib short<long');
+  if (cfg.play.historyCandles < cfg.play.ema2Long) throw new Error('config.json: historyCandles wajib >= EMA terpanjang');
+  if (cfg.discovery.maxEntryDelayMin >= cfg.play.candleMinutes) throw new Error('config.json: maxEntryDelayMin wajib < candleMinutes');
   if (cfg.ops.miniappPort > 65535) throw new Error('config.json: ops.miniappPort wajib <= 65535');
   if (!(cfg.ops.heartbeatSec > 0) || !(cfg.ops.httpTimeoutMs > 0)) throw new Error('config.json: ops.heartbeatSec/httpTimeoutMs wajib > 0');
   if (!(cfg.exit.takeProfitPct > 0) || !(cfg.exit.stopLossPct < 0) || !(cfg.exit.timeStopHours > 0)
-    || !(cfg.exit.positionPollSec > 0)) throw new Error('config.json: exit TP>0, SL<0, time-stop/poll>0 wajib');
+    || !(cfg.exit.positionPollSec > 0) || !(cfg.exit.rsiPeakMin > 0 && cfg.exit.rsiPeakMin <= 100)) {
+    throw new Error('config.json: exit TP>0, SL<0, time-stop/poll>0, rsiPeakMin 0-100 wajib');
+  }
+  if (!(cfg.paper.capitalSol > 0) || !(cfg.trade.sizeSolPerTrade > 0)) throw new Error('config.json: modal/size wajib > 0');
   if (!(cfg.paper.residualCostPct >= 0 && cfg.paper.residualCostPct < 100)) throw new Error('config.json: paper.residualCostPct wajib 0-100');
   if (!(cfg.trade.maxSlippageBps >= 0 && cfg.trade.maxSlippageBps <= 10000)) throw new Error('config.json: trade.maxSlippageBps wajib 0-10000');
-  if (cfg.play.historyCandles < cfg.play.supportWindowCandles) throw new Error('config.json: historyCandles wajib >= supportWindowCandles');
-  if (!(cfg.play.minAgeHours >= 0) || !(cfg.play.minVolume24hUsd >= 0)
-    || !(cfg.play.cooldownHoursPerMint >= 0)) throw new Error('config.json: umur/vol24/cooldown tidak boleh negatif');
-  // Discovery [Kita] budget kuota/jendela: limit rank maks 100 per
-  // query (dokumentasi resmi GMGN), pacing tidak boleh menembus rate
-  // bucket Free 5 unit/detik (rank bobot maks 3 -> jeda >=700ms
-  // memberi headroom), semua shortlist harus tercek dalam satu siklus,
-  // dan budget pacing nominal rank+kline wajib muat jendela entry.
+  for (const k of ['maxDevPct', 'maxBundlerPct', 'maxTop10Pct']) {
+    if (!(cfg.sampah[k] >= 0 && cfg.sampah[k] <= 100)) throw new Error(`config.json: sampah.${k} wajib 0-100`);
+  }
+  if (!(cfg.play.minAgeHours >= 0) || !(cfg.play.minMarketCapUsd > 0)
+    || !(cfg.play.minVolume24hUsd >= 0) || !(cfg.play.cooldownHoursPerMint >= 0)
+    || !(cfg.play.nearEmaPct > 0)) throw new Error('config.json: umur/MC/vol24/cooldown/dekat EMA tidak sah');
+  // Budget kuota/jendela [Kita]: limit rank maks 100/query (dokumentasi
+  // GMGN), pacing >=700ms (bucket Free 5 unit/detik, rank bobot maks 3),
+  // budget nominal rank + 3 request/kandidat (info+security+kline) +
+  // kline exit RSI maks posisi wajib muat jendela entry.
   const d = cfg.discovery;
   if (!Array.isArray(d.rankQueries) || !d.rankQueries.length) throw new Error('config.json: discovery.rankQueries wajib array tidak kosong');
   for (const q of d.rankQueries) {
@@ -83,9 +84,9 @@ export function validateConfig(cfg) {
   const queryKeys = d.rankQueries.map(q => `${q.interval}/${q.orderBy || 'volume'}/${q.direction || 'desc'}`);
   if (new Set(queryKeys).size !== queryKeys.length) throw new Error('config.json: rankQueries tidak boleh duplikat (buang kuota GMGN)');
   if (!(d.rankLimit >= 1 && d.rankLimit <= 100)) throw new Error('config.json: rankLimit wajib 1-100 (maks dokumentasi GMGN)');
-  if (d.gmgnPacingMs < 700) throw new Error('config.json: gmgnPacingMs wajib >=700 (rate bucket Free GMGN 5 unit/detik, rank bobot maks 3)');
-  if (d.shortlistMax > d.klineChecksPerCycle) throw new Error('config.json: shortlistMax wajib <= klineChecksPerCycle supaya semua shortlist tercek satu siklus');
-  const budgetMs = (d.rankQueries.length + d.klineChecksPerCycle) * d.gmgnPacingMs;
+  if (d.gmgnPacingMs < 700) throw new Error('config.json: gmgnPacingMs wajib >=700 (rate bucket Free GMGN 5 unit/detik)');
+  if (d.checksPerCycle > d.shortlistMax) throw new Error('config.json: checksPerCycle wajib <= shortlistMax');
+  const budgetMs = (d.rankQueries.length + d.checksPerCycle * 3 + cfg.trade.maxOpenPositions) * d.gmgnPacingMs;
   if (budgetMs > d.maxEntryDelayMin * 60_000) {
     throw new Error(`config.json: budget pacing discovery ${budgetMs}ms melebihi jendela entry ${d.maxEntryDelayMin} menit`);
   }

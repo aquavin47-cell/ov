@@ -1,149 +1,108 @@
-# Pullback Volume Moderat Paper
+# Obicle Paper
 
-Bot paper baru untuk play pullback volume moderat. PAPER dipaksa,
-tanpa jalur live/wallet/signing. Semua angka di `config.json` — ubah
-di sana, restart, tanpa utak-atik kode.
+Bot paper menggantikan bot pullback yang berjalan, atas perintah user
+18 Des 2026 ("ganti bot berjalan dengan Obicle paper"). **PAPER dipaksa,
+tanpa jalur live/wallet/signing/swap.** Mini App read-only + reset ketik
+`RESET`, badge PAPER + BELUM SIAP LIVE, keterangan siap salin dengan
+fallback HTTP.
 
-## Play (definisi persis backtest 17 Des 2026)
+> **Vonis backtest jujur: definisi ini negatif.** Uptrend kuat + TP 30%
+> expectancy **-0,79%/trade** (n=317), train **-1,43%**, test +0,18%
+> (ditopang November). Gerbang sampah belum teruji historis (field
+> dev/bundler/top10 bertanggal entry tidak ada di cache). Bot ini alat
+> ukur paper, bukan play terbukti dan bukan janji profit.
 
-- Token umur ≥24 jam, MC $100–500K, vol24 ≥$25K (proxy aktivitas).
-- Pullback 25–60% dari high 24 jam (96 candle 15m sebelumnya).
-- Support swing low disentuh ≥2x/12 jam (tol 3%), pantulan ≥8%.
-- Trigger: candle hijau 15m di support (low ≤ support×1,03,
-  close support×0,97–1,05).
-- Volume candle trigger 0,5–2,0x median volume 96 candle sebelumnya.
-  Di bawah 0,5 token mati; di atas 2,0 spike/entry terlambat.
-- Entry open candle berikutnya (di bot: quote Jupiter dalam 5 menit
-  pertama candle entry [Kita], delay dicatat; terlambat = skip).
-- Exit TP +30% / SL −15% / time-stop 24 jam, jual semua, maks 3
-  posisi, size 0,05 SOL [Kita], biaya round-trip 1% dipotong dari PnL.
-- Cooldown 24 jam per mint terpicu **sinyal basis**: semua gerbang
-  lolos kecuali relvol boleh gagal. Gagal relvol mengonsumsi sinyal
-  itu dan mint tidak dievaluasi lagi hari itu, persis backtest awal.
-- Expanding volume 2 jam (≥1,5x) label **shadow** saja, bukan gerbang:
-  di backtest menjadikannya gate meruntuhkan n ke 20.
+## Definisi
 
-Backtest: n=86, WR 50,0%, expectancy +6,28%/trade, train +4,45%,
-test +8,95%, cap-3 +6,96% ≈3,4 trade/hari di Desember.
-**Caveat:** band volume dipilih post-hoc dari cache yang sama dengan
-trade ujinya, universe survivorship-biased, median ≈0. Ini kandidat
-paper terkuat dari data kita, **bukan edge terbukti**. Baca 50 trade
-pertama, putuskan di 100, BELUM SIAP LIVE.
+Semua angka di `config.json` dengan label provenance.
 
-## Cara kerja
+- **[Obicle]** Screening Trending: umur > 1 jam, MC > $150K, global fee
+  wajar (dicatat sebagai label; tidak jadi gerbang karena rasio PDF
+  ambigu dan field historisnya tidak ada di backtest).
+- **[User] Saring sampah** dari GMGN `token/info`: dev ≤ 5%,
+  bundler ≤ 15%, top10 ≤ 32%, holders ≥ 100. Tidak terukur = tolak.
+  **[Kita]** `token/security`: honeypot/`can_not_sell`/blacklist positif
+  tolak, mint dan freeze wajib renounced. Unverified dan belum
+  terindeks tidak ada field eksplisit di respons GMGN yang dibaca bot:
+  dilabeli tidak terukur di keterangan, tidak dianggap bersih.
+  `can_sell` GMGN adalah field EVM (selalu 0 di Solana), tidak dipakai.
+- **[Kita] Uptrend kuat** di candle sinyal 15m (PDF hanya contoh chart):
+  EMA25 > EMA50 dan EMA100 > EMA200, slope EMA25 ≥ +3%/4 jam,
+  close ≥ +25% vs 24 jam lalu, high maks 24 jam > 24 jam sebelumnya,
+  close ≥ 70% high maks 24 jam, vol24 ≥ $25K.
+- **[Obicle/User] Entry**: close dalam ±3% EMA25 [Kita] + Stoch RSI
+  default (14,14,3,3) bottoming [Kita: K cross-up D, K < 40,
+  min(K, K sebelumnya) < 30]. EMA1 25/50, EMA2 100/200 dari user/PDF.
+  Entry quote Jupiter dalam 5 menit pertama candle sesudah sinyal,
+  sesudah probe quote jual kembali berhasil.
+- **[User] Exit**: TP +30%, SL -20%. **[Obicle]** RSI di puncak
+  [Kita: StochRSI K candle tertutup cross-down sesudah ≥ 80].
+  **[Kita]** time-stop 24 jam, cooldown 4 jam/mint sesudah tutup.
+- Size 0,05 SOL, maks 3 posisi, modal paper 5 SOL, biaya round-trip
+  1% dipotong dari PnL. Fill dari quote Jupiter tanpa taker
+  (transaction null): tidak ada swap/signing.
 
-- Discovery GMGN market rank **union 6 query** [Kita] disegarkan di
-  awal jendela entry: 24h/6h/1h volume + 24h swaps/liquidity/
-  marketcap-asc, limit 100/query (maks dokumentasi resmi; rank 24h
-  volume saja hanya mengembalikan ~32 baris di VPS), dedupe per
-  mint, prefilter MC $80–650K + umur ≥24 jam [Kita, dilebarkan],
-  shortlist maks **120**. Volume baris interval <24h bukan vol24
-  dan tidak dipakai sebagai vol24; gerbang vol24 tetap dari kline.
-  Query terakhir kena 429/cooldown: kandidat yang sudah terkumpul
-  tetap dipakai (union sebagian, error tetap terlihat).
-- Kline 15m GMGN dicek hanya dalam jendela entry (5 menit pertama
-  candle berjalan, maks delay [Kita]): semua shortlist dicek dalam
-  jendela itu (maks 120/siklus, satu siklus), yang sudah dievaluasi untuk slot
-  sinyal yang sama tidak dicek ulang, yang gagal kline/data terlambat
-  dicoba lagi siklus berikutnya dalam jendela. Di luar jendela bot
-  menunggu candle berikutnya dan statusnya tampil di Mini App/log —
-  "kline dicek 0" di menit ke-6..14 itu menunggu, bukan macet.
-  Slot candle kosong diisi close sebelumnya volume 0 [Kita].
-- MC sinyal/entry dari skala MC/harga rank GMGN (supply konstan,
-  sama seperti backtest). Umur dari creation_timestamp GMGN (backtest
-  umur pool — beda kecil, dilabeli).
-- Denominator: tiap candle sinyal unik yang dievaluasi dicatat,
-  alasan tolak dihitung semua yang terukur. Kandidat yang tidak
-  tercek dalam jendela entry tidak masuk denominator — cakupan
-  shortlist adalah batas operasional, terlihat dari kline dicek vs
-  shortlist di Mini App.
-- Fill entry/exit quote Jupiter (tanpa taker, tidak ada swap).
-  Probe quote jual sebelum entry [Kita]. Multiple exit dari quote
-  jual executable, bukan high/low candle seperti backtest.
-- Mini App port **8795**: badge PAPER + BELUM SIAP LIVE, kartu,
-  Orders, denominator, shadow expanding, keterangan siap salin
-  (fallback HTTP), reset ketik RESET. Read-only, tanpa tombol live.
+Warmup indikator 210 candle 15m membuat umur efektif token jauh di
+atas 1 jam; itu dicatat apa adanya, sama seperti backtest.
 
-Kuota GMGN (dokumentasi resmi): leaky bucket Free 5/5 (rate
-5 unit/detik), token_kline bobot 2, market/rank bobot 1–3.
-Pacing 1 detik/request [Kita] = maks 2–3 unit/detik, di bawah rate
-bucket. Budget nominal per candle 15 menit: 6 rank + 120 kline
-≈126 detik pacing, di dalam jendela entry 5 menit dengan headroom
-latency/retry; per jam maks 24 rank + 480 kline. Siklus 30 detik
-supaya siklus pertama masuk jendela entry lebih awal dan retry
-kline gagal/data terlambat lebih cepat; di luar jendela tidak ada
-request GMGN berkala. 429 ber-reset pendek ditunggu sampai
-X-RateLimit-Reset lalu retry sekali; ban panjang dihormati sampai
-reset_at, batch berhenti dan kandidat dicoba lagi siklus
-berikutnya dalam jendela — dilewati cooldown dicatat terpisah dari
-gagal kline. Jupiter quote posisi maks 6/menit + entry/probe
-sesekali.
-Field kline GMGN: `volume` = USD, `amount` = jumlah token
-(dokumentasi resmi); play memakai volume USD.
+## Operasional
 
-## Deploy VPS
+- Discovery GMGN rank 24h union 3 query (volume/swaps/liquidity),
+  limit 100/query, dedupe per mint, shortlist maks 60.
+- Per jendela entry maks 30 kandidat diperiksa
+  (info + security + kline), pacing GMGN 1,2 detik/request.
+  Budget nominal (3 rank + 90 request kandidat + maks 3 kline exit RSI)
+  x 1,2 detik = 115 detik, di dalam jendela 5 menit.
+- Denominator jujur: rank terlihat, shortlist, sampah dicek/lolos,
+  kline dicek/gagal, candle sinyal dievaluasi, trigger lolos, dibuka,
+  terblokir cap, alasan tolak. Request gagal/cooldown tidak masuk
+  denominator dan tidak menimpa error akar.
+- Versi state `obicle-paper-1`: state bot lama dibuang otomatis,
+  sampel mulai bersih. State korup disimpan sebagai salinan `.korup-*`.
+- Key hanya di `.env` VPS (`GMGN_API_KEY`, `JUPITER_API_KEY`), tidak
+  masuk repo/chat/log/Mini App. Query GMGN hanya butuh API key;
+  private key hanya untuk trading/swap yang tidak dibangun.
 
-Butuh Node ≥22. Bot ini tinggal di repo `aquavin47-cell/ov`
-(isi ov lama diganti total, nama bot tetap Pullback Volume
-Moderat), lalu:
+## Deploy VPS (menggantikan bot berjalan)
 
-```
-cd ~ && git clone https://github.com/aquavin47-cell/ov.git pullback-volmoderat
-```
-```
-cd ~/pullback-volmoderat && npm test
-```
-```
-cp .env.example .env
+```bash
+cp ~/pullback-volmoderat/.env ~/obicle.env
 ```
 
-Isi `.env` sendiri di VPS (`GMGN_API_KEY`, `JUPITER_API_KEY` — boleh
-salin antar-folder di VPS, jangan lewat chat; query GMGN hanya butuh
-API key, private key hanya untuk trading yang tidak dibangun), lalu:
-
-```
-pm2 start src/index.js --name volmoderat
-```
-```
-pm2 logs volmoderat --lines 30 --nostream | grep -a volmoderat
+```bash
+pm2 delete volmoderat
 ```
 
-Sampel mulai bersih dari nol pada deploy pertama (state baru).
-Versi state naik ke pullback-volmoderat-3 pada penyamaan cooldown
-ke sinyal basis backtest, jadi deploy itu membuang state definisi
-lama otomatis dan sampel mulai bersih. Pelebaran discovery
-(shortlist/rank union) tidak mengubah definisi play dan tidak
-menaiki versi state: sampel yang jalan **tidak reset**, denominator
-saja yang melebar. Reset hanya lewat Mini App ketik RESET.
+```bash
+rm -rf ~/pullback-volmoderat
+```
 
-## Audit bug 17 Des 2026 malam
+```bash
+cd ~ && git clone https://github.com/aquavin47-cell/ov.git obicle-paper
+```
 
-Perbaikan operasional, definisi play dan versi state tidak berubah
-(sampel paper tidak reset, jangan RESET sesudah deploy audit ini):
+```bash
+cp ~/obicle.env ~/obicle-paper/.env && rm ~/obicle.env
+```
 
-- Kline basi (candle entry sudah tertutup) atau candle entry bukan
-  slot berikutnya tidak lagi masuk denominator sebagai sinyal slot
-  berjalan; dicoba lagi saat data GMGN menyusul.
-- Merge rank union: data query 24h menang atas 6h/1h, prioritas
-  shortlist memakai laju volume harian ternormalisasi, kandidat
-  tanpa skala MC/harga tidak membakar kline, format respons
-  rank/kline yang berubah jadi error jelas bukan kosong diam.
-- GMGN query tidak lagi digerbang file private key (dokumentasi:
-  query cukup API key; private key untuk trading saja).
-- Jupiter tanpa key/cooldown menjeda evaluasi supaya sinyal basis
-  dan cooldown 24 jam tidak terkonsumsi kegagalan operasional;
-  delay entry dicek ulang sebelum dan sesudah quote, waktu fill
-  dicatat.
-- Error terakhir dibersihkan saat funnel/quote sehat lagi, error
-  akar 401/429 tidak ditimpa label cooldown, rotasi tidak melewati
-  kandidat yang belum tercek karena backoff/jendela habis.
-- State korup dinormalisasi lebih dalam (posisi/sinyal/cooldown),
-  state tidak terbaca disimpan sebagai salinan `.korup-*` sebelum
-  mulai bersih, cooldown/evaluatedKeys lama diprune, closed tersimpan
-  maks 5000 supaya expectancy tidak terpotong di 500 trade.
-- Reset Mini App membatalkan siklus/poll yang sedang jalan
-  (generation guard), saldo terkunci posisi terbuka tampil di
-  keterangan, staleness Mini App dari siklus terakhir.
-- Jupiter: `priceImpact` percentage points, fallback
-  `priceImpactPct` rasio x100, `errorCode` HTTP 200 ditolak,
-  Retry-After dihormati.
+```bash
+cd ~/obicle-paper && npm test
+```
+
+```bash
+cd ~/obicle-paper && pm2 start src/index.js --name obicle
+```
+
+```bash
+pm2 save && pm2 status
+```
+
+```bash
+pm2 logs obicle --lines 30 --nostream
+```
+
+Mini App: `http://<IP-VPS>:8795/` (port sama dengan bot yang diganti).
+Sampel bersih dari nol; tidak perlu RESET. Baca 50 trade tertutup untuk
+cek kerusakan, putuskan di 100. Live gate tidak berubah: ≥100 tertutup,
+expectancy positif sesudah biaya, bertahan tanpa 3 terbaik, ≥3 sesi
+WIB, ≥3 hari — sampai itu **BELUM SIAP LIVE**.

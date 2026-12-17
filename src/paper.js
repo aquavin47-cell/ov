@@ -1,23 +1,25 @@
-// Mesin paper pullback volume moderat. Exit [Backtest] TP +30% /
-// SL -15% / time-stop 24 jam, jual semua. Multiple dari quote jual
-// Jupiter (proceeds executable), bukan high/low candle. PnL dipotong
-// biaya round-trip 1% [Backtest].
+// Mesin paper Obicle. Exit TP +30% [User] / SL -20% [User] /
+// RSI puncak [Obicle] / time-stop 24 jam [Kita], jual semua.
+// Multiple TP/SL dari quote jual Jupiter (executable), bukan
+// high/low candle. PnL dipotong biaya round-trip 1% [Kita].
 export function dayKey(ts = Date.now()) {
   return new Date(ts).toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
 }
 export function freshState(cfg, now = Date.now()) {
   return {
-    version: 'pullback-volmoderat-3', balanceSol: cfg.paper.capitalSol,
+    version: 'obicle-paper-1', balanceSol: cfg.paper.capitalSol,
     paperCapitalSol: cfg.paper.capitalSol, realizedPnlSol: 0,
     pnlTodaySol: 0, tradesToday: 0, dayKey: dayKey(now),
     open: [], closed: [], signals: [],
     evaluatedKeys: {}, cooldownUntil: {},
     counters: {
-      cycles: 0, rankSeen: 0, shortlisted: 0, klineChecked: 0, klineFailed: 0, klineSkipped: 0,
-      evaluated: 0, baseSignals: 0, triggerPassed: 0, opened: 0, capBlocked: 0, rejects: {},
+      cycles: 0, rankSeen: 0, shortlisted: 0, sampahChecked: 0, sampahPassed: 0,
+      klineChecked: 0, klineFailed: 0, klineSkipped: 0,
+      evaluated: 0, triggerPassed: 0, opened: 0, capBlocked: 0, rejects: {},
     },
     feed: {
       gmgnEnabled: false, gmgnReason: null, jupiterEnabled: false, rankRequests: 0, klineRequests: 0,
+      infoRequests: 0, securityRequests: 0,
       jupiterOk: 0, jupiterFailed: 0, lastError: null, lastErrorAt: null, lastSuccessAt: null, lastCycleAt: null,
       status: null, nextEvalAt: null, intoCandleMin: null, lastEvalSlot: null,
     },
@@ -126,7 +128,6 @@ export function finalizePosition(state, pos, proceedsSol, reason, now = Date.now
     netPct: netSol / pos.sizeSol * 100, pnlSol: netSol, proceedsSol, costsSol,
     peakMultiple: pos.peakMultiple, holdSec: Math.round((now - pos.openedAt) / 1000),
     roundtripLossPct: pos.roundtripLossPct,
-    expanding2h: pos.entry?.metrics?.expanding2h ?? null,
     slippage: {
       entryPriceImpactPct: pos.entryQuote.priceImpactPct ?? null,
       exitPriceImpactPct: exitQuote?.priceImpactPct ?? null,
@@ -139,6 +140,10 @@ export function finalizePosition(state, pos, proceedsSol, reason, now = Date.now
   state.realizedPnlSol += netSol;
   rollDay(state, now);
   state.pnlTodaySol += netSol; state.tradesToday += 1;
+  // Cooldown 4 jam/mint sesudah tutup [Kita], sama seperti backtest.
+  if (cfg.play.cooldownHoursPerMint > 0) {
+    state.cooldownUntil[pos.mint] = now + cfg.play.cooldownHoursPerMint * 3_600_000;
+  }
   return rec;
 }
 const avgOf = (vals) => {
@@ -177,12 +182,6 @@ export function stats(state) {
       avgRoundtripLossPct: avgOf(rows.map(r => r.slippage?.roundtripLossPct)),
     },
     exitReasons: rows.reduce((a, r) => { a[r.exitReason] = (a[r.exitReason] || 0) + 1; return a; }, {}),
-    // Shadow expanding 2 jam: dibaca terpisah, bukan gerbang.
-    shadowExpanding: {
-      ya: bucketStats(rows.filter(r => r.expanding2h === true)),
-      tidak: bucketStats(rows.filter(r => r.expanding2h === false)),
-      tidakTerukur: bucketStats(rows.filter(r => r.expanding2h == null)),
-    },
   };
 }
 export function resetState(cfg, now = Date.now()) {

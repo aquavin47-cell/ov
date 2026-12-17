@@ -7,35 +7,33 @@ import { signalReason } from './play.js';
 const fmt = (n, d = 4) => n == null || !Number.isFinite(Number(n)) ? '–' : Number(n).toFixed(d).replace('.', ',');
 const pct = (n) => n == null ? '–' : `${n >= 0 ? '+' : ''}${fmt(n, 2)}%`;
 export function exitPlanText(cfg) {
-  return `TP +${cfg.exit.takeProfitPct}% / SL ${cfg.exit.stopLossPct}% / time-stop ${cfg.exit.timeStopHours} jam, jual semua, pantau quote tiap ${cfg.exit.positionPollSec} dtk`;
+  return `TP +${cfg.exit.takeProfitPct}% / SL ${cfg.exit.stopLossPct}% / RSI puncak (StochRSI K cross-down sesudah >=${cfg.exit.rsiPeakMin}) / time-stop ${cfg.exit.timeStopHours} jam, jual semua, pantau quote tiap ${cfg.exit.positionPollSec} dtk`;
 }
 export function summaryText(state, cfg, ts = Date.now()) {
   const s = stats(state), c = state.counters, f = state.feed;
   const when = new Date(ts).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const rejects = Object.entries(c.rejects || {}).sort((a, b) => b[1] - a[1]).slice(0, 8)
     .map(([k, v]) => `${k}=${v}`).join(', ');
-  const sh = s.shadowExpanding;
   const lines = [
-    `Pullback Volume Moderat Paper — ${when} WIB`,
+    `Obicle Paper — ${when} WIB`,
     `Saldo paper: ${fmt(state.balanceSol)} SOL · modal ${fmt(state.paperCapitalSol)} SOL · PnL total ${fmt(state.realizedPnlSol)} SOL · hari ini ${fmt(state.pnlTodaySol)} SOL (${state.tradesToday} trade)` + (state.open.length ? ' · terkunci posisi terbuka ' + fmt(state.open.reduce((a, x) => a + (x.sizeSol || 0), 0)) + ' SOL (saldo bebas ' + fmt(state.balanceSol - state.open.reduce((a, x) => a + (x.sizeSol || 0), 0)) + ' SOL)' : ''),
-    `Denominator: siklus ${c.cycles} · rank terlihat ${c.rankSeen} · shortlist sekarang ${c.shortlisted} · kline dicek ${c.klineChecked} (gagal ${c.klineFailed || 0}, dilewati cooldown ${c.klineSkipped || 0}) · candle sinyal dievaluasi ${c.evaluated} · sinyal basis ${c.baseSignals || 0} · trigger lolos ${c.triggerPassed} · dibuka ${c.opened} · terblokir cap ${c.capBlocked}`,
+    `Denominator: siklus ${c.cycles} · rank terlihat ${c.rankSeen} · shortlist sekarang ${c.shortlisted} · sampah dicek ${c.sampahChecked || 0} lolos ${c.sampahPassed || 0} · kline dicek ${c.klineChecked} (gagal ${c.klineFailed || 0}, dilewati cooldown ${c.klineSkipped || 0}) · candle sinyal dievaluasi ${c.evaluated} · trigger lolos ${c.triggerPassed} · dibuka ${c.opened} · terblokir cap ${c.capBlocked}`,
     `Status: ${f.status || '-'}`,
     `Tolak terbanyak: ${rejects || '-'}`, 
     `Trade tertutup: ${s.closed} (menang ${s.wins} / kalah ${s.losses}) · win rate ${s.wr == null ? '–' : fmt(s.wr, 1) + '%'}`,
     `Expectancy: ${pct(s.expectancyPct)}/trade · median ${pct(s.medianPct)}${s.withoutTop3Pct != null ? ` · tanpa 3 terbaik ${pct(s.withoutTop3Pct)}` : ''}`,
     `Exit: ${Object.entries(s.exitReasons).map(([k, v]) => `${k}=${v}`).join(', ') || '-'}`,
-    `Shadow expanding2j: ya n=${sh.ya.closed} exp ${pct(sh.ya.expectancyPct)} · tidak n=${sh.tidak.closed} exp ${pct(sh.tidak.expectancyPct)} · tidak terukur n=${sh.tidakTerukur.closed}`,
     `Realized profit: ${fmt(s.realizedProfitSol)} SOL · realized loss: ${fmt(s.realizedLossSol)} SOL`,
     `Kerugian terbesar: ${s.largestLoss ? `${s.largestLoss.symbol} ${fmt(s.largestLoss.pnlSol)} SOL (${pct(s.largestLoss.netPct)})` : '–'} · kemenangan terbesar: ${s.largestWin ? `${s.largestWin.symbol} ${fmt(s.largestWin.pnlSol)} SOL (${pct(s.largestWin.netPct)})` : '–'}`,
     `Slippage: price impact entry rata-rata ${pct(s.slippage.avgEntryPriceImpactPct)} · exit ${pct(s.slippage.avgExitPriceImpactPct)} · roundtrip probe rata-rata ${pct(s.slippage.avgRoundtripLossPct)}`,
-    `Biaya transaksi: total ${fmt(s.totalCostsSol)} SOL · rata-rata ${fmt(s.avgCostSol)} SOL/trade (biaya round-trip ${cfg.paper.residualCostPct}% [Backtest])`,
+    `Biaya transaksi: total ${fmt(s.totalCostsSol)} SOL · rata-rata ${fmt(s.avgCostSol)} SOL/trade (biaya round-trip ${cfg.paper.residualCostPct}% [Kita])`,
     `Posisi terbuka: ${state.open.length}/${cfg.trade.maxOpenPositions} · size ${cfg.trade.sizeSolPerTrade} SOL · slippage maks ${cfg.trade.maxSlippageBps} bps`,
     ...state.open.map(p => `Posisi: ${p.symbol} ${p.mint} · multiple ${fmt(p.lastMultiple, 2)}x peak ${fmt(p.peakMultiple, 2)}x · ${signalReason(p.entry.metrics, cfg)}${p.exitPending ? ` · exit pending ${p.exitPending.reason}: ${p.exitPending.error}` : ''}`),
     ...(state.signals.length ? [`Sinyal terakhir:\n${[...state.signals].slice(-5).reverse().map(x =>
       `${x.symbol} ${x.mint} · ${x.opened ? 'DIBUKA paper' : 'skip: ' + (x.reasons || []).join(', ')} · ${signalReason(x.metrics || {}, cfg)}`).join('\n')}`] : []),
-    `Feed: GMGN ${f.gmgnEnabled ? 'aktif' : 'mati (' + (f.gmgnReason || '-') + ')'} · rank ${f.rankRequests} request · kline ${f.klineRequests} request · quote Jupiter ${f.jupiterOk} sah/${f.jupiterFailed} gagal${f.lastError ? ` · error terakhir ${f.lastError}` : ''}`,
+    `Feed: GMGN ${f.gmgnEnabled ? 'aktif' : 'mati (' + (f.gmgnReason || '-') + ')'} · rank ${f.rankRequests} · info ${f.infoRequests || 0} · security ${f.securityRequests || 0} · kline ${f.klineRequests} request · quote Jupiter ${f.jupiterOk} sah/${f.jupiterFailed} gagal${f.lastError ? ` · error terakhir ${f.lastError}` : ''}`,
     `Rencana exit: ${exitPlanText(cfg)}`,
-    `Definisi: umur>=${cfg.play.minAgeHours}jam MC $${cfg.play.minMarketCapUsd / 1000}-${cfg.play.maxMarketCapUsd / 1000}k pullback ${cfg.play.minPullbackPct}-${cfg.play.maxPullbackPct}% support>=${cfg.play.supportMinTouches}x trigger hijau 15m di support relvol ${String(cfg.play.relvolMin).replace('.', ',')}-${String(cfg.play.relvolMax).replace('.', ',')}x entry open candle berikutnya, cooldown 24 jam sesudah sinyal basis (semua gerbang kecuali relvol; gagal relvol tidak dievaluasi lagi hari itu). Backtest expectancy +6,28%/trade tapi band dipilih post-hoc dari cache yang sama + survivorship bias: kandidat paper, bukan edge terbukti.`,
+    `Definisi: trending umur>${cfg.play.minAgeHours}jam MC>$${cfg.play.minMarketCapUsd / 1000}k, saring sampah dev<=${cfg.sampah.maxDevPct}% bundler<=${cfg.sampah.maxBundlerPct}% top10<=${cfg.sampah.maxTop10Pct}% holders>=${cfg.sampah.minHolders} (tidak terukur ditolak; unverified/terindeks tidak terukur), uptrend kuat EMA${cfg.play.ema1Short}>EMA${cfg.play.ema1Long} dan EMA${cfg.play.ema2Short}>EMA${cfg.play.ema2Long} slope>=${cfg.play.minSlopeEma25Pct}%/4jam return24j>=${cfg.play.minReturn24hPct}% higher-high, entry close dalam ${cfg.play.nearEmaPct}% EMA${cfg.play.ema1Short} + StochRSI default bottoming, cooldown ${cfg.play.cooldownHoursPerMint} jam sesudah tutup. Backtest definisi ini NEGATIF: expectancy -0,79%/trade (n=317), train -1,43%, test +0,18%; gerbang sampah belum teruji historis. Paper mengukur, bukan edge terbukti.`,
     `Kesiapan live: BELUM SIAP LIVE (paper dipaksa, jalur live tidak dibangun; baca 50 trade pertama, putuskan di 100)`,
   ];
   return lines.join('\n');
@@ -54,7 +52,7 @@ export function publicState(state, cfg, ts = Date.now()) {
   };
 }
 export const MINIAPP_PAGE = `<!doctype html><html lang="id"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Pullback Volume Moderat Paper</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Obicle Paper</title>
 <style>body{font-family:system-ui;background:#0b0f17;color:#e8edf5;margin:0;padding:16px}
 .badge{background:#14532d;color:#bbf7d0;padding:2px 10px;border-radius:99px;font-size:13px}
 .warn{background:#713f12;color:#fde68a;padding:2px 10px;border-radius:99px;font-size:13px}
@@ -66,7 +64,7 @@ button.on{background:#2563eb}pre{white-space:pre-wrap;background:#141b29;padding
 .row{background:#141b29;border-radius:12px;padding:10px 14px;margin:8px 0;font-size:14px;word-break:break-all}
 .pos{color:#4ade80}.neg{color:#f87171}input{background:#141b29;color:#fff;border:1px solid #334155;border-radius:8px;padding:8px}</style>
 </head><body>
-<h2 style="display:inline">Pullback Volume Moderat</h2> <span class="badge">PAPER</span> <span class="warn">BELUM SIAP LIVE</span>
+<h2 style="display:inline">Obicle</h2> <span class="badge">PAPER</span> <span class="warn">BELUM SIAP LIVE</span>
 <span id="clock" style="float:right;color:#93a4bd"></span>
 <div style="margin:12px 0"><button id="bDash" class="on">Dashboard</button> <button id="bOrd">Orders</button></div>
 <div id="dash"></div><div id="orders" style="display:none"></div>
@@ -98,20 +96,18 @@ function render(){ if(!data)return; const s=data.stats,c=data.counters;
  +card('Posisi terbuka',data.open.length)+card('Sinyal dievaluasi',c.evaluated)+'</div>'
  +'<h3>Denominator</h3><div class="row">siklus '+c.cycles+' · rank terlihat '+c.rankSeen
  +' · shortlist sekarang '+c.shortlisted+' · kline dicek '+c.klineChecked+' (gagal '+(c.klineFailed||0)+') · dievaluasi '+c.evaluated
- +' · sinyal basis '+(c.baseSignals||0)+' · trigger lolos '+c.triggerPassed+' · dibuka '+c.opened+' · terblokir cap '+c.capBlocked
+ +' · sampah dicek '+(c.sampahChecked||0)+' lolos '+(c.sampahPassed||0)+' · trigger lolos '+c.triggerPassed+' · dibuka '+c.opened+' · terblokir cap '+c.capBlocked
  +'<br>status: '+esc(data.feed.status||'-')
  +'<br>tolak: '+esc(Object.entries(c.rejects||{}).sort((a,b)=>b[1]-a[1]).slice(0,8).map(([k,v])=>k+'='+v).join(', ')||'-')
- +'<br>feed GMGN '+(data.feed.gmgnEnabled?'aktif':'mati')+' · rank '+data.feed.rankRequests+' · kline '+data.feed.klineRequests+' request'
+ +'<br>feed GMGN '+(data.feed.gmgnEnabled?'aktif':'mati')+' · rank '+data.feed.rankRequests+' · info '+(data.feed.infoRequests||0)+' · security '+(data.feed.securityRequests||0)+' · kline '+data.feed.klineRequests+' request'
  +(data.feed.lastError?'<br><span class="neg">error terakhir: '+esc(data.feed.lastError)+'</span>':'')+'</div>'
- +'<h3>Shadow expanding 2 jam</h3><div class="row">ya n='+s.shadowExpanding.ya.closed+' exp '+pc(s.shadowExpanding.ya.expectancyPct)
- +' · tidak n='+s.shadowExpanding.tidak.closed+' exp '+pc(s.shadowExpanding.tidak.expectancyPct)+'</div>'
  +'<h3>Posisi terbuka</h3>'+(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.mint)
    +'<br>multiple '+f(p.lastMultiple,2)+'x peak '+f(p.peakMultiple,2)+'x · umur '+p.ageSec+'dtk'
    +(p.exitPending?'<br><span class="neg">exit pending '+esc(p.exitPending.reason)+': '+esc(p.exitPending.error)+'</span>':'')+'</div>').join('')||'<div class="row">belum ada</div>');
  document.getElementById('orders').innerHTML='<h3>Closed</h3>'
  +(data.closed.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.exitReason)
    +' · <span class="'+cls(p.netPct)+'">'+pc(p.netPct)+'</span> · '+f(p.pnlSol)+' SOL · biaya '+f(p.costsSol)
-   +' · hold '+p.holdSec+'dtk · peak '+f(p.peakMultiple,2)+'x · expanding2j '+(p.expanding2h==null?'–':p.expanding2h?'ya':'tidak')+'</div>').join('')||'<div class="row">belum ada</div>')
+   +' · hold '+p.holdSec+'dtk · peak '+f(p.peakMultiple,2)+'x'+'</div>').join('')||'<div class="row">belum ada</div>')
  +'<h3>Sinyal terakhir</h3>'+data.signals.map(x=>'<div class="row"><b>'+esc(x.symbol)+'</b> '+esc(x.mint)
    +(x.opened?' · DIBUKA paper':' · skip: '+esc((x.reasons||[]).join(', ')))+'</div>').join('');
 }
