@@ -2,7 +2,9 @@ import assert from 'node:assert';
 import { readFileSync, readdirSync } from 'node:fs';
 import { CONFIG } from '../src/config.js';
 import { evaluateSignal, findSupport, isBaseSignal, median } from '../src/play.js';
-import { parseRankRow, prefilter, parseKline, fetchKline, fetchRank, _resetGmgnForTest } from '../src/gmgn.js';
+import { parseRankRow, prefilter, parseKline, fetchKline, fetchRank, gmgnStatus, _resetGmgnForTest } from '../src/gmgn.js';
+import { jupiterQuote, _resetJupiterForTest } from '../src/jupiter.js';
+import { pollPositions } from '../src/index.js';
 import { freshState, normalizeState, openPosition, exitDecision, finalizePosition, stats } from '../src/paper.js';
 import { summaryText } from '../src/miniapp.js';
 import { demoCandles, runDemo, isMainModule, runCycle, resetRuntime } from '../src/index.js';
@@ -147,14 +149,14 @@ ok('discovery lebar tidak mereset sampel: versi state tetap v3', () => {
   const raw = { version: 'pullback-volmoderat-3', balanceSol: 4.95,
     closed: [{ mint: 'x', netPct: 10, pnlSol: 0.005 }],
     counters: { cycles: 87, evaluated: 160, opened: 1, rejects: {} },
-    evaluatedKeys: { 'Mint0:1': 1 }, cooldownUntil: { Mint0: 999 } };
+    evaluatedKeys: { 'Mint0:1': 1 }, cooldownUntil: { Mint0: Date.now() + 3600_000 } };
   const s = normalizeState(raw, cfg);
   assert.equal(s.version, 'pullback-volmoderat-3');
   assert.equal(s.balanceSol, 4.95);
   assert.equal(s.closed.length, 1);
   assert.equal(s.counters.evaluated, 160);
   assert.equal(s.evaluatedKeys['Mint0:1'], 1);
-  assert.equal(s.cooldownUntil.Mint0, 999);
+  assert.ok(s.cooldownUntil.Mint0 > Date.now());
 });
 
 ok('demo lolos dan keterangan lengkap', () => {
@@ -504,6 +506,164 @@ resetRuntime();
   n++; console.log('PASS shortlist 120: semua dicek satu siklus, cap 30 tidak mengikat');
 }
 
+
+resetRuntime();
+{
+  // Audit 17 Des malam: data kline basi (candle entry sudah tertutup)
+  // bukan sinyal slot berjalan -> tidak masuk denominator.
+  const stale = evaluateSignal(demo.candles,
+    { createdAt: demo.createdAt, mcScale: demo.mcScale, now: demo.candles[121].t + 2 * candleMs + 60_000 }, cfg);
+  assert.deepEqual(stale.reasons, ['candle_sinyal_tidak_ada']);
+  // Candle entry bukan slot berikutnya persis -> data terlambat.
+  const gapCandles = demo.candles.map(c => ({ ...c }));
+  gapCandles[121].t += candleMs;
+  const gap = evaluateSignal(gapCandles,
+    { createdAt: demo.createdAt, mcScale: demo.mcScale, now: demo.now }, cfg);
+  assert.ok(gap.reasons.includes('candle_entry_tidak_ada'), gap.reasons.join(','));
+  // GMGN query hanya butuh API key; private key untuk trading saja.
+  assert.equal(gmgnStatus({ GMGN_API_KEY: 'x', GMGN_PRIVATE_KEY_PATH: '/tidak/ada.pem' }).enabled, true);
+  assert.equal(gmgnStatus({}).enabled, false);
+  // Prefilter tanpa skala MC/harga tidak bakar kline.
+  const now = Date.now();
+  const c = parseRankRow({ address: 'Mint111', symbol: 'ABC', market_cap: 300000, price: null,
+    volume: 80000, creation_timestamp: (now - 48 * 3600_000) / 1000 });
+  assert.equal(prefilter(c, now, cfg), false);
+  // Kline OHLC tidak masuk akal / volume negatif tidak dipakai mentah.
+  const bad = parseKline({ data: { list: [
+    { time: 1700000000000, open: 1, high: 0.5, low: 0.4, close: 0.9, volume: -5 },
+    { time: 1700000000000 + candleMs, open: 1, high: 2, low: 0.5, close: 1.5, volume: -5 },
+  ] } }, cfg);
+  assert.equal(bad.length, 1);
+  assert.equal(bad[0].v, 0);
+  n++; console.log('PASS audit: kline basi/gap, GMGN query tanpa private key, prefilter skala MC');
+}
+{
+  // Merge union: baris 6h datang sebelum 24h, data 24h tetap menang;
+  // prioritas volume interval dinormalisasi ke laju harian.
+  _resetGmgnForTest();
+  const now = slot + 30_000;
+  const row = (mint, volume, mc) => ({ address: mint, symbol: mint, market_cap: mc,
+    price: mc / 300000000, liquidity: 50000, volume,
+    creation_timestamp: (now - 72 * 3600_000) / 1000 });
+  const fetchImpl = async (url) => {
+    const u = new URL(String(url));
+    const q = `${u.searchParams.get('interval')}/${u.searchParams.get('order_by')}`;
+    const rows = {
+      '24h/volume': [], '6h/volume': [row('MintA', 10000, 200000)],
+      '1h/volume': [row('MintHot', 5000, 300000)],
+      '24h/swaps': [row('MintA', 90000, 300000), row('MintBiasa', 80000, 300000)],
+      '24h/liquidity': [], '24h/marketcap': [],
+    }[q] || [];
+    return { ok: true, status: 200, headers: { get: () => null },
+      json: async () => ({ code: 0, data: { rank: rows } }) };
+  };
+  const { candidates } = await fetchRank(cfg, now,
+    { env: testEnv, fetchImpl, noPacing: true, sleep: async () => {} });
+  const a = candidates.find(x => x.mint === 'MintA');
+  assert.equal(a.marketCapUsd, 300000, 'data 24h menang atas 6h');
+  assert.equal(a.volume24hUsd, 90000);
+  assert.equal(candidates[0].mint, 'MintHot', 'volume 1h $5k = laju $120k/hari untuk prioritas');
+  // Format respons berubah: error jelas, bukan shortlist kosong diam.
+  _resetGmgnForTest();
+  const badRank = await fetchRank(cfg, now, { env: testEnv, noPacing: true, sleep: async () => {},
+    fetchImpl: async () => ({ ok: true, status: 200, headers: { get: () => null },
+      json: async () => ({ code: 0, data: { berubah: [] } }) }) });
+  assert.equal(badRank.candidates.length, 0);
+  assert.ok(badRank.meta.error.includes('format respons rank'), badRank.meta.error);
+  _resetGmgnForTest();
+  const badKline = await fetchKline('MintX', cfg, Date.now(), { env: testEnv, noPacing: true,
+    sleep: async () => {},
+    fetchImpl: async () => ({ ok: true, status: 200, headers: { get: () => null },
+      json: async () => ({ code: 0, data: { berubah: [] } }) }) });
+  assert.ok(badKline.error.includes('format respons kline'), badKline.error);
+  _resetGmgnForTest();
+  n++; console.log('PASS audit discovery: merge 24h menang, prioritas ternormalisasi, format API divalidasi');
+}
+resetRuntime();
+{
+  // Jupiter tanpa key/cooldown: evaluasi dijeda, sinyal tidak
+  // terkonsumsi denominator/cooldown.
+  const state = freshState(cfg);
+  let klineCalls = 0;
+  await runCycle(state, cfg, { now: slot + 30_000, env: testEnv,
+    jupiterStatus: { enabled: false, cooldownSec: 0 },
+    fetchRank: rankOk(mkCands(3)),
+    fetchKline: async () => { klineCalls++; return { candles: mkCandles(), requests: 1 }; } });
+  assert.equal(klineCalls, 0);
+  assert.equal(state.counters.evaluated, 0);
+  assert.ok(state.feed.lastError.includes('Jupiter tanpa key'));
+  // Error lama dibersihkan saat funnel jalan lagi.
+  const state2 = freshState(cfg);
+  state2.feed.lastError = 'HTTP 429 lama';
+  await runCycle(state2, cfg, { now: slot + 30_000, env: testEnv,
+    fetchRank: rankOk(mkCands(2)),
+    fetchKline: async () => { const candles = mkCandles(); candles[120].v = 100;
+      return { candles, requests: 1 }; },
+    entryWithSellProbe: entryFail });
+  assert.equal(state2.counters.evaluated, 2);
+  assert.equal(state2.feed.lastError, null);
+  n++; console.log('PASS audit entry: Jupiter mati menjeda evaluasi, error lama dibersihkan funnel sehat');
+}
+{
+  // State korup dalam: posisi/sinyal rusak tidak crash Mini App.
+  const s = normalizeState({ version: 'pullback-volmoderat-3',
+    open: [{ mint: 'M1', symbol: 'ABC', openedAt: 'x', sizeSol: 0.05, entryQuote: { tokenAmountRaw: '1000' } },
+      { mint: 'M2', symbol: 'DEF', openedAt: Date.now(), sizeSol: 0.05, entryQuote: { tokenAmountRaw: '1000' } }],
+    signals: [{ mint: 'M3', symbol: 'GHI', reasons: 'bukan-array', metrics: null }],
+    cooldownUntil: { Lama: 1, Baru: Date.now() + 3600_000 } }, cfg);
+  assert.equal(s.open.length, 1);
+  assert.equal(s.open[0].mint, 'M2');
+  assert.deepEqual(s.signals[0].reasons, []);
+  assert.equal(s.cooldownUntil.Lama, undefined);
+  assert.ok(summaryText(s, cfg).includes('terkunci posisi terbuka'));
+  n++; console.log('PASS audit state: posisi/sinyal korup dinormalisasi, saldo terkunci tampil');
+}
+{
+  // Jupiter format resmi: priceImpact percentage points; fallback
+  // priceImpactPct rasio; errorCode HTTP200 tidak dianggap quote sah.
+  _resetJupiterForTest();
+  const env = { JUPITER_API_KEY: 'test' };
+  const mkFetch = (order) => async (url) => {
+    if (String(url).includes('/price/v3')) {
+      return { ok: true, status: 200, headers: { get: () => null },
+        json: async () => ({ MintX: { decimals: 6 } }) };
+    }
+    assert.ok(String(url).includes('/swap/v2/order'));
+    return { ok: true, status: 200, headers: { get: () => null }, json: async () => order };
+  };
+  const q1 = await jupiterQuote({ mint: 'MintX', side: 'entry', sizeSol: 0.05, cfg, env,
+    fetchImpl: mkFetch({ outAmount: '1000000', priceImpact: -0.25, router: 'metis' }) });
+  assert.equal(q1.ok, true);
+  assert.equal(q1.priceImpactPct, -0.25);
+  const q2 = await jupiterQuote({ mint: 'MintX', side: 'entry', sizeSol: 0.05, cfg, env,
+    fetchImpl: mkFetch({ outAmount: '1000000', priceImpactPct: '-0.0025' }) });
+  assert.equal(q2.priceImpactPct, -0.25);
+  const q3 = await jupiterQuote({ mint: 'MintX', side: 'entry', sizeSol: 0.05, cfg, env,
+    fetchImpl: mkFetch({ outAmount: '1000000', errorCode: 'NO_ROUTE', errorMessage: 'tidak ada route' }) });
+  assert.equal(q3.ok, false);
+  assert.ok(q3.error.includes('NO_ROUTE'));
+  _resetJupiterForTest();
+  n++; console.log('PASS audit Jupiter: priceImpact satuan benar, errorCode ditolak');
+}
+resetRuntime();
+{
+  // Poll posisi: quote sah membersihkan error lama dan mencatat
+  // waktu multiple terakhir; exit tetap dari quote executable.
+  const state = freshState(cfg);
+  state.feed.lastError = 'quote lama gagal';
+  const pos = openPosition(state, { candidate: { mint: 'M1', symbol: 'ABC' },
+    metrics: { expanding2h: false },
+    entryQuote: { tokenAmount: 1, tokenAmountRaw: '1000000', impliedSolPerToken: 0.05, priceImpactPct: 0, decimals: 6 },
+    now: slot }, cfg);
+  await pollPositions(state, cfg, { now: slot + 3600_000,
+    jupiterQuote: async () => ({ ok: true, proceedsSol: 0.065, priceImpactPct: -0.1 }) });
+  assert.equal(state.open.length, 0);
+  assert.equal(state.closed[0].exitReason, 'take_profit');
+  assert.equal(state.feed.lastError, null);
+  assert.equal(pos.lastMultipleAt, slot + 3600_000);
+  n++; console.log('PASS audit exit: poll quote sah, error dibersihkan, multiple bertimestamp');
+}
+
 ok('config tidak masuk akal ditolak', () => {
   const bad = JSON.parse(JSON.stringify(cfg)); bad.play.relvolMin = 3;
   assert.throws(() => validateConfig(bad), /relvol/);
@@ -519,5 +679,11 @@ ok('config tidak masuk akal ditolak', () => {
   assert.throws(() => validateConfig(bad6), /gmgnPacingMs/);
   const bad7 = JSON.parse(JSON.stringify(cfg)); bad7.discovery.rankQueries = [{ interval: '3h', orderBy: 'volume' }];
   assert.throws(() => validateConfig(bad7), /interval/);
+  const bad8 = JSON.parse(JSON.stringify(cfg)); bad8.exit.stopLossPct = 15;
+  assert.throws(() => validateConfig(bad8), /exit/);
+  const bad9 = JSON.parse(JSON.stringify(cfg)); bad9.ops.heartbeatSec = 0;
+  assert.throws(() => validateConfig(bad9), /heartbeatSec/);
+  const bad10 = JSON.parse(JSON.stringify(cfg)); bad10.discovery.rankQueries.push({ ...bad10.discovery.rankQueries[0] });
+  assert.throws(() => validateConfig(bad10), /duplikat/);
 });
 console.log(`${n} check PASS`);

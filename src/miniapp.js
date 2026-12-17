@@ -17,7 +17,7 @@ export function summaryText(state, cfg, ts = Date.now()) {
   const sh = s.shadowExpanding;
   const lines = [
     `Pullback Volume Moderat Paper — ${when} WIB`,
-    `Saldo paper: ${fmt(state.balanceSol)} SOL · modal ${fmt(state.paperCapitalSol)} SOL · PnL total ${fmt(state.realizedPnlSol)} SOL · hari ini ${fmt(state.pnlTodaySol)} SOL (${state.tradesToday} trade)`,
+    `Saldo paper: ${fmt(state.balanceSol)} SOL · modal ${fmt(state.paperCapitalSol)} SOL · PnL total ${fmt(state.realizedPnlSol)} SOL · hari ini ${fmt(state.pnlTodaySol)} SOL (${state.tradesToday} trade)` + (state.open.length ? ' · terkunci posisi terbuka ' + fmt(state.open.reduce((a, x) => a + (x.sizeSol || 0), 0)) + ' SOL (saldo bebas ' + fmt(state.balanceSol - state.open.reduce((a, x) => a + (x.sizeSol || 0), 0)) + ' SOL)' : ''),
     `Denominator: siklus ${c.cycles} · rank terlihat ${c.rankSeen} · shortlist sekarang ${c.shortlisted} · kline dicek ${c.klineChecked} (gagal ${c.klineFailed || 0}, dilewati cooldown ${c.klineSkipped || 0}) · candle sinyal dievaluasi ${c.evaluated} · sinyal basis ${c.baseSignals || 0} · trigger lolos ${c.triggerPassed} · dibuka ${c.opened} · terblokir cap ${c.capBlocked}`,
     `Status: ${f.status || '-'}`,
     `Tolak terbanyak: ${rejects || '-'}`, 
@@ -143,7 +143,7 @@ async function resetData(){const v=document.getElementById('rst').value;
 document.getElementById('bDash').onclick=()=>{dash.style.display='';orders.style.display='none';bDash.className='on';bOrd.className='';summaryBox.style.display=''};
 document.getElementById('bOrd').onclick=()=>{dash.style.display='none';orders.style.display='';bOrd.className='on';bDash.className='';summaryBox.style.display='none'};
 setInterval(()=>{document.getElementById('clock').textContent=new Date().toLocaleTimeString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB';
- const u=document.getElementById('upd');if(u&&data)u.textContent=Math.max(0,Math.round((Date.now()-data.updatedAt)/1000))+' detik lalu'},1000);
+ const u=document.getElementById('upd');if(u&&data)u.textContent=data.feed.lastCycleAt?Math.max(0,Math.round((Date.now()-data.feed.lastCycleAt)/1000))+' detik lalu (siklus terakhir)':'belum ada siklus'},1000);
 load();setInterval(load,3000);
 </script></body></html>`;
 
@@ -151,10 +151,10 @@ export function startMiniApp(getState, onReset, cfg, log = console.log) {
   const server = createServer(async (req, res) => { try {
     const pathname = new URL(req.url, 'http://miniapp').pathname;
     if (req.method === 'GET' && pathname === '/') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(MINIAPP_PAGE);
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); return res.end(MINIAPP_PAGE);
     }
     if (req.method === 'GET' && pathname === '/api/state') {
-      res.writeHead(200, { 'content-type': 'application/json' });
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       return res.end(JSON.stringify(publicState(getState(), cfg)));
     }
     if (req.method === 'POST' && pathname === '/api/reset') {

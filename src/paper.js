@@ -17,8 +17,8 @@ export function freshState(cfg, now = Date.now()) {
       evaluated: 0, baseSignals: 0, triggerPassed: 0, opened: 0, capBlocked: 0, rejects: {},
     },
     feed: {
-      gmgnEnabled: false, gmgnReason: null, rankRequests: 0, klineRequests: 0,
-      jupiterOk: 0, jupiterFailed: 0, lastError: null, lastCycleAt: null,
+      gmgnEnabled: false, gmgnReason: null, jupiterEnabled: false, rankRequests: 0, klineRequests: 0,
+      jupiterOk: 0, jupiterFailed: 0, lastError: null, lastErrorAt: null, lastSuccessAt: null, lastCycleAt: null,
       status: null, nextEvalAt: null, intoCandleMin: null, lastEvalSlot: null,
     },
     lastResetAt: null,
@@ -34,18 +34,47 @@ export function normalizeState(raw, cfg) {
   const counters = { ...s.counters, ...obj(raw.counters), rejects: { ...obj(raw.counters?.rejects) } };
   for (const k of Object.keys(counters)) if (k !== 'rejects') counters[k] = num(counters[k], 0);
   for (const k of Object.keys(counters.rejects)) counters.rejects[k] = num(counters.rejects[k], 0);
+  // State korup tidak boleh membuat Mini App/poll posisi crash atau
+  // posisi macet selamanya: posisi wajib punya mint, waktu buka,
+  // size, dan tokenAmountRaw angka; sinyal wajib reasons array dan
+  // metrics objek; cooldown/evaluated hanya angka masa depan/wajar.
+  const nowMs = Date.now();
+  const open = arr(raw.open).filter(x => x.mint && Number.isFinite(Number(x.openedAt))
+    && Number(x.sizeSol) > 0 && /^\d+$/.test(String(x.entryQuote?.tokenAmountRaw || ''))
+    && BigInt(String(x.entryQuote.tokenAmountRaw)) > 0n)
+    .map(x => ({ ...x, openedAt: Number(x.openedAt), sizeSol: Number(x.sizeSol),
+      symbol: String(x.symbol || x.mint), entry: obj(x.entry),
+      peakMultiple: num(x.peakMultiple, 1), lastMultiple: num(x.lastMultiple, 1),
+      exitPending: x.exitPending && typeof x.exitPending === 'object' ? x.exitPending : null }));
+  for (const x of open) if (!x.entry.metrics || typeof x.entry.metrics !== 'object') x.entry.metrics = {};
+  const signals = arr(raw.signals).map(x => ({ ...x,
+    symbol: String(x.symbol || x.mint || '-'), mint: String(x.mint || '-'),
+    reasons: Array.isArray(x.reasons) ? x.reasons.map(String) : [],
+    metrics: obj(x.metrics), opened: Boolean(x.opened) }));
+  const cooldownUntil = {};
+  for (const [k, v] of Object.entries(obj(raw.cooldownUntil))) {
+    if (Number.isFinite(Number(v)) && Number(v) > nowMs) cooldownUntil[k] = Number(v);
+  }
+  const evaluatedKeys = {};
+  for (const [k, v] of Object.entries(obj(raw.evaluatedKeys))) {
+    if (Number.isFinite(Number(v))) evaluatedKeys[k] = Number(v);
+  }
   return {
     ...s, ...raw,
     balanceSol: num(raw.balanceSol, s.balanceSol),
     paperCapitalSol: num(raw.paperCapitalSol, s.paperCapitalSol),
     realizedPnlSol: num(raw.realizedPnlSol, 0),
     pnlTodaySol: num(raw.pnlTodaySol, 0), tradesToday: num(raw.tradesToday, 0),
-    open: arr(raw.open).filter(x => x.mint && x.entryQuote),
-    closed: arr(raw.closed).filter(x => Number.isFinite(x.netPct) && Number.isFinite(x.pnlSol)),
-    signals: arr(raw.signals),
+    open,
+    closed: arr(raw.closed).filter(x => Number.isFinite(x.netPct) && Number.isFinite(x.pnlSol))
+      .map(x => ({ ...x, symbol: String(x.symbol || x.mint || '-'),
+        exitReason: String(x.exitReason || 'tidak_diketahui'),
+        costsSol: num(x.costsSol, 0), holdSec: num(x.holdSec, 0),
+        peakMultiple: num(x.peakMultiple, 1) })),
+    signals,
     counters,
     feed: { ...s.feed, ...obj(raw.feed) },
-    evaluatedKeys: obj(raw.evaluatedKeys), cooldownUntil: obj(raw.cooldownUntil),
+    evaluatedKeys, cooldownUntil,
   };
 }
 export function rollDay(state, ts = Date.now()) {

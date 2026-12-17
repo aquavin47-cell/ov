@@ -6,17 +6,32 @@ const BASE = 'https://api.jup.ag';
 let cooldownUntil = 0;
 const decimalsCache = new Map();
 export function jupiterEnabled(env = process.env) { return Boolean(env.JUPITER_API_KEY?.trim()); }
+export function jupiterStatus(env = process.env, now = Date.now()) {
+  return { enabled: jupiterEnabled(env),
+    cooldownSec: Math.max(0, Math.ceil((cooldownUntil - now) / 1000)) };
+}
 export function _resetJupiterForTest() { cooldownUntil = 0; decimalsCache.clear(); }
 async function getJson(url, apiKey, fetchImpl, timeoutMs) {
   const res = await fetchImpl(url, { headers: { 'x-api-key': apiKey, accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
   let body = null; try { body = await res.json(); } catch {}
-  if (!res.ok) { const e = new Error(`HTTP ${res.status} Jupiter`); e.status = res.status; throw e; }
+  if (!res.ok) {
+    const e = new Error(`HTTP ${res.status} Jupiter ${String(body?.errorMessage || body?.message || '').slice(0, 120)}`.trim());
+    e.status = res.status;
+    const ra = Number(res.headers?.get?.('retry-after'));
+    if (Number.isFinite(ra) && ra > 0) e.retryAfterMs = ra * 1000;
+    throw e;
+  }
+  // Order bisa HTTP 200 tapi membawa errorCode (route gagal dsb).
+  if (body?.errorCode || body?.errorMessage) {
+    const e = new Error(`Jupiter ${body.errorCode || 'error'}: ${String(body.errorMessage || '').slice(0, 120)}`);
+    e.status = null; throw e;
+  }
   return body;
 }
 async function decimalsOf(mint, apiKey, fetchImpl, timeoutMs) {
   if (decimalsCache.has(mint)) return decimalsCache.get(mint);
   const body = await getJson(`${BASE}/price/v3?ids=${encodeURIComponent(mint)}`, apiKey, fetchImpl, timeoutMs);
-  const d = body?.[mint]?.decimals;
+  const d = body?.[mint]?.decimals ?? body?.data?.[mint]?.decimals;
   if (!Number.isInteger(d) || d < 0 || d > 18) throw new Error('desimal mint tidak terukur');
   decimalsCache.set(mint, d); return d;
 }
@@ -41,12 +56,18 @@ export async function jupiterQuote({ mint, side, sizeSol, tokenAmountRaw = null,
     let tokenAmount, proceedsSol = null, impliedSolPerToken;
     if (side === 'entry') { tokenAmount = Number(outRaw) / 10 ** decimals; impliedSolPerToken = sizeSol / tokenAmount; }
     else { tokenAmount = Number(amountRaw) / 10 ** decimals; proceedsSol = Number(outRaw) / 1e9; impliedSolPerToken = proceedsSol / tokenAmount; }
+    // priceImpact = percentage points (-0,1 = -0,1%); priceImpactPct
+    // lama/deprecated = rasio desimal, hanya fallback x100.
     const pi = Number(q.priceImpact);
-    return { ...base, ok: true, router: q.router ?? null, priceImpactPct: Number.isFinite(pi) ? pi : null,
+    const piLegacy = Number(q.priceImpactPct);
+    return { ...base, ok: true, router: q.router ?? null,
+      priceImpactPct: Number.isFinite(pi) ? pi : (Number.isFinite(piLegacy) ? piLegacy * 100 : null),
       decimals, tokenAmount, tokenAmountRaw: side === 'entry' ? String(outRaw) : amountRaw,
       proceedsSol, impliedSolPerToken };
   } catch (e) {
-    if ([401, 403, 429].includes(e.status)) cooldownUntil = now + 10 * 60_000;
+    if ([401, 403, 429].includes(e.status)) {
+      cooldownUntil = now + Math.max(10 * 60_000, e.retryAfterMs || 0);
+    }
     return { ...base, ok: false, status: e.status ?? null, error: String(e.message || e).slice(0, 160) };
   }
 }

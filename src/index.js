@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG, ROOT_DIR } from './config.js';
 import { gmgnStatus, gmgnStats, fetchRank, fetchKline } from './gmgn.js';
-import { jupiterEnabled, jupiterQuote, entryWithSellProbe } from './jupiter.js';
+import { jupiterEnabled, jupiterStatus, jupiterQuote, entryWithSellProbe } from './jupiter.js';
 import { evaluateSignal, isBaseSignal, signalReason } from './play.js';
 import {
   freshState, normalizeState, resetState, rollDay, countReject,
@@ -23,7 +23,10 @@ export function statePath(cfg = CONFIG) { return join(ROOT_DIR, cfg.ops.stateFil
 export function loadState(cfg = CONFIG) {
   try {
     if (existsSync(statePath(cfg))) return normalizeState(JSON.parse(readFileSync(statePath(cfg), 'utf8')), cfg);
-  } catch (e) { logErr(`state tidak terbaca, mulai bersih: ${e.message}`); }
+  } catch (e) {
+    try { renameSync(statePath(cfg), `${statePath(cfg)}.korup-${Date.now()}`); } catch {}
+    logErr(`state tidak terbaca, mulai bersih (salinan korup disimpan): ${e.message}`);
+  }
   return freshState(cfg);
 }
 let saveSeq = 0;
@@ -44,6 +47,12 @@ let positionRunning = false;
 // kalau tidak kandidat lama bisa dievaluasi ulang di slot yang sama.
 export function resetRuntime() { shortlist = []; lastRankAt = 0; rotation = 0; }
 export function runtimeInfo() { return { shortlist: shortlist.length, lastRankAt, rotation }; }
+export function setFeedError(state, msg, now = Date.now()) {
+  state.feed.lastError = msg; state.feed.lastErrorAt = now;
+}
+export function clearFeedError(state, now = Date.now()) {
+  state.feed.lastError = null; state.feed.lastSuccessAt = now;
+}
 const jamWib = (ts) => new Date(ts).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false });
 
 export async function runCycle(state, cfg = CONFIG, deps = {}) {
@@ -71,7 +80,25 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
   state.feed.status = inWindow
     ? `jendela entry candle ${jamWib(slotStart)} WIB (menit ke-${state.feed.intoCandleMin} dari maks ${cfg.discovery.maxEntryDelayMin})`
     : `menunggu candle berikutnya, evaluasi ${jamWib(slotStart + candleMs)} WIB (kline hanya dicek dalam ${cfg.discovery.maxEntryDelayMin} menit pertama candle)`;
-  if (!status.enabled) { state.feed.lastError = `GMGN mati: ${status.reason}`; return state; }
+  for (const [mint, until] of Object.entries(state.cooldownUntil)) {
+    if (!(Number(until) > now)) delete state.cooldownUntil[mint];
+  }
+  for (const key of Object.keys(state.evaluatedKeys)) {
+    const slotAt = Number(key.slice(key.lastIndexOf(':') + 1));
+    if (Number.isFinite(slotAt) && slotAt < slotStart - candleMs) delete state.evaluatedKeys[key];
+  }
+  if (!status.enabled) { setFeedError(state, `GMGN mati: ${status.reason}`, now); return state; }
+  const jup = deps.jupiterStatus || (deps.entryWithSellProbe
+    ? { enabled: true, cooldownSec: 0 }
+    : jupiterStatus(deps.env ?? process.env, now));
+  state.feed.jupiterEnabled = jup.enabled;
+  if (!jup.enabled || jup.cooldownSec > 0) {
+    setFeedError(state, !jup.enabled
+      ? 'Jupiter tanpa key: evaluasi dijeda supaya sinyal tidak terkonsumsi'
+      : `Jupiter cooldown ${jup.cooldownSec}dtk: evaluasi dijeda supaya sinyal tidak terkonsumsi`, now);
+    state.feed.status = state.feed.lastError;
+    return state;
+  }
   // Rank: pertama kali, atau segar di awal jendela entry (shortlist
   // untuk candle ini), atau shortlist kosong dan sudah basi. Rank
   // gagal tidak memajukan lastRankAt: dicoba lagi siklus berikutnya
@@ -83,21 +110,23 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
     const { candidates, meta } = await fetchRankFn(cfg, now, deps);
     state.feed.rankRequests += meta.requests || 0;
     state.counters.rankSeen += meta.seen || 0;
-    if (meta.skipped && !candidates.length) { state.feed.lastError = `rank GMGN dilewati: ${meta.skipped}${meta.cooldownSec ? ` (cooldown ${meta.cooldownSec}dtk)` : ''}`; }
-    else if (meta.error && !candidates.length && !meta.queriesDone) { state.feed.lastError = meta.error; logErr(`rank GMGN: ${meta.error}`); }
+    if (meta.skipped && !candidates.length) {
+      setFeedError(state, meta.error || `rank GMGN dilewati: ${meta.skipped}${meta.cooldownSec ? ` (cooldown ${meta.cooldownSec}dtk)` : ''}`, nowFn());
+    }
+    else if (meta.error && !candidates.length && !meta.queriesDone) { setFeedError(state, meta.error, nowFn()); logErr(`rank GMGN: ${meta.error}`); }
     else {
       // Union sebagian (query terakhir 429/cooldown) tetap dipakai:
       // kandidat yang sudah terkumpul lebih baik daripada shortlist
       // basi, dan errornya tetap terlihat di Mini App/log.
       shortlist = candidates;
-      lastRankAt = now;
+      lastRankAt = nowFn();
       state.counters.shortlisted = candidates.length;
-      if (meta.error) { state.feed.lastError = meta.error; logErr(`rank GMGN: ${meta.error}`); }
+      if (meta.error) { setFeedError(state, meta.error, nowFn()); logErr(`rank GMGN: ${meta.error}`); }
       log(`rank union ${meta.queriesDone ?? meta.queries ?? 1}/${meta.queries ?? 1} query: terlihat ${meta.seen} baris, unik ${meta.unique ?? candidates.length}, shortlist ${candidates.length}`);
     }
   }
   if (!inWindow) return state;
-  if (!shortlist.length) { state.feed.lastError = state.feed.lastError || 'shortlist kosong, tidak ada kandidat dievaluasi'; return state; }
+  if (!shortlist.length) { if (!state.feed.lastError) setFeedError(state, 'shortlist kosong, tidak ada kandidat dievaluasi', nowFn()); return state; }
   const signalSlot = slotStart - candleMs;
   state.feed.lastEvalSlot = signalSlot;
   // Yang sudah dievaluasi untuk slot sinyal ini tidak dicek ulang
@@ -109,12 +138,16 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
     && !state.evaluatedKeys[`${cand.mint}:${signalSlot}`]);
   const cap = Math.min(cfg.discovery.klineChecksPerCycle, eligible.length);
   const batch = [];
-  for (let k = 0; k < cap; k++) batch.push(eligible[(rotation + k) % eligible.length]);
-  if (eligible.length) rotation = (rotation + cap) % eligible.length;
-  let checkedNow = 0, evaluatedNow = 0;
+  const rotationStart = rotation;
+  for (let k = 0; k < cap; k++) batch.push(eligible[(rotationStart + k) % eligible.length]);
+  let checkedNow = 0, evaluatedNow = 0, attempted = 0;
+  const errorAtCycleStart = state.feed.lastError;
   for (const cand of batch) {
+    if (deps.shouldAbort?.()) { log('siklus dibatalkan (reset): sisa batch tidak dievaluasi'); break; }
+    attempted += 1;
     const curNow = nowFn();
     if (curNow - slotStart > cfg.discovery.maxEntryDelayMin * 60_000) {
+      attempted -= 1;
       log(`jendela entry habis di tengah batch: ${batch.length - checkedNow} kandidat tidak tercek slot ini`);
       break;
     }
@@ -128,24 +161,26 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
         // tidak boleh menimpa error akar (429/auth) di lastError.
         // Berhenti batch: sisa kandidat pasti dilewati juga; mereka
         // dicoba lagi siklus berikutnya dalam jendela entry.
+        attempted -= 1; // belum tercek: tetap prioritas siklus berikutnya
         state.counters.klineSkipped = (state.counters.klineSkipped || 0) + 1;
         log(`kline dilewati ${res.skipped}${res.cooldownSec ? ` cooldown ${res.cooldownSec}dtk` : ''}: batch berhenti, ${batch.length - checkedNow} kandidat belum tercek slot ini`);
         break;
       }
       state.counters.klineFailed = (state.counters.klineFailed || 0) + 1;
-      state.feed.lastError = `kline kosong/gagal ${cand.symbol}${res.error ? `: ${res.error}` : ''}${res.cooldownSec ? ` (cooldown ${res.cooldownSec}dtk)` : ''}`;
+      setFeedError(state, `kline kosong/gagal ${cand.symbol}${res.error ? `: ${res.error}` : ''}${res.cooldownSec ? ` (cooldown ${res.cooldownSec}dtk)` : ''}`, nowFn());
       continue;
     }
-    const result = evaluateSignal(res.candles, { createdAt: cand.createdAt, mcScale: cand.mcScale, now: curNow }, cfg);
+    const evalNow = nowFn();
+    const result = evaluateSignal(res.candles, { createdAt: cand.createdAt, mcScale: cand.mcScale, now: evalNow }, cfg);
     // Data GMGN terlambat (candle entry/sinyal belum muncul): jangan
     // dihitung denominator/tolak, coba lagi siklus berikutnya.
     if (result.reasons.includes('candle_entry_tidak_ada') || result.reasons.includes('candle_sinyal_tidak_ada')) {
-      state.feed.lastError = `kline ${cand.symbol} belum memuat candle entry (data terlambat), dicoba lagi`;
+      setFeedError(state, `kline ${cand.symbol} belum memuat candle entry (data terlambat), dicoba lagi`, evalNow);
       continue;
     }
     const key = `${cand.mint}:${result.metrics.signalCandleAt}`;
     if (state.evaluatedKeys[key]) continue;
-    state.evaluatedKeys[key] = curNow;
+    state.evaluatedKeys[key] = evalNow;
     const keys = Object.keys(state.evaluatedKeys);
     if (keys.length > cfg.ops.maxEvaluatedKeys) {
       for (const k of keys.slice(0, keys.length - cfg.ops.maxEvaluatedKeys)) delete state.evaluatedKeys[k];
@@ -165,7 +200,7 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
       state.cooldownUntil[cand.mint] = cooldownUntil;
     }
     const signal = {
-      at: curNow, mint: cand.mint, symbol: cand.symbol, opened: false,
+      at: evalNow, mint: cand.mint, symbol: cand.symbol, opened: false,
       reasons: result.reasons, metrics: result.metrics, baseSignal, cooldownUntil,
     };
     if (!result.ok) {
@@ -180,20 +215,30 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
         signal.reasons = ['cap_posisi_penuh'];
         countReject(state, signal.reasons);
         state.signals.push(signal);
+      } else if (nowFn() - slotStart > cfg.discovery.maxEntryDelayMin * 60_000) {
+        signal.reasons = ['entry_terlambat_quote'];
+        countReject(state, signal.reasons);
+        state.signals.push(signal);
       } else {
-        const entry = await entryFn({ mint: cand.mint, cfg, env: deps.env, fetchImpl: deps.fetchImpl, now: curNow });
+        const entry = await entryFn({ mint: cand.mint, cfg, env: deps.env, fetchImpl: deps.fetchImpl, now: nowFn() });
+        const fillNow = nowFn();
         if (!entry.ok) {
-          state.feed.jupiterFailed += 1;
+          if (!entry.entry?.skipped && !entry.probe?.skipped) state.feed.jupiterFailed += 1;
           signal.reasons = [`quote_${entry.stage}_gagal`];
           countReject(state, signal.reasons);
-          state.feed.lastError = entry.entry?.error || entry.probe?.error || signal.reasons[0];
+          setFeedError(state, entry.entry?.error || entry.entry?.skipped || entry.probe?.error || entry.probe?.skipped || signal.reasons[0], fillNow);
           logErr(`entry ${cand.symbol} gagal: ${signal.reasons[0]} ${state.feed.lastError}`);
+          state.signals.push(signal);
+        } else if (fillNow - slotStart > cfg.discovery.maxEntryDelayMin * 60_000) {
+          signal.reasons = ['entry_terlambat_quote'];
+          countReject(state, signal.reasons);
           state.signals.push(signal);
         } else {
           state.feed.jupiterOk += 1;
+          result.metrics.entryFillDelayMin = (fillNow - slotStart) / 60_000;
           const pos = openPosition(state, {
             candidate: cand, metrics: result.metrics,
-            entryQuote: entry.entry, roundtripLossPct: entry.roundtripLossPct, now: curNow,
+            entryQuote: entry.entry, roundtripLossPct: entry.roundtripLossPct, now: fillNow,
           }, cfg);
           if (pos) {
             signal.opened = true; signal.reasons = [];
@@ -210,6 +255,8 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
       state.signals = state.signals.slice(-cfg.ops.maxStoredSignals);
     }
   }
+  if (eligible.length) rotation = (rotationStart + attempted) % eligible.length;
+  if (evaluatedNow > 0 && state.feed.lastError === errorAtCycleStart) clearFeedError(state, nowFn());
   const sisa = shortlist.filter(cand => !state.evaluatedKeys[`${cand.mint}:${signalSlot}`]
     && !state.open.some(p => p.mint === cand.mint) && (state.cooldownUntil[cand.mint] || 0) <= now).length;
   log(`evaluasi candle ${jamWib(slotStart)} WIB: shortlist ${shortlist.length}, kline dicek ${checkedNow}, dievaluasi ${evaluatedNow}, sisa belum dievaluasi ${sisa}`);
@@ -217,15 +264,17 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
 }
 
 export async function pollPositions(state, cfg = CONFIG, deps = {}) {
-  const now = deps.now ?? Date.now();
+  const nowFn = deps.nowFn || (deps.now != null ? () => deps.now : Date.now);
   const quoteFn = deps.jupiterQuote || jupiterQuote;
   for (const pos of [...state.open]) {
+    if (deps.shouldAbort?.()) break;
+    const now = nowFn();
     const q = await quoteFn({
       mint: pos.mint, side: 'exit', tokenAmountRaw: pos.entryQuote.tokenAmountRaw,
       decimals: pos.entryQuote.decimals, cfg, env: deps.env, fetchImpl: deps.fetchImpl, now,
     });
     if (!q.ok) {
-      state.feed.jupiterFailed += 1;
+      if (!q.skipped) state.feed.jupiterFailed += 1;
       // Quote gagal = multiple tidak terukur, posisi tidak ditutup di
       // harga karangan. Time-stop tetap diketahui tanpa harga, jadi
       // ditandai exitPending dan ditutup di quote sah berikutnya.
@@ -233,14 +282,16 @@ export async function pollPositions(state, cfg = CONFIG, deps = {}) {
       if (pos.exitPending || timeDue) {
         pos.exitPending = { reason: pos.exitPending?.reason || 'time_stop', error: q.error || q.skipped || 'quote gagal', at: now };
       }
-      state.feed.lastError = `quote posisi ${pos.symbol}: ${q.error || q.skipped}`;
+      setFeedError(state, `quote posisi ${pos.symbol}: ${q.error || q.skipped}`, nowFn());
       continue;
     }
     state.feed.jupiterOk += 1;
+    clearFeedError(state, nowFn());
     const multiple = q.proceedsSol / pos.sizeSol;
-    const reason = pos.exitPending?.reason || exitDecision(pos, multiple, now, cfg);
+    pos.lastMultipleAt = nowFn();
+    const reason = pos.exitPending?.reason || exitDecision(pos, multiple, nowFn(), cfg);
     if (reason) {
-      const rec = finalizePosition(state, pos, q.proceedsSol, reason, now, cfg, q);
+      const rec = finalizePosition(state, pos, q.proceedsSol, reason, nowFn(), cfg, q);
       if (rec) log(`TUTUP ${pos.symbol} ${reason} net ${rec.netPct.toFixed(2)}% PnL ${rec.pnlSol.toFixed(4)} SOL`);
     }
   }
@@ -319,18 +370,31 @@ async function main() {
   log(`discovery [Kita]: rank union ${cfg.discovery.rankQueries?.length || 1} query limit ${cfg.discovery.rankLimit}/query, shortlist maks ${cfg.discovery.shortlistMax}, kline maks ${cfg.discovery.klineChecksPerCycle}/siklus, pacing GMGN ${cfg.discovery.gmgnPacingMs}ms, siklus ${cfg.discovery.cycleSec}dtk; definisi play tetap, versi state tetap (sampel tidak reset)`);
   log(`GMGN ${g.enabled ? 'aktif' : 'MATI (' + g.reason + ')'} · Jupiter ${jupiterEnabled() ? 'key ada' : 'TANPA KEY (posisi tidak dibuka)'}`);
   log(`state ${statePath(cfg)}: dievaluasi ${state.counters.evaluated} · dibuka ${state.counters.opened} · tertutup ${state.closed.length} · posisi terbuka ${state.open.length}`);
-  startMiniApp(() => state, () => { state = resetState(cfg); resetRuntime(); saveState(state, cfg); log('RESET data Mini App: sampel mulai bersih dari nol'); }, cfg, log);
+  let generation = 0;
+  startMiniApp(() => state, () => {
+    generation += 1;
+    state = resetState(cfg); resetRuntime(); saveState(state, cfg);
+    log('RESET data Mini App: sampel mulai bersih dari nol');
+  }, cfg, log);
   const tick = async () => {
     if (cycleRunning) return;
     cycleRunning = true;
-    try { await runCycle(state, cfg); saveState(state, cfg); }
-    catch (e) { logErr(`siklus: ${e.message}`); state.feed.lastError = e.message; }
+    const gen = generation, stateRef = state;
+    try {
+      await runCycle(stateRef, cfg, { shouldAbort: () => gen !== generation });
+      if (gen === generation) saveState(stateRef, cfg);
+    }
+    catch (e) { logErr(`siklus: ${e.message}`); if (gen === generation) setFeedError(stateRef, e.message); }
     finally { cycleRunning = false; }
   };
   const posTick = async () => {
     if (positionRunning || !state.open.length) return;
     positionRunning = true;
-    try { await pollPositions(state, cfg); saveState(state, cfg); }
+    const gen = generation, stateRef = state;
+    try {
+      await pollPositions(stateRef, cfg, { shouldAbort: () => gen !== generation });
+      if (gen === generation) saveState(stateRef, cfg);
+    }
     catch (e) { logErr(`poll posisi: ${e.message}`); }
     finally { positionRunning = false; }
   };

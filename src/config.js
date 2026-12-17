@@ -46,6 +46,26 @@ export function validateConfig(cfg) {
   if (cfg.play.relvolMin >= cfg.play.relvolMax) throw new Error('config.json: relvol min wajib < relvol maks');
   if (cfg.play.minPullbackPct >= cfg.play.maxPullbackPct) throw new Error('config.json: pullback min wajib < maks');
   if (cfg.discovery.maxEntryDelayMin >= cfg.play.candleMinutes) throw new Error('config.json: maxEntryDelayMin wajib < candleMinutes');
+  // Rentang masuk akal: config korup tidak boleh membuat bot sibuk
+  // (interval 0), exit terbalik, atau slice state aneh.
+  const intPos = [['play','candleMinutes'],['play','historyCandles'],['play','supportWindowCandles'],
+    ['play','supportMinTouches'],['play','supportTouchGapCandles'],['trade','maxOpenPositions'],
+    ['discovery','shortlistMax'],['discovery','klineChecksPerCycle'],['discovery','rankLimit'],
+    ['ops','miniappPort'],['ops','maxEvaluatedKeys'],['ops','maxStoredClosed'],['ops','maxStoredSignals']];
+  for (const [sec, key] of intPos) {
+    if (!Number.isInteger(Number(cfg[sec][key])) || Number(cfg[sec][key]) <= 0) {
+      throw new Error(`config.json: ${sec}.${key} wajib bilangan bulat > 0`);
+    }
+  }
+  if (cfg.ops.miniappPort > 65535) throw new Error('config.json: ops.miniappPort wajib <= 65535');
+  if (!(cfg.ops.heartbeatSec > 0) || !(cfg.ops.httpTimeoutMs > 0)) throw new Error('config.json: ops.heartbeatSec/httpTimeoutMs wajib > 0');
+  if (!(cfg.exit.takeProfitPct > 0) || !(cfg.exit.stopLossPct < 0) || !(cfg.exit.timeStopHours > 0)
+    || !(cfg.exit.positionPollSec > 0)) throw new Error('config.json: exit TP>0, SL<0, time-stop/poll>0 wajib');
+  if (!(cfg.paper.residualCostPct >= 0 && cfg.paper.residualCostPct < 100)) throw new Error('config.json: paper.residualCostPct wajib 0-100');
+  if (!(cfg.trade.maxSlippageBps >= 0 && cfg.trade.maxSlippageBps <= 10000)) throw new Error('config.json: trade.maxSlippageBps wajib 0-10000');
+  if (cfg.play.historyCandles < cfg.play.supportWindowCandles) throw new Error('config.json: historyCandles wajib >= supportWindowCandles');
+  if (!(cfg.play.minAgeHours >= 0) || !(cfg.play.minVolume24hUsd >= 0)
+    || !(cfg.play.cooldownHoursPerMint >= 0)) throw new Error('config.json: umur/vol24/cooldown tidak boleh negatif');
   // Discovery [Kita] budget kuota/jendela: limit rank maks 100 per
   // query (dokumentasi resmi GMGN), pacing tidak boleh menembus rate
   // bucket Free 5 unit/detik (rank bobot maks 3 -> jeda >=700ms
@@ -60,6 +80,8 @@ export function validateConfig(cfg) {
     }
     if (q?.direction && !['asc', 'desc'].includes(q.direction)) throw new Error(`config.json: rankQueries direction tidak sah: ${q.direction}`);
   }
+  const queryKeys = d.rankQueries.map(q => `${q.interval}/${q.orderBy || 'volume'}/${q.direction || 'desc'}`);
+  if (new Set(queryKeys).size !== queryKeys.length) throw new Error('config.json: rankQueries tidak boleh duplikat (buang kuota GMGN)');
   if (!(d.rankLimit >= 1 && d.rankLimit <= 100)) throw new Error('config.json: rankLimit wajib 1-100 (maks dokumentasi GMGN)');
   if (d.gmgnPacingMs < 700) throw new Error('config.json: gmgnPacingMs wajib >=700 (rate bucket Free GMGN 5 unit/detik, rank bobot maks 3)');
   if (d.shortlistMax > d.klineChecksPerCycle) throw new Error('config.json: shortlistMax wajib <= klineChecksPerCycle supaya semua shortlist tercek satu siklus');

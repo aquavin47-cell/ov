@@ -62,7 +62,7 @@
     "heartbeatSec": 60,
     "httpTimeoutMs": 15000,
     "maxEvaluatedKeys": 5000,
-    "maxStoredClosed": 500,
+    "maxStoredClosed": 5000,
     "maxStoredSignals": 300,
     "miniappPort": 8795,
     "stateFile": "data/state.json"

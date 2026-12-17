@@ -54,6 +54,12 @@ export function evaluateSignal(candles, meta, cfg) {
   const sig = candles[i], entryCandle = candles[i + 1] || null;
   metrics.signalCandleAt = sig.t;
   metrics.entryDelayMin = (now - (sig.t + candleMs)) / 60_000;
+  // Data basi: candle entry sendiri sudah tertutup. Ini bukan sinyal
+  // slot berjalan dan tidak boleh masuk denominator sebagai
+  // entry_terlambat; pemanggil mencobanya lagi saat data menyusul.
+  if (metrics.entryDelayMin >= p.candleMinutes) {
+    return { ok: false, reasons: ['candle_sinyal_tidak_ada'], metrics, signalIndex: i };
+  }
   if (i < p.historyCandles) reasons.push('candle_kurang_24jam');
   const ageHours = meta.createdAt == null ? null : (sig.t - meta.createdAt) / 3_600_000;
   metrics.ageHours = ageHours;
@@ -98,7 +104,7 @@ export function evaluateSignal(candles, meta, cfg) {
     metrics.expanding2h = metrics.expanding2hRatio == null ? null
       : metrics.expanding2hRatio >= cfg.shadow.expanding2hMinRatio;
   }
-  if (!entryCandle) reasons.push('candle_entry_tidak_ada');
+  if (!entryCandle || entryCandle.t !== sig.t + candleMs) reasons.push('candle_entry_tidak_ada');
   else {
     metrics.entryOpen = entryCandle.o;
     const mcEntry = meta.mcScale > 0 ? entryCandle.o * meta.mcScale : null;

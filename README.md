@@ -98,8 +98,8 @@ cp .env.example .env
 ```
 
 Isi `.env` sendiri di VPS (`GMGN_API_KEY`, `JUPITER_API_KEY` — boleh
-salin antar-folder di VPS, jangan lewat chat; file private key
-Ed25519 GMGN bawaan `~/gmgn_private.pem`), lalu:
+salin antar-folder di VPS, jangan lewat chat; query GMGN hanya butuh
+API key, private key hanya untuk trading yang tidak dibangun), lalu:
 
 ```
 pm2 start src/index.js --name volmoderat
@@ -115,3 +115,35 @@ lama otomatis dan sampel mulai bersih. Pelebaran discovery
 (shortlist/rank union) tidak mengubah definisi play dan tidak
 menaiki versi state: sampel yang jalan **tidak reset**, denominator
 saja yang melebar. Reset hanya lewat Mini App ketik RESET.
+
+## Audit bug 17 Des 2026 malam
+
+Perbaikan operasional, definisi play dan versi state tidak berubah
+(sampel paper tidak reset, jangan RESET sesudah deploy audit ini):
+
+- Kline basi (candle entry sudah tertutup) atau candle entry bukan
+  slot berikutnya tidak lagi masuk denominator sebagai sinyal slot
+  berjalan; dicoba lagi saat data GMGN menyusul.
+- Merge rank union: data query 24h menang atas 6h/1h, prioritas
+  shortlist memakai laju volume harian ternormalisasi, kandidat
+  tanpa skala MC/harga tidak membakar kline, format respons
+  rank/kline yang berubah jadi error jelas bukan kosong diam.
+- GMGN query tidak lagi digerbang file private key (dokumentasi:
+  query cukup API key; private key untuk trading saja).
+- Jupiter tanpa key/cooldown menjeda evaluasi supaya sinyal basis
+  dan cooldown 24 jam tidak terkonsumsi kegagalan operasional;
+  delay entry dicek ulang sebelum dan sesudah quote, waktu fill
+  dicatat.
+- Error terakhir dibersihkan saat funnel/quote sehat lagi, error
+  akar 401/429 tidak ditimpa label cooldown, rotasi tidak melewati
+  kandidat yang belum tercek karena backoff/jendela habis.
+- State korup dinormalisasi lebih dalam (posisi/sinyal/cooldown),
+  state tidak terbaca disimpan sebagai salinan `.korup-*` sebelum
+  mulai bersih, cooldown/evaluatedKeys lama diprune, closed tersimpan
+  maks 5000 supaya expectancy tidak terpotong di 500 trade.
+- Reset Mini App membatalkan siklus/poll yang sedang jalan
+  (generation guard), saldo terkunci posisi terbuka tampil di
+  keterangan, staleness Mini App dari siklus terakhir.
+- Jupiter: `priceImpact` percentage points, fallback
+  `priceImpactPct` rasio x100, `errorCode` HTTP 200 ditolak,
+  Retry-After dihormati.
