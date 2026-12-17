@@ -20,7 +20,7 @@ Semua angka di `config.json` dengan label provenance.
   wajar (dicatat sebagai label; tidak jadi gerbang karena rasio PDF
   ambigu dan field historisnya tidak ada di backtest).
 - **[User] Saring sampah** dari GMGN `token/info`: dev ≤ 5%,
-  bundler ≤ 15%, top10 ≤ 32%, holders ≥ 100. Tidak terukur = tolak.
+  bundler ≤ 30% [User 18 Des 2026, perubahan definisi], top10 ≤ 32%, holders ≥ 100. Tidak terukur = tolak.
   **[Kita]** `token/security`: honeypot/`can_not_sell`/blacklist positif
   tolak, mint dan freeze wajib renounced. Unverified dan belum
   terindeks tidak ada field eksplisit di respons GMGN yang dibaca bot:
@@ -49,40 +49,36 @@ atas 1 jam; itu dicatat apa adanya, sama seperti backtest.
 
 - Discovery GMGN rank 24h union 3 query (volume/swaps/liquidity),
   limit 100/query, dedupe per mint, shortlist maks 60.
-- Per jendela entry maks 30 kandidat diperiksa
-  (info + security + kline), pacing GMGN 1,2 detik/request.
-  Budget nominal (3 rank + 90 request kandidat + maks 3 kline exit RSI)
-  x 1,2 detik = 115 detik, di dalam jendela 5 menit.
+- Per jendela entry maks 30 kandidat diperiksa, pacing GMGN
+  1,2 detik/request. GMGN `token_kline` terbukti live mengembalikan
+  maks 100 candle/request walau rentang panjang diminta; kandidat lolos
+  sampah mengambil 4 chunk jendela 100 slot (target 400 candle) supaya
+  warmup 210 dan EMA200 benar. Budget nominal terburuk
+  (3 rank + 30x(2 info/security + 4 chunk kline) + maks 3 kline exit
+  RSI) x 1,2 detik = 223 detik, di dalam jendela 5 menit. Retry candle
+  terlambat memakai cache saring sampah slot yang sama.
+- Candle GMGN terlambat (belum memuat candle sinyal/entry) adalah
+  catatan netral di Mini App, bukan error merah: kandidat tidak masuk
+  denominator, tidak terkonsumsi, dicoba lagi siklus berikutnya.
 - Denominator jujur: rank terlihat, shortlist, sampah dicek/lolos,
   kline dicek/gagal, candle sinyal dievaluasi, trigger lolos, dibuka,
   terblokir cap, alasan tolak. Request gagal/cooldown tidak masuk
   denominator dan tidak menimpa error akar.
-- Versi state `obicle-paper-1`: state bot lama dibuang otomatis,
-  sampel mulai bersih. State korup disimpan sebagai salinan `.korup-*`.
+- Versi state `obicle-paper-2` (bundler maks 30% + pagination kline):
+  state versi lama dibuang otomatis, sampel restart bersih tanpa
+  RESET manual. State korup disimpan sebagai salinan `.korup-*`.
 - Key hanya di `.env` VPS (`GMGN_API_KEY`, `JUPITER_API_KEY`), tidak
   masuk repo/chat/log/Mini App. Query GMGN hanya butuh API key;
   private key hanya untuk trading/swap yang tidak dibangun.
 
-## Deploy VPS (menggantikan bot berjalan)
+## Deploy update VPS (bot Obicle sudah jalan)
+
+Bundler maks 30% adalah perubahan definisi user: sampel restart bersih
+otomatis lewat versi state `obicle-paper-2`. **Jangan RESET manual**,
+tidak perlu; denominator lama memang dibuang oleh versi state baru.
 
 ```bash
-cp ~/pullback-volmoderat/.env ~/obicle.env
-```
-
-```bash
-pm2 delete volmoderat
-```
-
-```bash
-rm -rf ~/pullback-volmoderat
-```
-
-```bash
-cd ~ && git clone https://github.com/aquavin47-cell/ov.git obicle-paper
-```
-
-```bash
-cp ~/obicle.env ~/obicle-paper/.env && rm ~/obicle.env
+cd ~/obicle-paper && git pull
 ```
 
 ```bash
@@ -90,19 +86,18 @@ cd ~/obicle-paper && npm test
 ```
 
 ```bash
-cd ~/obicle-paper && pm2 start src/index.js --name obicle
-```
-
-```bash
-pm2 save && pm2 status
+pm2 restart obicle
 ```
 
 ```bash
 pm2 logs obicle --lines 30 --nostream
 ```
 
-Mini App: `http://<IP-VPS>:8795/` (port sama dengan bot yang diganti).
-Sampel bersih dari nol; tidak perlu RESET. Baca 50 trade tertutup untuk
-cek kerusakan, putuskan di 100. Live gate tidak berubah: ≥100 tertutup,
-expectancy positif sesudah biaya, bertahan tanpa 3 terbaik, ≥3 sesi
-WIB, ≥3 hari — sampai itu **BELUM SIAP LIVE**.
+Mini App: `http://<IP-VPS>:8795/`. Bukti deploy benar: log startup
+menyebut bundler<=30% dan versi state obicle-paper-2, funnel mulai dari
+nol, kandidat lolos sampah tidak lagi massal kena
+`candle_kurang_warmup`, dan candle terlambat tampil sebagai catatan
+netral, bukan error merah. Baca 50 trade tertutup untuk cek kerusakan,
+putuskan di 100. Live gate tidak berubah: ≥100 tertutup, expectancy
+positif sesudah biaya, bertahan tanpa 3 terbaik, ≥3 sesi WIB, ≥3 hari
+— sampai itu **BELUM SIAP LIVE**.

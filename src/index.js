@@ -41,18 +41,40 @@ export function saveState(state, cfg = CONFIG) {
 
 let shortlist = [];
 let lastRankAt = 0;
-let rotation = 0;
+// Rotasi berbasis identitas mint terakhir yang dicoba, bukan indeks:
+// daftar eligible menyusut saat kandidat terevaluasi, indeks lama bisa
+// melompati kandidat yang belum tercek.
+let rotationAfterMint = null;
+// Cache hasil saring sampah per mint+slot sinyal: retry candle terlambat
+// tidak membakar info+security lagi dan tidak menggandakan denominator
+// sampah dicek/lolos untuk kandidat yang sama di slot yang sama.
+const sampahCache = new Map();
 let cycleRunning = false;
 let positionRunning = false;
-// RESET Mini App ikut mengosongkan runtime (shortlist/rotasi/rank).
-export function resetRuntime() { shortlist = []; lastRankAt = 0; rotation = 0; }
-export function runtimeInfo() { return { shortlist: shortlist.length, lastRankAt, rotation }; }
+let exitCheckRunning = false;
+// RESET Mini App ikut mengosongkan runtime (shortlist/rotasi/rank/cache).
+export function resetRuntime() {
+  shortlist = []; lastRankAt = 0; rotationAfterMint = null; sampahCache.clear();
+}
+export function runtimeInfo() {
+  return { shortlist: shortlist.length, lastRankAt, rotationAfterMint, sampahCache: sampahCache.size };
+}
 export function setFeedError(state, msg, now = Date.now()) {
   state.feed.lastError = msg; state.feed.lastErrorAt = now;
 }
 export function clearFeedError(state, now = Date.now()) {
   state.feed.lastError = null; state.feed.lastSuccessAt = now;
 }
+// Catatan netral untuk kejadian yang ditangani bot (candle GMGN
+// terlambat dicoba lagi, rank union sebagian, shortlist kosong):
+// funnel tetap jalan, jadi tidak boleh tampil merah sebagai error.
+export function setFeedNotice(state, msg, now = Date.now()) {
+  state.feed.lastNotice = msg; state.feed.lastNoticeAt = now;
+}
+export function clearFeedNotice(state) {
+  state.feed.lastNotice = null; state.feed.lastNoticeAt = null;
+}
+const systemic = (res) => res?.status == null || [401, 403, 429].includes(res.status);
 const jamWib = (ts) => new Date(ts).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false });
 
 // Exit RSI puncak [Obicle]: dicek sekali per slot candle tertutup untuk
@@ -60,6 +82,11 @@ const jamWib = (ts) => new Date(ts).toLocaleTimeString('id-ID', { timeZone: 'Asi
 // backtest exit di open candle sesudah candle puncak). Quote gagal =
 // exitPending, ditutup di quote sah berikutnya, bukan harga karangan.
 export async function checkRsiExits(state, cfg = CONFIG, deps = {}) {
+  // Kunci bersama pollPositions: quote/finalize posisi yang sama tidak
+  // boleh jalan bersamaan dari siklus entry dan poll TP/SL.
+  if (exitCheckRunning) return state;
+  exitCheckRunning = true;
+  try {
   const nowFn = deps.nowFn || (deps.now != null ? () => deps.now : Date.now);
   const fetchKlineFn = deps.fetchKline || fetchKline;
   const quoteFn = deps.jupiterQuote || jupiterQuote;
@@ -68,19 +95,30 @@ export async function checkRsiExits(state, cfg = CONFIG, deps = {}) {
   for (const pos of [...state.open]) {
     if (deps.shouldAbort?.()) break;
     if (pos.lastRsiCheckSlot === slotStart || pos.exitPending) continue;
-    const res = await fetchKlineFn(pos.mint, cfg, nowFn(), deps);
+    const res = await fetchKlineFn(pos.mint, cfg, nowFn(),
+      { ...deps, klineCandles: cfg.discovery.klineChunkCandles, createdAt: pos.entry?.createdAt });
     const out = Array.isArray(res) ? { candles: res, requests: 1 } : (res || {});
     state.feed.klineRequests += out.requests || 0;
     if (out.requests) state.counters.klineChecked += 1;
     if (!out.candles?.length) {
       if (out.skipped !== 'backoff' && out.skipped !== 'gmgn_mati') {
-        state.counters.klineFailed = (state.counters.klineFailed || 0) + 1;
-        setFeedError(state, `kline exit RSI ${pos.symbol} kosong/gagal${out.error ? `: ${out.error}` : ''}`, nowFn());
+        if (out.late || !out.error) {
+          setFeedNotice(state, `kline exit RSI ${pos.symbol} belum memuat candle terbaru (data GMGN terlambat), dicoba lagi; bukan error bot`, nowFn());
+        } else {
+          state.counters.klineFailed = (state.counters.klineFailed || 0) + 1;
+          setFeedError(state, `kline exit RSI ${pos.symbol} kosong/gagal: ${out.error}`, nowFn());
+        }
       }
       continue; // belum tercek slot ini, coba siklus berikutnya dalam jendela
     }
-    pos.lastRsiCheckSlot = slotStart;
     const peak = rsiPeakExit(out.candles, cfg, nowFn());
+    if (peak.candleAt !== slotStart - candleMs) {
+      // Candle tertutup terakhir bukan candle sinyal slot ini: data
+      // terlambat. Jangan tandai tercek, puncak RSI bisa terlewat.
+      setFeedNotice(state, `kline exit RSI ${pos.symbol} belum memuat candle sinyal (data GMGN terlambat), dicoba lagi; bukan error bot`, nowFn());
+      continue;
+    }
+    pos.lastRsiCheckSlot = slotStart;
     pos.lastStochK = peak.k; pos.lastStochD = peak.d;
     if (!peak.peak) continue;
     const q = await quoteFn({
@@ -100,6 +138,7 @@ export async function checkRsiExits(state, cfg = CONFIG, deps = {}) {
     if (rec) log(`TUTUP ${pos.symbol} rsi_puncak (K ${peak.prevK?.toFixed(1)}->${peak.k?.toFixed(1)}) net ${rec.netPct.toFixed(2)}% PnL ${rec.pnlSol.toFixed(4)} SOL`);
   }
   return state;
+  } finally { exitCheckRunning = false; }
 }
 
 export async function runCycle(state, cfg = CONFIG, deps = {}) {
@@ -159,10 +198,16 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
     } else if (meta.error && !candidates.length && !meta.queriesDone) {
       setFeedError(state, meta.error, nowFn()); logErr(`rank GMGN: ${meta.error}`);
     } else {
+      if (deps.shouldAbort?.()) return state; // reset di tengah rank: jangan hidupkan runtime lama
       shortlist = candidates;
       lastRankAt = nowFn();
       state.counters.shortlisted = candidates.length;
-      if (meta.error) { setFeedError(state, meta.error, nowFn()); logErr(`rank GMGN: ${meta.error}`); }
+      if (meta.error) {
+        // Rank union sebagian tapi kandidat ada: funnel jalan, catatan
+        // netral saja, bukan garis merah.
+        setFeedNotice(state, `${meta.error}; memakai kandidat yang ada`, nowFn());
+        log(`rank GMGN sebagian: ${meta.error}`);
+      }
       log(`rank trending union ${meta.queriesDone ?? meta.queries ?? 1}/${meta.queries ?? 1} query: terlihat ${meta.seen} baris, unik ${meta.unique ?? candidates.length}, shortlist umur>1jam MC>$150k ${candidates.length}`);
     }
   }
@@ -170,7 +215,9 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
   // Exit RSI puncak dulu: membebaskan slot posisi sebelum entry baru.
   await checkRsiExits(state, cfg, deps);
   if (!shortlist.length) {
-    if (!state.feed.lastError) setFeedError(state, 'shortlist kosong, tidak ada kandidat dievaluasi', nowFn());
+    if (!state.feed.lastError) {
+      setFeedNotice(state, 'shortlist kosong (tidak ada token lolos umur>1jam MC>$150k), tidak ada kandidat dievaluasi; bukan error bot', nowFn());
+    }
     return state;
   }
   const signalSlot = slotStart - candleMs;
@@ -180,11 +227,20 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
     && (state.cooldownUntil[cand.mint] || 0) <= now
     && !state.evaluatedKeys[`${cand.mint}:${signalSlot}`]);
   const cap = Math.min(cfg.discovery.checksPerCycle, eligible.length);
+  let startIdx = 0;
+  if (rotationAfterMint) {
+    const at = eligible.findIndex(c => c.mint === rotationAfterMint);
+    if (at >= 0) startIdx = (at + 1) % eligible.length;
+  }
   const batch = [];
-  const rotationStart = rotation;
-  for (let k = 0; k < cap; k++) batch.push(eligible[(rotationStart + k) % eligible.length]);
+  for (let k = 0; k < cap; k++) batch.push(eligible[(startIdx + k) % eligible.length]);
   let checkedNow = 0, evaluatedNow = 0, attempted = 0;
   const errorAtCycleStart = state.feed.lastError;
+  const noticeAtCycleStart = state.feed.lastNotice;
+  // Cache sampah hanya slot berjalan; slot lama dibuang.
+  for (const key of sampahCache.keys()) {
+    if (Number(key.slice(key.lastIndexOf(':') + 1)) < signalSlot) sampahCache.delete(key);
+  }
   for (const cand of batch) {
     if (deps.shouldAbort?.()) { log('siklus dibatalkan (reset): sisa batch tidak dievaluasi'); break; }
     if (nowFn() - slotStart > cfg.discovery.maxEntryDelayMin * 60_000) {
@@ -192,64 +248,85 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
       break;
     }
     attempted += 1;
-    // 1) Saring sampah [User] sebelum bakar kline.
-    const infoRes = await fetchInfoFn(cand.mint, cfg, nowFn(), deps);
-    state.feed.infoRequests = (state.feed.infoRequests || 0) + (infoRes.requests || 0);
-    if (infoRes.skipped === 'backoff' || infoRes.skipped === 'gmgn_mati') {
-      attempted -= 1;
-      log(`info dilewati ${infoRes.skipped}${infoRes.cooldownSec ? ` cooldown ${infoRes.cooldownSec}dtk` : ''}: batch berhenti, kandidat belum tercek slot ini`);
-      break;
-    }
-    const secRes = await fetchSecurityFn(cand.mint, cfg, nowFn(), deps);
-    state.feed.securityRequests = (state.feed.securityRequests || 0) + (secRes.requests || 0);
-    if (secRes.skipped === 'backoff' || secRes.skipped === 'gmgn_mati') {
-      attempted -= 1;
-      log(`security dilewati ${secRes.skipped}${secRes.cooldownSec ? ` cooldown ${secRes.cooldownSec}dtk` : ''}: batch berhenti, kandidat belum tercek slot ini`);
-      break;
-    }
-    if (!infoRes.data || !secRes.data) {
-      // Request gagal/format berubah: bukan vonis sampah token, jangan
-      // masuk denominator; error terlihat, dicoba lagi siklus berikut.
-      setFeedError(state, `info/security ${cand.symbol} gagal: ${infoRes.error || secRes.error || 'data kosong'}`, nowFn());
-      continue;
-    }
-    state.counters.sampahChecked = (state.counters.sampahChecked || 0) + 1;
-    const sampah = evaluateSampah(infoRes.data, secRes.data, cfg);
+    const prevRotationAfterMint = rotationAfterMint;
+    rotationAfterMint = cand.mint;
+    // 1) Saring sampah [User] sebelum bakar kline. Hasil slot yang sama
+    // di-cache: retry candle terlambat tidak mengulang info+security
+    // dan tidak menggandakan denominator sampah.
     const key = `${cand.mint}:${signalSlot}`;
-    if (!sampah.ok) {
-      state.evaluatedKeys[key] = nowFn();
-      state.counters.evaluated += 1; evaluatedNow += 1;
-      countReject(state, sampah.reasons);
-      state.signals.push({
-        at: nowFn(), mint: cand.mint, symbol: cand.symbol, opened: false,
-        reasons: sampah.reasons, metrics: { ...sampah.metrics, signalCandleAt: signalSlot },
-      });
-      trimSignals(state, cfg);
-      continue;
+    let sampah = sampahCache.get(key);
+    if (!sampah) {
+      const infoRes = await fetchInfoFn(cand.mint, cfg, nowFn(), deps);
+      state.feed.infoRequests = (state.feed.infoRequests || 0) + (infoRes.requests || 0);
+      if (infoRes.skipped === 'backoff' || infoRes.skipped === 'gmgn_mati') {
+        attempted -= 1; rotationAfterMint = prevRotationAfterMint;
+        log(`info dilewati ${infoRes.skipped}${infoRes.cooldownSec ? ` cooldown ${infoRes.cooldownSec}dtk` : ''}: batch berhenti, kandidat belum tercek slot ini`);
+        break;
+      }
+      if (!infoRes.data) {
+        setFeedError(state, `info ${cand.symbol} gagal: ${infoRes.error || 'data kosong'}`, nowFn());
+        if (systemic(infoRes)) { log('info gagal sistemik (auth/429/jaringan): batch berhenti'); break; }
+        continue;
+      }
+      const secRes = await fetchSecurityFn(cand.mint, cfg, nowFn(), deps);
+      state.feed.securityRequests = (state.feed.securityRequests || 0) + (secRes.requests || 0);
+      if (secRes.skipped === 'backoff' || secRes.skipped === 'gmgn_mati') {
+        attempted -= 1; rotationAfterMint = prevRotationAfterMint;
+        log(`security dilewati ${secRes.skipped}${secRes.cooldownSec ? ` cooldown ${secRes.cooldownSec}dtk` : ''}: batch berhenti, kandidat belum tercek slot ini`);
+        break;
+      }
+      if (!secRes.data) {
+        setFeedError(state, `security ${cand.symbol} gagal: ${secRes.error || 'data kosong'}`, nowFn());
+        if (systemic(secRes)) { log('security gagal sistemik (auth/429/jaringan): batch berhenti'); break; }
+        continue;
+      }
+      if (deps.shouldAbort?.()) return state; // reset di tengah info/security
+      state.counters.sampahChecked = (state.counters.sampahChecked || 0) + 1;
+      sampah = evaluateSampah(infoRes.data, secRes.data, cfg);
+      sampahCache.set(key, sampah);
+      if (!sampah.ok) {
+        state.evaluatedKeys[key] = nowFn();
+        state.counters.evaluated += 1; evaluatedNow += 1;
+        countReject(state, sampah.reasons);
+        state.signals.push({
+          at: nowFn(), mint: cand.mint, symbol: cand.symbol, opened: false,
+          reasons: sampah.reasons, metrics: { ...sampah.metrics, signalCandleAt: signalSlot },
+        });
+        trimSignals(state, cfg);
+        continue;
+      }
+      state.counters.sampahPassed = (state.counters.sampahPassed || 0) + 1;
     }
-    state.counters.sampahPassed = (state.counters.sampahPassed || 0) + 1;
+
     // 2) Candle play: uptrend kuat + dekat EMA + StochRSI bottoming.
-    const raw = await fetchKlineFn(cand.mint, cfg, nowFn(), deps);
+    const raw = await fetchKlineFn(cand.mint, cfg, nowFn(), { ...deps, createdAt: cand.createdAt });
     const res = Array.isArray(raw) ? { candles: raw, requests: 1, error: null } : (raw || { candles: null, requests: 0, error: 'kline tidak ada hasil' });
     state.feed.klineRequests += res.requests || 0;
     if (res.requests) { state.counters.klineChecked += 1; checkedNow += 1; }
     if (!res.candles || !res.candles.length) {
       if (res.skipped === 'backoff' || res.skipped === 'gmgn_mati') {
-        attempted -= 1;
+        attempted -= 1; rotationAfterMint = prevRotationAfterMint;
         state.counters.klineSkipped = (state.counters.klineSkipped || 0) + 1;
         log(`kline dilewati ${res.skipped}${res.cooldownSec ? ` cooldown ${res.cooldownSec}dtk` : ''}: batch berhenti, kandidat belum tercek slot ini`);
         break;
       }
+      if (res.late || !res.error) {
+        setFeedNotice(state, `kline ${cand.symbol} belum memuat candle entry (data GMGN terlambat), dicoba lagi; bukan error bot`, nowFn());
+        continue;
+      }
       state.counters.klineFailed = (state.counters.klineFailed || 0) + 1;
-      setFeedError(state, `kline kosong/gagal ${cand.symbol}${res.error ? `: ${res.error}` : ''}${res.cooldownSec ? ` (cooldown ${res.cooldownSec}dtk)` : ''}`, nowFn());
+      setFeedError(state, `kline kosong/gagal ${cand.symbol}: ${res.error}${res.cooldownSec ? ` (cooldown ${res.cooldownSec}dtk)` : ''}`, nowFn());
+      if (systemic(res)) { log('kline gagal sistemik (auth/429/jaringan): batch berhenti'); break; }
       continue;
     }
+    if (deps.shouldAbort?.()) return state; // reset di tengah kline
     const evalNow = nowFn();
     const result = evaluateSignal(res.candles, {
       createdAt: cand.createdAt, mcScale: cand.mcScale, now: evalNow, sampahMetrics: sampah.metrics,
     }, cfg);
     if (result.reasons.includes('candle_entry_tidak_ada') || result.reasons.includes('candle_sinyal_tidak_ada')) {
-      setFeedError(state, `kline ${cand.symbol} belum memuat candle entry (data terlambat), dicoba lagi`, evalNow);
+      const which = result.reasons.includes('candle_entry_tidak_ada') ? 'entry' : 'sinyal';
+      setFeedNotice(state, `kline ${cand.symbol} belum memuat candle ${which} (data GMGN terlambat), dicoba lagi; bukan error bot`, evalNow);
       continue;
     }
     if (state.evaluatedKeys[key]) continue;
@@ -280,6 +357,7 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
         state.signals.push(signal);
       } else {
         const entry = await entryFn({ mint: cand.mint, cfg, env: deps.env, fetchImpl: deps.fetchImpl, now: nowFn() });
+        if (deps.shouldAbort?.()) return state; // reset di tengah quote entry
         const fillNow = nowFn();
         if (!entry.ok) {
           if (!entry.entry?.skipped && !entry.probe?.skipped) state.feed.jupiterFailed += 1;
@@ -312,8 +390,10 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
     }
     trimSignals(state, cfg);
   }
-  if (eligible.length) rotation = (rotationStart + attempted) % eligible.length;
   if (evaluatedNow > 0 && state.feed.lastError === errorAtCycleStart) clearFeedError(state, nowFn());
+  // Catatan lama yang sudah terlewati funnel sehat dibersihkan; catatan
+  // baru siklus ini tetap terlihat sebagai catatan netral.
+  if (evaluatedNow > 0 && state.feed.lastNotice === noticeAtCycleStart) clearFeedNotice(state);
   const sisa = shortlist.filter(cand => !state.evaluatedKeys[`${cand.mint}:${signalSlot}`]
     && !state.open.some(p => p.mint === cand.mint) && (state.cooldownUntil[cand.mint] || 0) <= now).length;
   log(`evaluasi candle ${jamWib(slotStart)} WIB: shortlist ${shortlist.length}, kline dicek ${checkedNow}, dievaluasi ${evaluatedNow}, sisa belum dievaluasi ${sisa}`);
@@ -326,6 +406,9 @@ function trimSignals(state, cfg) {
 }
 
 export async function pollPositions(state, cfg = CONFIG, deps = {}) {
+  if (exitCheckRunning) return state; // RSI exit siklus sedang jalan
+  exitCheckRunning = true;
+  try {
   const nowFn = deps.nowFn || (deps.now != null ? () => deps.now : Date.now);
   const quoteFn = deps.jupiterQuote || jupiterQuote;
   for (const pos of [...state.open]) {
@@ -355,6 +438,7 @@ export async function pollPositions(state, cfg = CONFIG, deps = {}) {
     }
   }
   return state;
+  } finally { exitCheckRunning = false; }
 }
 
 // Demo sintetis: seri naik kuat lalu dip kecil memenuhi play persis
@@ -445,7 +529,7 @@ async function main() {
   const g = gmgnStatus();
   log(`startup pid=${process.pid} argv1=${process.argv[1]} pm_id=${process.env.pm_id ?? '-'} node=${process.version}`);
   log(`PAPER dipaksa, tanpa jalur live. Play Obicle: trending umur>${cfg.play.minAgeHours}jam MC>$${cfg.play.minMarketCapUsd / 1000}k, saring sampah dev<=${cfg.sampah.maxDevPct}% bundler<=${cfg.sampah.maxBundlerPct}% top10<=${cfg.sampah.maxTop10Pct}% holders>=${cfg.sampah.minHolders}, uptrend kuat EMA${cfg.play.ema1Short}/${cfg.play.ema1Long} EMA${cfg.play.ema2Short}/${cfg.play.ema2Long}, entry dekat EMA${cfg.play.ema1Short} + StochRSI default bottoming, size ${cfg.trade.sizeSolPerTrade} SOL maks ${cfg.trade.maxOpenPositions}, TP +${cfg.exit.takeProfitPct}% SL ${cfg.exit.stopLossPct}% RSI puncak time-stop ${cfg.exit.timeStopHours}jam. Backtest negatif -0,79%/trade: BELUM SIAP LIVE`);
-  log(`discovery [Kita]: rank trending union ${cfg.discovery.rankQueries?.length || 1} query limit ${cfg.discovery.rankLimit}/query, shortlist maks ${cfg.discovery.shortlistMax}, periksa maks ${cfg.discovery.checksPerCycle} kandidat/jendela (info+security+kline), pacing GMGN ${cfg.discovery.gmgnPacingMs}ms, siklus ${cfg.discovery.cycleSec}dtk; versi state obicle-paper-1 (sampel bot lama dibuang)`);
+  log(`discovery [Kita]: rank trending union ${cfg.discovery.rankQueries?.length || 1} query limit ${cfg.discovery.rankLimit}/query, shortlist maks ${cfg.discovery.shortlistMax}, periksa maks ${cfg.discovery.checksPerCycle} kandidat/jendela (info+security+${Math.ceil(cfg.discovery.klineCandles / cfg.discovery.klineChunkCandles)} chunk kline maks ${cfg.discovery.klineChunkCandles} candle/request), pacing GMGN ${cfg.discovery.gmgnPacingMs}ms, siklus ${cfg.discovery.cycleSec}dtk; versi state obicle-paper-2 (bundler maks 30% [User] + pagination kline 100 candle/request; sampel versi lama dibuang, restart bersih)`);
   log(`GMGN ${g.enabled ? 'aktif' : 'MATI (' + g.reason + ')'} · Jupiter ${jupiterEnabled() ? 'key ada' : 'TANPA KEY (posisi tidak dibuka)'}`);
   log(`state ${statePath(cfg)}: dievaluasi ${state.counters.evaluated} · dibuka ${state.counters.opened} · tertutup ${state.closed.length} · posisi terbuka ${state.open.length}`);
   let generation = 0;
@@ -481,7 +565,7 @@ async function main() {
   setInterval(posTick, cfg.exit.positionPollSec * 1000);
   setInterval(() => {
     const gs = gmgnStats();
-    log(`heartbeat: ${state.feed.status || '-'} · siklus ${state.counters.cycles} · shortlist ${shortlist.length} · sampah dicek ${state.counters.sampahChecked || 0} lolos ${state.counters.sampahPassed || 0} · dievaluasi ${state.counters.evaluated} · trigger lolos ${state.counters.triggerPassed} · dibuka ${state.counters.opened} · posisi ${state.open.length} · tertutup ${state.closed.length} · GMGN rank ${gs.rankRequests} info ${gs.infoRequests || 0} security ${gs.securityRequests || 0} kline ${gs.klineRequests}${gs.cooldownRemainingSec ? ` cooldown ${gs.cooldownRemainingSec}dtk` : ''}${state.feed.lastError ? ` · error terakhir ${state.feed.lastError}` : ''}`);
+    log(`heartbeat: ${state.feed.status || '-'} · siklus ${state.counters.cycles} · shortlist ${shortlist.length} · sampah dicek ${state.counters.sampahChecked || 0} lolos ${state.counters.sampahPassed || 0} · dievaluasi ${state.counters.evaluated} · trigger lolos ${state.counters.triggerPassed} · dibuka ${state.counters.opened} · posisi ${state.open.length} · tertutup ${state.closed.length} · GMGN rank ${gs.rankRequests} info ${gs.infoRequests || 0} security ${gs.securityRequests || 0} kline ${gs.klineRequests}${gs.cooldownRemainingSec ? ` cooldown ${gs.cooldownRemainingSec}dtk` : ''}${state.feed.lastError ? ` · error terakhir ${state.feed.lastError}` : ''}${state.feed.lastNotice ? ` · catatan ${state.feed.lastNotice}` : ''}`);
   }, cfg.ops.heartbeatSec * 1000);
 }
 process.on('unhandledRejection', (e) => logErr(`unhandledRejection: ${e?.message || e}`));

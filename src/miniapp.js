@@ -31,7 +31,7 @@ export function summaryText(state, cfg, ts = Date.now()) {
     ...state.open.map(p => `Posisi: ${p.symbol} ${p.mint} · multiple ${fmt(p.lastMultiple, 2)}x peak ${fmt(p.peakMultiple, 2)}x · ${signalReason(p.entry.metrics, cfg)}${p.exitPending ? ` · exit pending ${p.exitPending.reason}: ${p.exitPending.error}` : ''}`),
     ...(state.signals.length ? [`Sinyal terakhir:\n${[...state.signals].slice(-5).reverse().map(x =>
       `${x.symbol} ${x.mint} · ${x.opened ? 'DIBUKA paper' : 'skip: ' + (x.reasons || []).join(', ')} · ${signalReason(x.metrics || {}, cfg)}`).join('\n')}`] : []),
-    `Feed: GMGN ${f.gmgnEnabled ? 'aktif' : 'mati (' + (f.gmgnReason || '-') + ')'} · rank ${f.rankRequests} · info ${f.infoRequests || 0} · security ${f.securityRequests || 0} · kline ${f.klineRequests} request · quote Jupiter ${f.jupiterOk} sah/${f.jupiterFailed} gagal${f.lastError ? ` · error terakhir ${f.lastError}` : ''}`,
+    `Feed: GMGN ${f.gmgnEnabled ? 'aktif' : 'mati (' + (f.gmgnReason || '-') + ')'} · rank ${f.rankRequests} · info ${f.infoRequests || 0} · security ${f.securityRequests || 0} · kline ${f.klineRequests} request · quote Jupiter ${f.jupiterOk} sah/${f.jupiterFailed} gagal${f.lastError ? ` · error terakhir ${f.lastError}` : ''}${f.lastNotice ? ` · catatan ${f.lastNotice}` : ''}`,
     `Rencana exit: ${exitPlanText(cfg)}`,
     `Definisi: trending umur>${cfg.play.minAgeHours}jam MC>$${cfg.play.minMarketCapUsd / 1000}k, saring sampah dev<=${cfg.sampah.maxDevPct}% bundler<=${cfg.sampah.maxBundlerPct}% top10<=${cfg.sampah.maxTop10Pct}% holders>=${cfg.sampah.minHolders} (tidak terukur ditolak; unverified/terindeks tidak terukur), uptrend kuat EMA${cfg.play.ema1Short}>EMA${cfg.play.ema1Long} dan EMA${cfg.play.ema2Short}>EMA${cfg.play.ema2Long} slope>=${cfg.play.minSlopeEma25Pct}%/4jam return24j>=${cfg.play.minReturn24hPct}% higher-high, entry close dalam ${cfg.play.nearEmaPct}% EMA${cfg.play.ema1Short} + StochRSI default bottoming, cooldown ${cfg.play.cooldownHoursPerMint} jam sesudah tutup. Backtest definisi ini NEGATIF: expectancy -0,79%/trade (n=317), train -1,43%, test +0,18%; gerbang sampah belum teruji historis. Paper mengukur, bukan edge terbukti.`,
     `Kesiapan live: BELUM SIAP LIVE (paper dipaksa, jalur live tidak dibangun; baca 50 trade pertama, putuskan di 100)`,
@@ -62,7 +62,7 @@ export const MINIAPP_PAGE = `<!doctype html><html lang="id"><head><meta charset=
 button{background:#1d2739;color:#e8edf5;border:0;border-radius:99px;padding:8px 18px}
 button.on{background:#2563eb}pre{white-space:pre-wrap;background:#141b29;padding:14px;border-radius:14px}
 .row{background:#141b29;border-radius:12px;padding:10px 14px;margin:8px 0;font-size:14px;word-break:break-all}
-.pos{color:#4ade80}.neg{color:#f87171}input{background:#141b29;color:#fff;border:1px solid #334155;border-radius:8px;padding:8px}</style>
+.pos{color:#4ade80}.neg{color:#f87171}.note{color:#93a4bd}input{background:#141b29;color:#fff;border:1px solid #334155;border-radius:8px;padding:8px}</style>
 </head><body>
 <h2 style="display:inline">Obicle</h2> <span class="badge">PAPER</span> <span class="warn">BELUM SIAP LIVE</span>
 <span id="clock" style="float:right;color:#93a4bd"></span>
@@ -100,6 +100,7 @@ function render(){ if(!data)return; const s=data.stats,c=data.counters;
  +'<br>status: '+esc(data.feed.status||'-')
  +'<br>tolak: '+esc(Object.entries(c.rejects||{}).sort((a,b)=>b[1]-a[1]).slice(0,8).map(([k,v])=>k+'='+v).join(', ')||'-')
  +'<br>feed GMGN '+(data.feed.gmgnEnabled?'aktif':'mati')+' · rank '+data.feed.rankRequests+' · info '+(data.feed.infoRequests||0)+' · security '+(data.feed.securityRequests||0)+' · kline '+data.feed.klineRequests+' request'
+ +(data.feed.lastNotice?'<br><span class="note">catatan: '+esc(data.feed.lastNotice)+'</span>':'')
  +(data.feed.lastError?'<br><span class="neg">error terakhir: '+esc(data.feed.lastError)+'</span>':'')+'</div>'
  +'<h3>Posisi terbuka</h3>'+(data.open.map(p=>'<div class="row"><b>'+esc(p.symbol)+'</b> '+esc(p.mint)
    +'<br>multiple '+f(p.lastMultiple,2)+'x peak '+f(p.peakMultiple,2)+'x · umur '+p.ageSec+'dtk'

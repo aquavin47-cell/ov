@@ -1,13 +1,16 @@
 {
   "_keterangan": "SEMUA angka play ada di file ini. Provenance: [Obicle] PDF DEGEN BASIC TRADING by Obicle, [User] setting/keputusan user 17-18 Des 2026, [Kita] operasional/ambang turunan yang tidak ada di PDF. Field sampah tidak terukur = tolak, bukan dianggap bersih. Backtest definisi ini NEGATIF (expectancy -0,79%/trade, train -1,43%, test +0,18%): bot ini paper untuk mengukur, BUKAN edge terbukti, BELUM SIAP LIVE.",
   "discovery": {
-    "_checksPerCycle": "[Kita] maks kandidat diperiksa info+security+kline per jendela entry. Budget pacing nominal: (3 rank + 30x3 request kandidat + maks 3 kline exit RSI) x 1,2 detik = 115 detik, di dalam jendela entry 5 menit dengan headroom latency/retry 429 pendek.",
+    "_checksPerCycle": "[Kita] maks kandidat diperiksa per jendela entry. Budget pacing nominal terburuk: (3 rank + 30x(2 info/security + 4 chunk kline) + maks 3 kline exit RSI) x 1,2 detik = 223 detik, di dalam jendela entry 5 menit dengan headroom latency/retry 429 pendek. Kandidat gugur sampah tidak membakar kline; retry candle terlambat memakai cache sampah slot yang sama.",
     "_gmgnPacingMs": "[Kita] jeda minimum antar request GMGN 1,2 detik: bucket Free 5/5 (rate 5 unit/detik), token_kline bobot 2, market/rank bobot 1-3, bobot info/security tidak terdokumentasi di catatan kita; pacing ini memberi headroom. Akun sempat kena ban 429 sementara 18 Des 2026 saat key dipakai bersama bot lama + helper; bot mengikuti reset resmi dan tidak request selama ban.",
     "_keterangan": "[Obicle] screening dari Trending: rank GMGN 24h volume. [Kita] union 3 query 24h (volume/swaps/liquidity) dedupe per mint supaya kandidat trending tidak hilang karena satu urutan saja; limit 100 = maks dokumentasi resmi per query. Prefilter umur>1jam MC>$150K persis screening, gerbang persisnya di play.* dan sampah.*",
+    "_klineCandles": "[Kita] target 400 candle 15m per kandidat lolos sampah supaya warmup 210 dan EMA200 tidak diseed dari 100 candle terakhir. GMGN token_kline terbukti live 18 Des 2026 mengembalikan maks 100 candle/request; bot mengambil 4 chunk jendela 100 slot ke belakang dan menggabungkannya. Exit RSI cukup chunk terbaru 100 candle.",
     "_maxEntryDelayMin": "[Kita] entry hanya dalam 5 menit pertama candle entry (backtest entry di open candle sesudah sinyal); terlambat = skip tercatat denominator",
     "checksPerCycle": 30,
     "cycleSec": 30,
     "gmgnPacingMs": 1200,
+    "klineCandles": 400,
+    "klineChunkCandles": 100,
     "maxEntryDelayMin": 5,
     "rankLimit": 100,
     "rankPollSec": 300,
@@ -88,8 +91,8 @@
     "stochRsiPeriod": 14
   },
   "sampah": {
-    "_keterangan": "[User] saring token sampah ambil berlian: dev<=5%, bundler<=15%, top10<=32%, holders>=100 dari token/info GMGN; tidak terukur = tolak. [Kita] keamanan token/security: honeypot/can_not_sell/blacklist positif = tolak, mint dan freeze wajib renounced. Unverified dan belum terindeks tidak ada field eksplisit di respons GMGN yang dibaca bot: dilabeli tidak terukur di keterangan, TIDAK dianggap lolos/bersih. GMGN can_sell adalah field EVM, selalu 0 di Solana, tidak dipakai gerbang.",
-    "maxBundlerPct": 15,
+    "_keterangan": "[User] saring token sampah ambil berlian: dev<=5%, bundler<=30% [User 18 Des 2026, perubahan definisi: sampel restart bersih], top10<=32%, holders>=100 dari token/info GMGN; tidak terukur = tolak. [Kita] keamanan token/security: honeypot/can_not_sell/blacklist positif = tolak, mint dan freeze wajib renounced. Unverified dan belum terindeks tidak ada field eksplisit di respons GMGN yang dibaca bot: dilabeli tidak terukur di keterangan, TIDAK dianggap lolos/bersih. GMGN can_sell adalah field EVM, selalu 0 di Solana, tidak dipakai gerbang.",
+    "maxBundlerPct": 30,
     "maxDevPct": 5,
     "maxTop10Pct": 32,
     "minHolders": 100,

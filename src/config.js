@@ -31,7 +31,7 @@ export function validateConfig(cfg) {
     ['paper', 'capitalSol'], ['paper', 'residualCostPct'],
     ['discovery', 'rankPollSec'], ['discovery', 'shortlistMax'], ['discovery', 'checksPerCycle'],
     ['discovery', 'cycleSec'], ['discovery', 'maxEntryDelayMin'], ['discovery', 'rankLimit'],
-    ['discovery', 'gmgnPacingMs'],
+    ['discovery', 'gmgnPacingMs'], ['discovery', 'klineCandles'], ['discovery', 'klineChunkCandles'],
     ['ops', 'miniappPort'], ['ops', 'heartbeatSec'], ['ops', 'httpTimeoutMs'],
     ['ops', 'maxEvaluatedKeys'], ['ops', 'maxStoredClosed'], ['ops', 'maxStoredSignals'],
   ];
@@ -43,6 +43,7 @@ export function validateConfig(cfg) {
     ['play', 'stochRsiPeriod'], ['play', 'stochPeriod'], ['play', 'stochK'], ['play', 'stochD'],
     ['sampah', 'minHolders'], ['trade', 'maxOpenPositions'],
     ['discovery', 'shortlistMax'], ['discovery', 'checksPerCycle'], ['discovery', 'rankLimit'],
+    ['discovery', 'klineCandles'], ['discovery', 'klineChunkCandles'],
     ['ops', 'miniappPort'], ['ops', 'maxEvaluatedKeys'], ['ops', 'maxStoredClosed'], ['ops', 'maxStoredSignals']];
   for (const [sec, key] of intPos) {
     if (!Number.isInteger(Number(cfg[sec][key])) || Number(cfg[sec][key]) <= 0) {
@@ -68,10 +69,32 @@ export function validateConfig(cfg) {
   if (!(cfg.play.minAgeHours >= 0) || !(cfg.play.minMarketCapUsd > 0)
     || !(cfg.play.minVolume24hUsd >= 0) || !(cfg.play.cooldownHoursPerMint >= 0)
     || !(cfg.play.nearEmaPct > 0)) throw new Error('config.json: umur/MC/vol24/cooldown/dekat EMA tidak sah');
+  if (!(cfg.play.slopeCandles <= cfg.play.historyCandles)
+    || !(cfg.play.minSlopeEma25Pct >= 0) || !(cfg.play.minReturn24hPct >= 0)
+    || !(cfg.play.maxDrawdownFromHigh24Pct >= 0 && cfg.play.maxDrawdownFromHigh24Pct <= 100)
+    || !(cfg.play.stochBottomMax > 0 && cfg.play.stochBottomMax <= 100)
+    || !(cfg.play.stochBottomingKMax > 0 && cfg.play.stochBottomingKMax <= 100)) {
+    throw new Error('config.json: ambang uptrend/StochRSI tidak sah');
+  }
+  for (const [sec, key] of [['sampah', 'requireRenouncedMint'], ['sampah', 'requireRenouncedFreeze'],
+    ['trade', 'onePositionPerMint'], ['trade', 'requireSellProbe']]) {
+    if (typeof cfg[sec][key] !== 'boolean') throw new Error(`config.json: ${sec}.${key} wajib boolean`);
+  }
+  if (!(cfg.discovery.cycleSec > 0) || !(cfg.discovery.rankPollSec > 0)
+    || !(cfg.discovery.maxEntryDelayMin > 0)) {
+    throw new Error('config.json: discovery cycle/rankPoll/maxEntryDelay wajib > 0');
+  }
+  if (cfg.discovery.klineCandles < cfg.play.historyCandles + 1) {
+    throw new Error('config.json: klineCandles wajib > historyCandles (warmup + candle entry)');
+  }
+  if (cfg.discovery.klineChunkCandles > 100) {
+    throw new Error('config.json: klineChunkCandles wajib <=100 (maks candle GMGN per request terbukti live)');
+  }
   // Budget kuota/jendela [Kita]: limit rank maks 100/query (dokumentasi
   // GMGN), pacing >=700ms (bucket Free 5 unit/detik, rank bobot maks 3),
-  // budget nominal rank + 3 request/kandidat (info+security+kline) +
-  // kline exit RSI maks posisi wajib muat jendela entry.
+  // budget nominal rank + per kandidat info+security+chunk kline
+  // (GMGN maks 100 candle/request) + kline exit RSI maks posisi wajib
+  // muat jendela entry.
   const d = cfg.discovery;
   if (!Array.isArray(d.rankQueries) || !d.rankQueries.length) throw new Error('config.json: discovery.rankQueries wajib array tidak kosong');
   for (const q of d.rankQueries) {
@@ -86,7 +109,9 @@ export function validateConfig(cfg) {
   if (!(d.rankLimit >= 1 && d.rankLimit <= 100)) throw new Error('config.json: rankLimit wajib 1-100 (maks dokumentasi GMGN)');
   if (d.gmgnPacingMs < 700) throw new Error('config.json: gmgnPacingMs wajib >=700 (rate bucket Free GMGN 5 unit/detik)');
   if (d.checksPerCycle > d.shortlistMax) throw new Error('config.json: checksPerCycle wajib <= shortlistMax');
-  const budgetMs = (d.rankQueries.length + d.checksPerCycle * 3 + cfg.trade.maxOpenPositions) * d.gmgnPacingMs;
+  const klineChunks = Math.ceil(d.klineCandles / d.klineChunkCandles);
+  const budgetMs = (d.rankQueries.length + d.checksPerCycle * (2 + klineChunks)
+    + cfg.trade.maxOpenPositions) * d.gmgnPacingMs;
   if (budgetMs > d.maxEntryDelayMin * 60_000) {
     throw new Error(`config.json: budget pacing discovery ${budgetMs}ms melebihi jendela entry ${d.maxEntryDelayMin} menit`);
   }

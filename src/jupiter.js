@@ -58,8 +58,10 @@ export async function jupiterQuote({ mint, side, sizeSol, tokenAmountRaw = null,
     else { tokenAmount = Number(amountRaw) / 10 ** decimals; proceedsSol = Number(outRaw) / 1e9; impliedSolPerToken = proceedsSol / tokenAmount; }
     // priceImpact = percentage points (-0,1 = -0,1%); priceImpactPct
     // lama/deprecated = rasio desimal, hanya fallback x100.
-    const pi = Number(q.priceImpact);
-    const piLegacy = Number(q.priceImpactPct);
+    // Number(null) === 0: null wajib jadi NaN supaya fallback legacy
+    // tidak tertutup angka 0 karangan.
+    const pi = q.priceImpact == null || q.priceImpact === '' ? NaN : Number(q.priceImpact);
+    const piLegacy = q.priceImpactPct == null || q.priceImpactPct === '' ? NaN : Number(q.priceImpactPct);
     return { ...base, ok: true, router: q.router ?? null,
       priceImpactPct: Number.isFinite(pi) ? pi : (Number.isFinite(piLegacy) ? piLegacy * 100 : null),
       decimals, tokenAmount, tokenAmountRaw: side === 'entry' ? String(outRaw) : amountRaw,

@@ -109,10 +109,10 @@ export function evaluateSampah(info, security, cfg) {
     if (flag(security.blacklist)) reasons.push('blacklist');
     metrics.renouncedMint = security.renouncedMint ?? null;
     metrics.renouncedFreeze = security.renouncedFreeze ?? null;
-    if (s.requireRenouncedMint && !(security.renouncedMint === 1 || security.renouncedMint === true)) {
+    if (s.requireRenouncedMint && !flag(security.renouncedMint)) {
       reasons.push(security.renouncedMint == null ? 'renounced_mint_tidak_terukur' : 'mint_belum_renounced');
     }
-    if (s.requireRenouncedFreeze && !(security.renouncedFreeze === 1 || security.renouncedFreeze === true)) {
+    if (s.requireRenouncedFreeze && !flag(security.renouncedFreeze)) {
       reasons.push(security.renouncedFreeze == null ? 'renounced_freeze_tidak_terukur' : 'freeze_belum_renounced');
     }
   }

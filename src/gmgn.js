@@ -164,7 +164,9 @@ export function parseRankRow(row, interval = '24h') {
       const factor = { '1m': 1440, '5m': 288, '1h': 24, '6h': 4, '24h': 1 }[interval] || 1;
       return v == null ? null : v * factor; })(),
     sourceInterval: interval,
-    createdAt: createdSec ? createdSec * 1000 : null,
+    // creation_timestamp live dalam detik; terima milidetik juga supaya
+    // perubahan satuan tidak membuat semua token terlihat dari masa depan.
+    createdAt: createdSec ? (createdSec > 1e12 ? createdSec : createdSec * 1000) : null,
     sources: [],
   };
 }
@@ -287,8 +289,10 @@ export function parseKline(payload, cfg) {
   const out = [];
   let prevClose = null;
   // Batasi rentang isi slot: respons di luar jendela minta tidak boleh
-  // membuat loop raksasa; yang dipakai hanya ~120 candle terakhir.
-  const from = Math.max(slots[0], slots[slots.length - 1] - (cfg.play.historyCandles + 79) * candleMs);
+  // membuat loop raksasa. Target klineCandles (400) dipertahankan supaya
+  // warmup 210 + EMA200 tidak diseed dari 100 candle terakhir saja.
+  const keep = (cfg.discovery?.klineCandles || cfg.play.historyCandles + 24) + 80;
+  const from = Math.max(slots[0], slots[slots.length - 1] - (keep - 1) * candleMs);
   for (const t of slots) { if (t < from) prevClose = bySlot.get(t).c; else break; }
   for (let t = from; t <= slots[slots.length - 1]; t += candleMs) {
     const hit = bySlot.get(t);
@@ -306,25 +310,64 @@ export async function fetchKline(mint, cfg, now = Date.now(), opts = {}) {
     return { candles: null, requests: 0, skipped: 'backoff', error: null,
       cooldownSec: Math.ceil((state.cooldownUntil - now) / 1000) };
   }
-  // Riwayat warmup + sinyal + entry + margin.
-  const spanMs = (cfg.play.historyCandles + 24) * cfg.play.candleMinutes * 60_000;
-  try {
-    const { payload, requests } = await gmgnRequestRetry('/v1/market/token_kline', {
-      chain: 'sol', address: mint, resolution: `${cfg.play.candleMinutes}m`,
-      from: now - spanMs, to: now,
-    }, cfg, { ...opts, env }, 'kline');
-    const rows = payload?.data?.list ?? payload?.data?.data?.list ?? payload?.data;
-    if (!Array.isArray(rows)) {
-      return { candles: null, requests, skipped: null,
-        error: 'format respons kline GMGN tidak dikenal (data.list bukan array)', status: null, cooldownSec: 0 };
-    }
-    return { candles: parseKline(payload, cfg), requests, skipped: null, error: null };
-  } catch (e) {
-    noteCooldown(e, Date.now()); stats.lastError = e.message;
-    return { candles: null, requests: e.requests || 1, skipped: null, error: e.message,
-      status: e.status || null,
-      cooldownSec: Math.max(0, Math.ceil((state.cooldownUntil - Date.now()) / 1000)) };
+  // GMGN token_kline terbukti live 18 Des 2026 mengembalikan MAKS 100
+  // candle/request walau rentang from-to 150 jam diminta. Satu request
+  // rentang panjang membuat warmup 210 mustahil untuk token aktif
+  // (11/11 kandidat screenshot kena candle_kurang_warmup). Ambil chunk
+  // jendela 100 slot ke belakang sampai target klineCandles (400),
+  // gabung + dedupe per slot di parseKline. Chunk terverifikasi live:
+  // jendela 25 jam berurutan memberi 100 candle kontigu tanpa tumpang
+  // tindih. Exit RSI cukup target 100 (chunk terbaru saja).
+  const candleMs = cfg.play.candleMinutes * 60_000;
+  const chunkCandles = Math.min(100, cfg.discovery?.klineChunkCandles || 100);
+  let target = Math.max(1, Math.floor(opts.klineCandles || cfg.discovery?.klineCandles || 400));
+  const entrySlot = Math.floor(now / candleMs) * candleMs;
+  if (Number.isFinite(Number(opts.createdAt)) && Number(opts.createdAt) > 0) {
+    // Token lebih muda dari target: jangan bakar chunk sebelum lahir.
+    const ageSlots = Math.floor((entrySlot - Number(opts.createdAt)) / candleMs) + 1;
+    target = Math.max(1, Math.min(target, ageSlots));
   }
+  const chunks = Math.ceil(target / chunkCandles);
+  const allRows = [];
+  let requests = 0;
+  for (let j = 0; j < chunks; j++) {
+    if (j > 0 && Date.now() < state.cooldownUntil) {
+      return { candles: null, requests, skipped: 'backoff', error: null,
+        cooldownSec: Math.ceil((state.cooldownUntil - Date.now()) / 1000) };
+    }
+    const endSlot = entrySlot - j * chunkCandles * candleMs; // slot terakhir chunk ini
+    const from = endSlot - (chunkCandles - 1) * candleMs;
+    const to = j === 0 ? now : endSlot + candleMs - 1;
+    try {
+      const res = await gmgnRequestRetry('/v1/market/token_kline', {
+        chain: 'sol', address: mint, resolution: `${cfg.play.candleMinutes}m`,
+        from, to,
+      }, cfg, { ...opts, env }, 'kline');
+      requests += res.requests;
+      const rows = res.payload?.data?.list ?? res.payload?.data?.data?.list ?? res.payload?.data;
+      if (!Array.isArray(rows)) {
+        return { candles: null, requests, skipped: null,
+          error: 'format respons kline GMGN tidak dikenal (data.list bukan array)', status: null, cooldownSec: 0 };
+      }
+      allRows.push(...rows);
+      if (j === 0) {
+        // Candle entry belum ada = data GMGN terlambat; chunk lama tidak
+        // akan membuatnya muncul. Berhenti, pemanggil retry siklus
+        // berikutnya tanpa membakar kuota chunk sejarah.
+        const newest = parseKline({ data: { list: rows } }, cfg);
+        if (!newest.length || newest[newest.length - 1].t < entrySlot) {
+          return { candles: newest, requests, skipped: null, error: null, late: true };
+        }
+      }
+    } catch (e) {
+      requests += e.requests || 0;
+      noteCooldown(e, Date.now()); stats.lastError = e.message;
+      return { candles: null, requests, skipped: null, error: e.message,
+        status: e.status || null,
+        cooldownSec: Math.max(0, Math.ceil((state.cooldownUntil - Date.now()) / 1000)) };
+    }
+  }
+  return { candles: parseKline({ data: { list: allRows } }, cfg), requests, skipped: null, error: null };
 }
 
 // token/info + token/security untuk saring sampah [User]. Field persen
@@ -335,7 +378,11 @@ const pctOrNull = (v) => { const n = numOrNull(v); return n == null ? null : n *
 export function parseTokenInfo(payload) {
   const info = payload?.data?.data || payload?.data || payload;
   if (!info || typeof info !== 'object' || Array.isArray(info)) return null;
-  const stat = info.stat && typeof info.stat === 'object' ? info.stat : {};
+  // Tanpa objek stat formatnya berubah/bukan token/info: kembalikan null
+  // supaya pemanggil mencatat error format, bukan menolak semua token
+  // sebagai sampah tidak terukur dan mengotori denominator.
+  if (!info.stat || typeof info.stat !== 'object' || Array.isArray(info.stat)) return null;
+  const stat = info.stat;
   return {
     symbol: info.symbol || null,
     holderCount: firstNum(info.holder_count, stat.holder_count),
@@ -350,6 +397,9 @@ export function parseTokenInfo(payload) {
 export function parseTokenSecurity(payload) {
   const sec = payload?.data?.data || payload?.data || payload;
   if (!sec || typeof sec !== 'object' || Array.isArray(sec)) return null;
+  const known = ['honeypot', 'is_honeypot', 'can_not_sell', 'blacklist', 'is_blacklist',
+    'renounced_mint', 'renounced_freeze_account', 'top_10_holder_rate'];
+  if (!known.some(k => k in sec)) return null; // format berubah, bukan vonis sampah
   return {
     honeypot: sec.honeypot ?? sec.is_honeypot ?? null,
     canNotSell: sec.can_not_sell ?? null,
