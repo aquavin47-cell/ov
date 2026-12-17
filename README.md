@@ -56,10 +56,17 @@ pertama, putuskan di 100, BELUM SIAP LIVE.
   Orders, denominator, shadow expanding, keterangan siap salin
   (fallback HTTP), reset ketik RESET. Read-only, tanpa tombol live.
 
-Kuota: GMGN rank ±4/jam (awal jendela entry) + kline maks 30 per
-candle 15 menit (maks ±120/jam bila shortlist penuh, biasanya jauh
-di bawahnya karena yang sudah dievaluasi tidak dicek ulang);
+Kuota GMGN (dokumentasi resmi): leaky bucket Free 5/5, token_kline
+bobot 2, market/rank bobot 1, dan key yang sama dipakai bot
+migrasi. Pacing 1 detik/request [Kita]: 30 kandidat ≈30 detik,
+jauh di dalam jendela entry 5 menit. 429 ber-reset pendek ditunggu
+sampai X-RateLimit-Reset lalu retry sekali; ban panjang dihormati
+sampai reset_at, batch berhenti dan kandidat dicoba lagi siklus
+berikutnya dalam jendela — dilewati cooldown dicatat terpisah dari
+gagal kline. Rank ±4/jam + kline maks 30 per candle 15 menit;
 Jupiter quote posisi maks 6/menit + entry/probe sesekali.
+Field kline GMGN: `volume` = USD, `amount` = jumlah token
+(dokumentasi resmi); play memakai volume USD.
 
 ## Deploy VPS
 
@@ -89,4 +96,8 @@ pm2 logs volmoderat --lines 30 --nostream | grep -a volmoderat
 ```
 
 Sampel mulai bersih dari nol pada deploy pertama (state baru).
+Versi state naik ke pullback-volmoderat-2 pada perbaikan field
+volume kline, jadi deploy itu membuang state lama otomatis
+(sampel lama baru 1 dievaluasi, 0 trade, dan volume-nya salah
+definisi).
 Reset sesudahnya hanya lewat Mini App ketik RESET.

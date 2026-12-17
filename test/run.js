@@ -2,7 +2,7 @@ import assert from 'node:assert';
 import { readFileSync, readdirSync } from 'node:fs';
 import { CONFIG } from '../src/config.js';
 import { evaluateSignal, findSupport, median } from '../src/play.js';
-import { parseRankRow, prefilter, parseKline } from '../src/gmgn.js';
+import { parseRankRow, prefilter, parseKline, fetchKline, _resetGmgnForTest } from '../src/gmgn.js';
 import { freshState, normalizeState, openPosition, exitDecision, finalizePosition, stats } from '../src/paper.js';
 import { summaryText } from '../src/miniapp.js';
 import { demoCandles, runDemo, isMainModule, runCycle, resetRuntime } from '../src/index.js';
@@ -85,6 +85,14 @@ ok('median dan kline parse isi slot hilang', () => {
   ] } };
   const candles = parseKline(payload, cfg);
   assert.equal(candles.length, 3);
+  // Tanpa field volume: fallback amount(token) x close = USD.
+  assert.equal(candles[0].v, 150);
+  // Dokumentasi resmi GMGN: volume=USD, amount=token. Contoh docs
+  // harga $0,0002: volume 1214, amount 5379110 -> v harus 1214.
+  const doc = parseKline({ data: { list: [
+    { time: 1700000000000, open: '0.0002', high: '0.0002', low: '0.0002', close: '0.0002', volume: '1214', amount: '5379110' },
+  ] } }, cfg);
+  assert.equal(doc[0].v, 1214);
   assert.equal(candles[1].filled, true);
   assert.equal(candles[1].v, 0);
   assert.equal(candles[1].c, 1.5);
@@ -196,23 +204,95 @@ resetRuntime();
   const deps = (now) => ({ now, env: testEnv, fetchRank: rankOk(mkCands(2)),
     fetchKline: async (mint) => {
       attempt++;
-      if (mint === 'Mint0' && attempt <= 2) return { candles: null, requests: 0, skipped: 'backoff' };
+      if (mint === 'Mint0' && attempt <= 1) return { candles: null, requests: 0, skipped: 'backoff', cooldownSec: 2 };
       if (mint === 'Mint1' && attempt <= 2) return { candles: mkCandles().slice(0, 121), requests: 1 };
       return { candles: mkCandles(), requests: 1 };
     },
     entryWithSellProbe: entryFail });
   await runCycle(state, cfg, deps(slot + 30_000));
-  // backoff: request tidak dibuat, tidak dihitung dicek; candle entry
-  // belum ada: tidak masuk denominator. Keduanya dicoba lagi.
-  assert.equal(state.counters.klineChecked, 1);
+  // backoff: request tidak dibuat, tidak dihitung dicek/gagal, batch
+  // berhenti (sisa pasti dilewati juga). Siklus berikutnya dalam
+  // jendela keduanya dicoba lagi dan dievaluasi.
+  assert.equal(state.counters.klineChecked, 0);
+  assert.equal(state.counters.klineFailed, 0);
+  assert.equal(state.counters.klineSkipped, 1);
   assert.equal(state.counters.evaluated, 0);
   await runCycle(state, cfg, deps(slot + 90_000));
   assert.equal(state.counters.evaluated, 2);
   n++; console.log('PASS kline gagal/data terlambat dicoba lagi, denominator jujur');
 }
 resetRuntime();
+{
+  // Bukti VPS 19:16: shortlist 29, kline dicek 2, gagal 28,
+  // error terakhir tertimpa "(backoff)". Dilewati cooldown bukan
+  // gagal per token, batch berhenti, error akar tidak tertimpa.
+  const state = freshState(cfg);
+  state.feed.lastError = 'HTTP 429 GMGN /v1/market/token_kline RATE_LIMIT_EXCEEDED';
+  let calls = 0;
+  await runCycle(state, cfg, { now: slot + 30_000, env: testEnv,
+    fetchRank: rankOk(mkCands(29)),
+    fetchKline: async () => { calls++; return { candles: null, requests: 0, skipped: 'backoff', cooldownSec: 2 }; },
+    entryWithSellProbe: entryFail });
+  assert.equal(calls, 1);
+  assert.equal(state.counters.klineFailed, 0);
+  assert.equal(state.counters.klineSkipped, 1);
+  assert.equal(state.counters.evaluated, 0);
+  assert.ok(state.feed.lastError.includes('429'), state.feed.lastError);
+  n++; console.log('PASS backoff: batch berhenti, bukan gagal 28, error akar utuh');
+}
+{
+  // 429 reset pendek (header X-RateLimit-Reset resmi): tunggu reset
+  // lalu retry sekali, bukan cooldown 2 menit karangan.
+  _resetGmgnForTest();
+  const sleeps = [];
+  let calls = 0;
+  const fetchImpl = async (url) => {
+    calls++;
+    assert.ok(String(url).includes('resolution=15m'), String(url));
+    assert.ok(/from=\d{13}/.test(String(url)) && /to=\d{13}/.test(String(url)), String(url));
+    if (calls === 1) {
+      return { ok: false, status: 429,
+        headers: { get: (h) => h === 'x-ratelimit-reset' ? String(Math.floor((Date.now() + 1000) / 1000)) : null },
+        json: async () => ({ code: 429, error: 'RATE_LIMIT_EXCEEDED', message: 'slow down' }) };
+    }
+    return { ok: true, status: 200, headers: { get: () => null },
+      json: async () => ({ code: 0, data: { list: [
+        { time: slot - candleMs, open: '1', high: '2', low: '0.5', close: '1.5', volume: '1214', amount: '5379110' },
+      ] } }) };
+  };
+  const res = await fetchKline('MintX', cfg, Date.now(),
+    { env: testEnv, fetchImpl, noPacing: true, sleep: async (ms) => { sleeps.push(ms); } });
+  assert.equal(calls, 2);
+  assert.equal(res.requests, 2);
+  assert.equal(res.candles[0].v, 1214);
+  assert.ok(sleeps.length === 1 && sleeps[0] <= 1500, JSON.stringify(sleeps));
+  n++; console.log('PASS 429 reset pendek: retry sesudah reset resmi, format request 15m/ms');
+}
+{
+  // 429 ban (reset_at +300dtk): tidak retry, cooldown mengikuti
+  // reset resmi, request berikutnya dilewati tanpa request baru.
+  _resetGmgnForTest();
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls++;
+    return { ok: false, status: 429, headers: { get: () => null },
+      json: async () => ({ code: 429, error: 'RATE_LIMIT_BANNED', reset_at: Math.floor(Date.now() / 1000) + 300 }) };
+  };
+  const opts = { env: testEnv, fetchImpl, noPacing: true, sleep: async () => {} };
+  const res = await fetchKline('MintX', cfg, Date.now(), opts);
+  assert.equal(calls, 1);
+  assert.equal(res.requests, 1);
+  assert.ok(res.cooldownSec >= 290 && res.cooldownSec <= 301, String(res.cooldownSec));
+  const res2 = await fetchKline('MintX', cfg, Date.now(), opts);
+  assert.equal(calls, 1);
+  assert.equal(res2.skipped, 'backoff');
+  assert.equal(res2.requests, 0);
+  _resetGmgnForTest();
+  n++; console.log('PASS 429 ban: cooldown ikut reset_at resmi, tanpa request selama ban');
+}
+resetRuntime();
 ok('state korup dinormalisasi, median genap benar', () => {
-  const s = normalizeState({ version: 'pullback-volmoderat-1', balanceSol: 'x', open: 'bukan-array',
+  const s = normalizeState({ version: 'pullback-volmoderat-2', balanceSol: 'x', open: 'bukan-array',
     closed: [{ netPct: 10, pnlSol: 0.005 }, { netPct: -20, pnlSol: -0.01 }, { rusak: true }],
     counters: { cycles: '3', rejects: { a: '2' } }, evaluatedKeys: [] }, cfg);
   assert.equal(s.balanceSol, cfg.paper.capitalSol);

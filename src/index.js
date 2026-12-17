@@ -119,8 +119,17 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
     state.feed.klineRequests += res.requests || 0;
     if (res.requests) { state.counters.klineChecked += 1; checkedNow += 1; }
     if (!res.candles || !res.candles.length) {
+      if (res.skipped === 'backoff' || res.skipped === 'gmgn_mati') {
+        // Dilewati cooldown: BUKAN kegagalan kline per token dan
+        // tidak boleh menimpa error akar (429/auth) di lastError.
+        // Berhenti batch: sisa kandidat pasti dilewati juga; mereka
+        // dicoba lagi siklus berikutnya dalam jendela entry.
+        state.counters.klineSkipped = (state.counters.klineSkipped || 0) + 1;
+        log(`kline dilewati ${res.skipped}${res.cooldownSec ? ` cooldown ${res.cooldownSec}dtk` : ''}: batch berhenti, ${batch.length - checkedNow} kandidat belum tercek slot ini`);
+        break;
+      }
       state.counters.klineFailed = (state.counters.klineFailed || 0) + 1;
-      state.feed.lastError = `kline kosong/gagal ${cand.symbol}${res.error ? `: ${res.error}` : ''}${res.skipped ? ` (${res.skipped})` : ''}`;
+      state.feed.lastError = `kline kosong/gagal ${cand.symbol}${res.error ? `: ${res.error}` : ''}${res.cooldownSec ? ` (cooldown ${res.cooldownSec}dtk)` : ''}`;
       continue;
     }
     const result = evaluateSignal(res.candles, { createdAt: cand.createdAt, mcScale: cand.mcScale, now: curNow }, cfg);
