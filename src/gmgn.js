@@ -177,16 +177,23 @@ export function parseKline(payload, cfg) {
   const slots = [...bySlot.keys()].sort((a, b) => a - b);
   const out = [];
   let prevClose = null;
-  for (let t = slots[0]; t <= slots[slots.length - 1]; t += candleMs) {
+  // Batasi rentang isi slot: respons di luar jendela minta tidak boleh
+  // membuat loop raksasa; yang dipakai hanya ~120 candle terakhir.
+  const from = Math.max(slots[0], slots[slots.length - 1] - 199 * candleMs);
+  for (const t of slots) { if (t < from) prevClose = bySlot.get(t).c; else break; }
+  for (let t = from; t <= slots[slots.length - 1]; t += candleMs) {
     const hit = bySlot.get(t);
     if (hit) { out.push(hit); prevClose = hit.c; }
     else if (prevClose != null) out.push({ t, o: prevClose, h: prevClose, l: prevClose, c: prevClose, v: 0, filled: true });
   }
   return out;
 }
+// Hasil terstruktur supaya pemanggil tahu request benar-benar dibuat
+// atau dilewati cooldown (denominator kline tidak boleh menggelembung).
 export async function fetchKline(mint, cfg, now = Date.now(), opts = {}) {
   const env = opts.env ?? process.env;
-  if (!gmgnStatus(env, opts).enabled || now < state.cooldownUntil) return null;
+  if (!gmgnStatus(env, opts).enabled) return { candles: null, requests: 0, skipped: 'gmgn_mati', error: null };
+  if (now < state.cooldownUntil) return { candles: null, requests: 0, skipped: 'backoff', error: null };
   // 30 jam ke belakang: 96 candle riwayat + sinyal + entry + margin.
   const spanMs = (cfg.play.historyCandles + 24) * cfg.play.candleMinutes * 60_000;
   try {
@@ -198,9 +205,9 @@ export async function fetchKline(mint, cfg, now = Date.now(), opts = {}) {
       timeoutMs: cfg.ops.httpTimeoutMs,
     });
     state.backoffMs = 2 * 60_000;
-    return parseKline(payload, cfg);
+    return { candles: parseKline(payload, cfg), requests: 1, skipped: null, error: null };
   } catch (e) {
     noteCooldown(e, Date.now()); stats.lastError = e.message;
-    return null;
+    return { candles: null, requests: 1, skipped: null, error: e.message };
   }
 }

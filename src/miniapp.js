@@ -18,8 +18,9 @@ export function summaryText(state, cfg, ts = Date.now()) {
   const lines = [
     `Pullback Volume Moderat Paper — ${when} WIB`,
     `Saldo paper: ${fmt(state.balanceSol)} SOL · modal ${fmt(state.paperCapitalSol)} SOL · PnL total ${fmt(state.realizedPnlSol)} SOL · hari ini ${fmt(state.pnlTodaySol)} SOL (${state.tradesToday} trade)`,
-    `Denominator: siklus ${c.cycles} · rank terlihat ${c.rankSeen} · shortlist ${c.shortlisted} · kline dicek ${c.klineChecked} · candle sinyal dievaluasi ${c.evaluated} · trigger lolos ${c.triggerPassed} · dibuka ${c.opened} · terblokir cap ${c.capBlocked}`,
-    `Tolak terbanyak: ${rejects || '-'}`,
+    `Denominator: siklus ${c.cycles} · rank terlihat ${c.rankSeen} · shortlist sekarang ${c.shortlisted} · kline dicek ${c.klineChecked} (gagal ${c.klineFailed || 0}) · candle sinyal dievaluasi ${c.evaluated} · trigger lolos ${c.triggerPassed} · dibuka ${c.opened} · terblokir cap ${c.capBlocked}`,
+    `Status: ${f.status || '-'}`,
+    `Tolak terbanyak: ${rejects || '-'}`, 
     `Trade tertutup: ${s.closed} (menang ${s.wins} / kalah ${s.losses}) · win rate ${s.wr == null ? '–' : fmt(s.wr, 1) + '%'}`,
     `Expectancy: ${pct(s.expectancyPct)}/trade · median ${pct(s.medianPct)}${s.withoutTop3Pct != null ? ` · tanpa 3 terbaik ${pct(s.withoutTop3Pct)}` : ''}`,
     `Exit: ${Object.entries(s.exitReasons).map(([k, v]) => `${k}=${v}`).join(', ') || '-'}`,
@@ -96,8 +97,9 @@ function render(){ if(!data)return; const s=data.stats,c=data.counters;
  +card('Slippage roundtrip',pc(s.slippage.avgRoundtripLossPct))
  +card('Posisi terbuka',data.open.length)+card('Sinyal dievaluasi',c.evaluated)+'</div>'
  +'<h3>Denominator</h3><div class="row">siklus '+c.cycles+' · rank terlihat '+c.rankSeen
- +' · shortlist '+c.shortlisted+' · kline dicek '+c.klineChecked+' · dievaluasi '+c.evaluated
+ +' · shortlist sekarang '+c.shortlisted+' · kline dicek '+c.klineChecked+' (gagal '+(c.klineFailed||0)+') · dievaluasi '+c.evaluated
  +' · trigger lolos '+c.triggerPassed+' · dibuka '+c.opened+' · terblokir cap '+c.capBlocked
+ +'<br>status: '+esc(data.feed.status||'-')
  +'<br>tolak: '+esc(Object.entries(c.rejects||{}).sort((a,b)=>b[1]-a[1]).slice(0,8).map(([k,v])=>k+'='+v).join(', ')||'-')
  +'<br>feed GMGN '+(data.feed.gmgnEnabled?'aktif':'mati')+' · rank '+data.feed.rankRequests+' · kline '+data.feed.klineRequests+' request'
  +(data.feed.lastError?'<br><span class="neg">error terakhir: '+esc(data.feed.lastError)+'</span>':'')+'</div>'
@@ -147,14 +149,15 @@ load();setInterval(load,3000);
 
 export function startMiniApp(getState, onReset, cfg, log = console.log) {
   const server = createServer(async (req, res) => { try {
-    if (req.method === 'GET' && req.url === '/') {
+    const pathname = new URL(req.url, 'http://miniapp').pathname;
+    if (req.method === 'GET' && pathname === '/') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(MINIAPP_PAGE);
     }
-    if (req.method === 'GET' && req.url === '/api/state') {
+    if (req.method === 'GET' && pathname === '/api/state') {
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify(publicState(getState(), cfg)));
     }
-    if (req.method === 'POST' && req.url === '/api/reset') {
+    if (req.method === 'POST' && pathname === '/api/reset') {
       let body = '';
       for await (const chunk of req) { body += chunk; if (body.length > 1024) { res.writeHead(413); return res.end('terlalu besar'); } }
       let confirm = null; try { confirm = JSON.parse(body).confirm; } catch {}

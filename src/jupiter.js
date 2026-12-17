@@ -41,7 +41,8 @@ export async function jupiterQuote({ mint, side, sizeSol, tokenAmountRaw = null,
     let tokenAmount, proceedsSol = null, impliedSolPerToken;
     if (side === 'entry') { tokenAmount = Number(outRaw) / 10 ** decimals; impliedSolPerToken = sizeSol / tokenAmount; }
     else { tokenAmount = Number(amountRaw) / 10 ** decimals; proceedsSol = Number(outRaw) / 1e9; impliedSolPerToken = proceedsSol / tokenAmount; }
-    return { ...base, ok: true, router: q.router ?? null, priceImpactPct: Number(q.priceImpact) || 0,
+    const pi = Number(q.priceImpact);
+    return { ...base, ok: true, router: q.router ?? null, priceImpactPct: Number.isFinite(pi) ? pi : null,
       decimals, tokenAmount, tokenAmountRaw: side === 'entry' ? String(outRaw) : amountRaw,
       proceedsSol, impliedSolPerToken };
   } catch (e) {

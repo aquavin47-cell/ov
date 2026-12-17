@@ -30,10 +30,16 @@ pertama, putuskan di 100, BELUM SIAP LIVE.
 
 ## Cara kerja
 
-- Discovery GMGN market rank 24h tiap 5 menit, prefilter MC
-  $80–650K + umur ≥24 jam [Kita, dilebarkan], shortlist maks 30.
+- Discovery GMGN market rank 24h disegarkan di awal jendela entry,
+  prefilter MC $80–650K + umur ≥24 jam [Kita, dilebarkan],
+  shortlist maks 30.
 - Kline 15m GMGN dicek hanya dalam jendela entry (5 menit pertama
-  candle berjalan), maks 10 kandidat/siklus 60 detik berotasi adil.
+  candle berjalan, maks delay [Kita]): semua shortlist dicek dalam
+  jendela itu (maks 30/siklus), yang sudah dievaluasi untuk slot
+  sinyal yang sama tidak dicek ulang, yang gagal kline/data terlambat
+  dicoba lagi siklus berikutnya dalam jendela. Di luar jendela bot
+  menunggu candle berikutnya dan statusnya tampil di Mini App/log —
+  "kline dicek 0" di menit ke-6..14 itu menunggu, bukan macet.
   Slot candle kosong diisi close sebelumnya volume 0 [Kita].
 - MC sinyal/entry dari skala MC/harga rank GMGN (supply konstan,
   sama seperti backtest). Umur dari creation_timestamp GMGN (backtest
@@ -50,17 +56,19 @@ pertama, putuskan di 100, BELUM SIAP LIVE.
   Orders, denominator, shadow expanding, keterangan siap salin
   (fallback HTTP), reset ketik RESET. Read-only, tanpa tombol live.
 
-Kuota: GMGN rank 12/jam + kline maks 10/menit hanya dalam jendela
-entry 5 menit per 15 menit (maks ±200/jam bila shortlist penuh);
+Kuota: GMGN rank ±4/jam (awal jendela entry) + kline maks 30 per
+candle 15 menit (maks ±120/jam bila shortlist penuh, biasanya jauh
+di bawahnya karena yang sudah dievaluasi tidak dicek ulang);
 Jupiter quote posisi maks 6/menit + entry/probe sesekali.
 
 ## Deploy VPS
 
-Butuh Node ≥22 dan repo GitHub baru (nama disarankan
-`pullback-volmoderat`), lalu:
+Butuh Node ≥22. Bot ini tinggal di repo `aquavin47-cell/ov`
+(isi ov lama diganti total, nama bot tetap Pullback Volume
+Moderat), lalu:
 
 ```
-cd ~ && git clone https://github.com/aquavin47-cell/pullback-volmoderat.git pullback-volmoderat
+cd ~ && git clone https://github.com/aquavin47-cell/ov.git pullback-volmoderat
 ```
 ```
 cd ~/pullback-volmoderat && npm test

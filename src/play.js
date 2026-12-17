@@ -53,7 +53,7 @@ export function evaluateSignal(candles, meta, cfg) {
   if (i < 0) return { ok: false, reasons: ['candle_sinyal_tidak_ada'], metrics, signalIndex: i };
   const sig = candles[i], entryCandle = candles[i + 1] || null;
   metrics.signalCandleAt = sig.t;
-  metrics.entryDelayMin = entryCandle ? (now - entryCandle.t) / 60_000 : null;
+  metrics.entryDelayMin = (now - (sig.t + candleMs)) / 60_000;
   if (i < p.historyCandles) reasons.push('candle_kurang_24jam');
   const ageHours = meta.createdAt == null ? null : (sig.t - meta.createdAt) / 3_600_000;
   metrics.ageHours = ageHours;

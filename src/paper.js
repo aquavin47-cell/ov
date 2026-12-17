@@ -13,12 +13,13 @@ export function freshState(cfg, now = Date.now()) {
     open: [], closed: [], signals: [],
     evaluatedKeys: {}, cooldownUntil: {},
     counters: {
-      cycles: 0, rankSeen: 0, shortlisted: 0, klineChecked: 0,
+      cycles: 0, rankSeen: 0, shortlisted: 0, klineChecked: 0, klineFailed: 0,
       evaluated: 0, triggerPassed: 0, opened: 0, capBlocked: 0, rejects: {},
     },
     feed: {
       gmgnEnabled: false, gmgnReason: null, rankRequests: 0, klineRequests: 0,
       jupiterOk: 0, jupiterFailed: 0, lastError: null, lastCycleAt: null,
+      status: null, nextEvalAt: null, intoCandleMin: null, lastEvalSlot: null,
     },
     lastResetAt: null,
   };
@@ -27,11 +28,24 @@ export function freshState(cfg, now = Date.now()) {
 export function normalizeState(raw, cfg) {
   const s = freshState(cfg);
   if (!raw || raw.version !== s.version) return s;
+  const arr = (v) => Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : [];
+  const obj = (v) => v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  const num = (v, d) => Number.isFinite(Number(v)) ? Number(v) : d;
+  const counters = { ...s.counters, ...obj(raw.counters), rejects: { ...obj(raw.counters?.rejects) } };
+  for (const k of Object.keys(counters)) if (k !== 'rejects') counters[k] = num(counters[k], 0);
+  for (const k of Object.keys(counters.rejects)) counters.rejects[k] = num(counters.rejects[k], 0);
   return {
     ...s, ...raw,
-    counters: { ...s.counters, ...(raw.counters || {}), rejects: { ...(raw.counters?.rejects || {}) } },
-    feed: { ...s.feed, ...(raw.feed || {}) },
-    evaluatedKeys: raw.evaluatedKeys || {}, cooldownUntil: raw.cooldownUntil || {},
+    balanceSol: num(raw.balanceSol, s.balanceSol),
+    paperCapitalSol: num(raw.paperCapitalSol, s.paperCapitalSol),
+    realizedPnlSol: num(raw.realizedPnlSol, 0),
+    pnlTodaySol: num(raw.pnlTodaySol, 0), tradesToday: num(raw.tradesToday, 0),
+    open: arr(raw.open).filter(x => x.mint && x.entryQuote),
+    closed: arr(raw.closed).filter(x => Number.isFinite(x.netPct) && Number.isFinite(x.pnlSol)),
+    signals: arr(raw.signals),
+    counters,
+    feed: { ...s.feed, ...obj(raw.feed) },
+    evaluatedKeys: obj(raw.evaluatedKeys), cooldownUntil: obj(raw.cooldownUntil),
   };
 }
 export function rollDay(state, ts = Date.now()) {
@@ -109,7 +123,7 @@ function bucketStats(rows) {
     closed: rows.length, wins,
     wr: rows.length ? wins / rows.length * 100 : null,
     expectancyPct: avgOf(pcts),
-    medianPct: rows.length ? pcts[Math.floor((rows.length - 1) / 2)] : null,
+    medianPct: rows.length ? (pcts.length % 2 ? pcts[(pcts.length - 1) / 2] : (pcts[pcts.length / 2 - 1] + pcts[pcts.length / 2]) / 2) : null,
     pnlSol: rows.reduce((a, r) => a + r.pnlSol, 0),
   };
 }

@@ -5,7 +5,10 @@ import { evaluateSignal, findSupport, median } from '../src/play.js';
 import { parseRankRow, prefilter, parseKline } from '../src/gmgn.js';
 import { freshState, normalizeState, openPosition, exitDecision, finalizePosition, stats } from '../src/paper.js';
 import { summaryText } from '../src/miniapp.js';
-import { demoCandles, runDemo, isMainModule } from '../src/index.js';
+import { demoCandles, runDemo, isMainModule, runCycle, resetRuntime } from '../src/index.js';
+import { validateConfig } from '../src/config.js';
+import { generateKeyPairSync } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 
 let n = 0;
 const ok = (name, fn) => { fn(); n++; console.log(`PASS ${name}`); };
@@ -143,4 +146,85 @@ ok('tidak ada jalur live di src', () => {
   }
 });
 
+
+// --- Siklus/jendela entry (bukti VPS: siklus 3, shortlist 25, kline 0) ---
+const { privateKey } = generateKeyPairSync('ed25519');
+writeFileSync('/tmp/volmoderat-test-gmgn.pem', privateKey.export({ type: 'pkcs8', format: 'pem' }));
+const testEnv = { GMGN_API_KEY: 'test', GMGN_PRIVATE_KEY_PATH: '/tmp/volmoderat-test-gmgn.pem' };
+const candleMs = cfg.play.candleMinutes * 60_000;
+const slot = Math.floor(Date.UTC(2026, 11, 17, 12, 15, 0) / candleMs) * candleMs;
+const mkCandles = () => {
+  const d = demoCandles(cfg);
+  const shift = (slot - candleMs) - d.candles[120].t;
+  return d.candles.map(c => ({ ...c, t: c.t + shift }));
+};
+const mkCands = (count) => Array.from({ length: count }, (_, k) => ({
+  mint: 'Mint' + k, symbol: 'T' + k, createdAt: slot - 72 * 3600_000,
+  mcScale: 5000, marketCapUsd: 300000, volume24hUsd: 80000,
+}));
+const rankOk = (cands) => async () => ({ candidates: cands, meta: { requests: 1, seen: 29, error: null, skipped: null } });
+const entryFail = async () => ({ ok: false, stage: 'entry_quote', entry: { error: 'fake' } });
+
+resetRuntime();
+{
+  const state = freshState(cfg);
+  let klineCalls = 0;
+  const deps = (now) => ({ now, env: testEnv, fetchRank: rankOk(mkCands(25)),
+    fetchKline: async () => { klineCalls++; return { candles: mkCandles(), requests: 1 }; },
+    entryWithSellProbe: entryFail });
+  // 19:09-19:11 WIB: di luar jendela, kline sengaja 0 tapi status jelas
+  for (let m = 0; m < 3; m++) await runCycle(state, cfg, deps(slot - 6 * 60_000 + m * 60_000));
+  assert.equal(state.counters.klineChecked, 0);
+  assert.equal(state.counters.shortlisted, 25);
+  assert.ok(state.feed.status.includes('menunggu candle berikutnya'), state.feed.status);
+  assert.equal(state.feed.nextEvalAt, slot);
+  // 19:15:30 WIB: jendela entry, semua 25 shortlist dicek+dievaluasi
+  await runCycle(state, cfg, deps(slot + 30_000));
+  assert.equal(klineCalls, 25);
+  assert.equal(state.counters.klineChecked, 25);
+  assert.equal(state.counters.evaluated, 25);
+  // siklus berikutnya slot sama: tidak dicek ulang
+  await runCycle(state, cfg, deps(slot + 90_000));
+  assert.equal(klineCalls, 25);
+  assert.equal(state.counters.evaluated, 25);
+  n++; console.log('PASS jendela entry: menunggu terlihat, semua shortlist dievaluasi, tanpa cek ulang');
+}
+resetRuntime();
+{
+  const state = freshState(cfg);
+  let attempt = 0;
+  const deps = (now) => ({ now, env: testEnv, fetchRank: rankOk(mkCands(2)),
+    fetchKline: async (mint) => {
+      attempt++;
+      if (mint === 'Mint0' && attempt <= 2) return { candles: null, requests: 0, skipped: 'backoff' };
+      if (mint === 'Mint1' && attempt <= 2) return { candles: mkCandles().slice(0, 121), requests: 1 };
+      return { candles: mkCandles(), requests: 1 };
+    },
+    entryWithSellProbe: entryFail });
+  await runCycle(state, cfg, deps(slot + 30_000));
+  // backoff: request tidak dibuat, tidak dihitung dicek; candle entry
+  // belum ada: tidak masuk denominator. Keduanya dicoba lagi.
+  assert.equal(state.counters.klineChecked, 1);
+  assert.equal(state.counters.evaluated, 0);
+  await runCycle(state, cfg, deps(slot + 90_000));
+  assert.equal(state.counters.evaluated, 2);
+  n++; console.log('PASS kline gagal/data terlambat dicoba lagi, denominator jujur');
+}
+resetRuntime();
+ok('state korup dinormalisasi, median genap benar', () => {
+  const s = normalizeState({ version: 'pullback-volmoderat-1', balanceSol: 'x', open: 'bukan-array',
+    closed: [{ netPct: 10, pnlSol: 0.005 }, { netPct: -20, pnlSol: -0.01 }, { rusak: true }],
+    counters: { cycles: '3', rejects: { a: '2' } }, evaluatedKeys: [] }, cfg);
+  assert.equal(s.balanceSol, cfg.paper.capitalSol);
+  assert.equal(s.open.length, 0);
+  assert.equal(s.closed.length, 2);
+  assert.equal(s.counters.cycles, 3);
+  assert.equal(stats(s).medianPct, -5);
+});
+ok('config tidak masuk akal ditolak', () => {
+  const bad = JSON.parse(JSON.stringify(cfg)); bad.play.relvolMin = 3;
+  assert.throws(() => validateConfig(bad), /relvol/);
+  const bad2 = JSON.parse(JSON.stringify(cfg)); bad2.discovery.cycleSec = 0;
+  assert.throws(() => validateConfig(bad2), /cycleSec/);
+});
 console.log(`${n} check PASS`);
