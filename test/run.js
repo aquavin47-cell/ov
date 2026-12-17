@@ -1,7 +1,7 @@
 import assert from 'node:assert';
 import { readFileSync, readdirSync } from 'node:fs';
 import { CONFIG } from '../src/config.js';
-import { evaluateSignal, findSupport, median } from '../src/play.js';
+import { evaluateSignal, findSupport, isBaseSignal, median } from '../src/play.js';
 import { parseRankRow, prefilter, parseKline, fetchKline, _resetGmgnForTest } from '../src/gmgn.js';
 import { freshState, normalizeState, openPosition, exitDecision, finalizePosition, stats } from '../src/paper.js';
 import { summaryText } from '../src/miniapp.js';
@@ -126,6 +126,10 @@ ok('paper TP/SL/time-stop dan biaya 1%', () => {
 });
 
 ok('state versi lama dibuang bersih', () => {
+  const old = normalizeState({ version: 'pullback-volmoderat-2', balanceSol: 99, closed: [{ mint: 'x', netPct: 1, pnlSol: 0.01 }] }, cfg);
+  assert.equal(old.version, 'pullback-volmoderat-3');
+  assert.equal(old.balanceSol, cfg.paper.capitalSol);
+  assert.equal(old.closed.length, 0);
   const s = normalizeState({ version: 'lama', balanceSol: 99, closed: [{ mint: 'x' }] }, cfg);
   assert.equal(s.balanceSol, cfg.paper.capitalSol);
   assert.equal(s.closed.length, 0);
@@ -241,6 +245,86 @@ resetRuntime();
   n++; console.log('PASS backoff: batch berhenti, bukan gagal 28, error akar utuh');
 }
 {
+  // Cooldown basis persis backtest: semua gerbang kecuali relvol
+  // lolos -> cooldown 24 jam walau relvol gagal; candle berikutnya
+  // yang relvol-nya masuk band TIDAK dievaluasi. Sinyal i+95 masih
+  // terblokir, i+96 (tutup candle sinyal +24 jam) baru boleh.
+  assert.equal(isBaseSignal([]), true);
+  assert.equal(isBaseSignal(['relvol_<0,5_sepi']), true);
+  assert.equal(isBaseSignal(['relvol_tidak_terukur']), true);
+  assert.equal(isBaseSignal(['relvol_>2,0_spike', 'trigger_tidak_hijau']), false);
+  const candlesAt = (entrySlot, mutate) => {
+    const d = demoCandles(cfg);
+    const shift = (entrySlot - candleMs) - d.candles[120].t;
+    const candles = d.candles.map(c => ({ ...c, t: c.t + shift }));
+    if (mutate) mutate(candles);
+    return candles;
+  };
+  resetRuntime();
+  const state = freshState(cfg);
+  let calls = 0, first = true;
+  const deps = (now) => ({ now, env: testEnv, fetchRank: rankOk(mkCands(1)),
+    fetchKline: async () => {
+      calls++;
+      const entrySlot = Math.floor(now / candleMs) * candleMs;
+      const candles = candlesAt(entrySlot, first ? (c) => { c[120].v = 100; } : null);
+      first = false;
+      return { candles, requests: 1 };
+    },
+    entryWithSellProbe: entryFail });
+  await runCycle(state, cfg, deps(slot + 30_000));
+  assert.equal(calls, 1);
+  assert.equal(state.counters.evaluated, 1);
+  assert.equal(state.counters.baseSignals, 1);
+  assert.equal(state.counters.triggerPassed, 0);
+  assert.equal(state.signals[0].baseSignal, true);
+  assert.deepEqual(state.signals[0].reasons, ['relvol_<0,5_sepi']);
+  assert.equal(state.cooldownUntil.Mint0, slot + 24 * 3600_000);
+  await runCycle(state, cfg, deps(slot + candleMs + 30_000));
+  assert.equal(calls, 1, 'gagal relvol tidak boleh dievaluasi lagi candle berikutnya');
+  assert.equal(state.counters.evaluated, 1);
+  await runCycle(state, cfg, deps(slot + 24 * 3600_000 - candleMs + 30_000));
+  assert.equal(calls, 1, 'sinyal i+95 masih dalam cooldown');
+  await runCycle(state, cfg, deps(slot + 24 * 3600_000 + 30_000));
+  assert.equal(calls, 2, 'sinyal i+96 sesudah 24 jam boleh dievaluasi');
+  assert.equal(state.counters.evaluated, 2);
+  assert.equal(state.counters.baseSignals, 2);
+  assert.equal(state.counters.triggerPassed, 1);
+  n++; console.log('PASS cooldown sinyal basis: gagal relvol mengonsumsi sinyal 24 jam');
+}
+resetRuntime();
+{
+  // Gagal gerbang basis (trigger tidak hijau) TIDAK memicu cooldown:
+  // candle berikutnya tetap dievaluasi seperti backtest.
+  const candlesAt = (entrySlot, mutate) => {
+    const d = demoCandles(cfg);
+    const shift = (entrySlot - candleMs) - d.candles[120].t;
+    const candles = d.candles.map(c => ({ ...c, t: c.t + shift }));
+    if (mutate) mutate(candles);
+    return candles;
+  };
+  const state = freshState(cfg);
+  let calls = 0, first = true;
+  const deps = (now) => ({ now, env: testEnv, fetchRank: rankOk(mkCands(1)),
+    fetchKline: async () => {
+      calls++;
+      const entrySlot = Math.floor(now / candleMs) * candleMs;
+      const candles = candlesAt(entrySlot, first ? (c) => { c[120].o = 61; } : null);
+      first = false;
+      return { candles, requests: 1 };
+    },
+    entryWithSellProbe: entryFail });
+  await runCycle(state, cfg, deps(slot + 30_000));
+  assert.equal(state.counters.baseSignals, 0);
+  assert.equal(state.cooldownUntil.Mint0, undefined);
+  await runCycle(state, cfg, deps(slot + candleMs + 30_000));
+  assert.equal(calls, 2);
+  assert.equal(state.counters.evaluated, 2);
+  assert.equal(state.counters.triggerPassed, 1);
+  n++; console.log('PASS gagal gerbang basis tidak memicu cooldown');
+}
+resetRuntime();
+{
   // 429 reset pendek (header X-RateLimit-Reset resmi): tunggu reset
   // lalu retry sekali, bukan cooldown 2 menit karangan.
   _resetGmgnForTest();
@@ -292,7 +376,7 @@ resetRuntime();
 }
 resetRuntime();
 ok('state korup dinormalisasi, median genap benar', () => {
-  const s = normalizeState({ version: 'pullback-volmoderat-2', balanceSol: 'x', open: 'bukan-array',
+  const s = normalizeState({ version: 'pullback-volmoderat-3', balanceSol: 'x', open: 'bukan-array',
     closed: [{ netPct: 10, pnlSol: 0.005 }, { netPct: -20, pnlSol: -0.01 }, { rusak: true }],
     counters: { cycles: '3', rejects: { a: '2' } }, evaluatedKeys: [] }, cfg);
   assert.equal(s.balanceSol, cfg.paper.capitalSol);

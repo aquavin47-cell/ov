@@ -18,7 +18,7 @@ export function summaryText(state, cfg, ts = Date.now()) {
   const lines = [
     `Pullback Volume Moderat Paper — ${when} WIB`,
     `Saldo paper: ${fmt(state.balanceSol)} SOL · modal ${fmt(state.paperCapitalSol)} SOL · PnL total ${fmt(state.realizedPnlSol)} SOL · hari ini ${fmt(state.pnlTodaySol)} SOL (${state.tradesToday} trade)`,
-    `Denominator: siklus ${c.cycles} · rank terlihat ${c.rankSeen} · shortlist sekarang ${c.shortlisted} · kline dicek ${c.klineChecked} (gagal ${c.klineFailed || 0}, dilewati cooldown ${c.klineSkipped || 0}) · candle sinyal dievaluasi ${c.evaluated} · trigger lolos ${c.triggerPassed} · dibuka ${c.opened} · terblokir cap ${c.capBlocked}`,
+    `Denominator: siklus ${c.cycles} · rank terlihat ${c.rankSeen} · shortlist sekarang ${c.shortlisted} · kline dicek ${c.klineChecked} (gagal ${c.klineFailed || 0}, dilewati cooldown ${c.klineSkipped || 0}) · candle sinyal dievaluasi ${c.evaluated} · sinyal basis ${c.baseSignals || 0} · trigger lolos ${c.triggerPassed} · dibuka ${c.opened} · terblokir cap ${c.capBlocked}`,
     `Status: ${f.status || '-'}`,
     `Tolak terbanyak: ${rejects || '-'}`, 
     `Trade tertutup: ${s.closed} (menang ${s.wins} / kalah ${s.losses}) · win rate ${s.wr == null ? '–' : fmt(s.wr, 1) + '%'}`,
@@ -35,7 +35,7 @@ export function summaryText(state, cfg, ts = Date.now()) {
       `${x.symbol} ${x.mint} · ${x.opened ? 'DIBUKA paper' : 'skip: ' + (x.reasons || []).join(', ')} · ${signalReason(x.metrics || {}, cfg)}`).join('\n')}`] : []),
     `Feed: GMGN ${f.gmgnEnabled ? 'aktif' : 'mati (' + (f.gmgnReason || '-') + ')'} · rank ${f.rankRequests} request · kline ${f.klineRequests} request · quote Jupiter ${f.jupiterOk} sah/${f.jupiterFailed} gagal${f.lastError ? ` · error terakhir ${f.lastError}` : ''}`,
     `Rencana exit: ${exitPlanText(cfg)}`,
-    `Definisi: umur>=${cfg.play.minAgeHours}jam MC $${cfg.play.minMarketCapUsd / 1000}-${cfg.play.maxMarketCapUsd / 1000}k pullback ${cfg.play.minPullbackPct}-${cfg.play.maxPullbackPct}% support>=${cfg.play.supportMinTouches}x trigger hijau 15m di support relvol ${String(cfg.play.relvolMin).replace('.', ',')}-${String(cfg.play.relvolMax).replace('.', ',')}x entry open candle berikutnya. Backtest expectancy +6,28%/trade tapi band dipilih post-hoc dari cache yang sama + survivorship bias: kandidat paper, bukan edge terbukti.`,
+    `Definisi: umur>=${cfg.play.minAgeHours}jam MC $${cfg.play.minMarketCapUsd / 1000}-${cfg.play.maxMarketCapUsd / 1000}k pullback ${cfg.play.minPullbackPct}-${cfg.play.maxPullbackPct}% support>=${cfg.play.supportMinTouches}x trigger hijau 15m di support relvol ${String(cfg.play.relvolMin).replace('.', ',')}-${String(cfg.play.relvolMax).replace('.', ',')}x entry open candle berikutnya, cooldown 24 jam sesudah sinyal basis (semua gerbang kecuali relvol; gagal relvol tidak dievaluasi lagi hari itu). Backtest expectancy +6,28%/trade tapi band dipilih post-hoc dari cache yang sama + survivorship bias: kandidat paper, bukan edge terbukti.`,
     `Kesiapan live: BELUM SIAP LIVE (paper dipaksa, jalur live tidak dibangun; baca 50 trade pertama, putuskan di 100)`,
   ];
   return lines.join('\n');
@@ -98,7 +98,7 @@ function render(){ if(!data)return; const s=data.stats,c=data.counters;
  +card('Posisi terbuka',data.open.length)+card('Sinyal dievaluasi',c.evaluated)+'</div>'
  +'<h3>Denominator</h3><div class="row">siklus '+c.cycles+' · rank terlihat '+c.rankSeen
  +' · shortlist sekarang '+c.shortlisted+' · kline dicek '+c.klineChecked+' (gagal '+(c.klineFailed||0)+') · dievaluasi '+c.evaluated
- +' · trigger lolos '+c.triggerPassed+' · dibuka '+c.opened+' · terblokir cap '+c.capBlocked
+ +' · sinyal basis '+(c.baseSignals||0)+' · trigger lolos '+c.triggerPassed+' · dibuka '+c.opened+' · terblokir cap '+c.capBlocked
  +'<br>status: '+esc(data.feed.status||'-')
  +'<br>tolak: '+esc(Object.entries(c.rejects||{}).sort((a,b)=>b[1]-a[1]).slice(0,8).map(([k,v])=>k+'='+v).join(', ')||'-')
  +'<br>feed GMGN '+(data.feed.gmgnEnabled?'aktif':'mati')+' · rank '+data.feed.rankRequests+' · kline '+data.feed.klineRequests+' request'

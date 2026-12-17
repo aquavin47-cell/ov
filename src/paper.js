@@ -7,14 +7,14 @@ export function dayKey(ts = Date.now()) {
 }
 export function freshState(cfg, now = Date.now()) {
   return {
-    version: 'pullback-volmoderat-2', balanceSol: cfg.paper.capitalSol,
+    version: 'pullback-volmoderat-3', balanceSol: cfg.paper.capitalSol,
     paperCapitalSol: cfg.paper.capitalSol, realizedPnlSol: 0,
     pnlTodaySol: 0, tradesToday: 0, dayKey: dayKey(now),
     open: [], closed: [], signals: [],
     evaluatedKeys: {}, cooldownUntil: {},
     counters: {
       cycles: 0, rankSeen: 0, shortlisted: 0, klineChecked: 0, klineFailed: 0, klineSkipped: 0,
-      evaluated: 0, triggerPassed: 0, opened: 0, capBlocked: 0, rejects: {},
+      evaluated: 0, baseSignals: 0, triggerPassed: 0, opened: 0, capBlocked: 0, rejects: {},
     },
     feed: {
       gmgnEnabled: false, gmgnReason: null, rankRequests: 0, klineRequests: 0,

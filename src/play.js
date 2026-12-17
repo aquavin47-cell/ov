@@ -109,6 +109,12 @@ export function evaluateSignal(candles, meta, cfg) {
   }
   return { ok: reasons.length === 0, reasons, metrics, signalIndex: i };
 }
+// Sinyal basis backtest = semua gerbang lolos kecuali relvol boleh
+// gagal/tidak terukur. Cooldown 24 jam terpicu di titik ini, sebelum
+// relvol menyaring; gagal relvol tidak dievaluasi lagi hari itu.
+export function isBaseSignal(reasons) {
+  return reasons.every(r => r.startsWith('relvol_'));
+}
 export function signalReason(metrics, cfg) {
   const f = (n, d = 0) => n == null ? '–' : Number(n).toFixed(d);
   return `pullback ${f(metrics.pullbackPct, 1)}% dari high24 · support disentuh ${metrics.support?.touches ?? '–'}x`

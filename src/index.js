@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { CONFIG, ROOT_DIR } from './config.js';
 import { gmgnStatus, gmgnStats, fetchRank, fetchKline } from './gmgn.js';
 import { jupiterEnabled, jupiterQuote, entryWithSellProbe } from './jupiter.js';
-import { evaluateSignal, signalReason } from './play.js';
+import { evaluateSignal, isBaseSignal, signalReason } from './play.js';
 import {
   freshState, normalizeState, resetState, rollDay, countReject,
   openPosition, exitDecision, finalizePosition,
@@ -147,16 +147,29 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
       for (const k of keys.slice(0, keys.length - cfg.ops.maxEvaluatedKeys)) delete state.evaluatedKeys[k];
     }
     state.counters.evaluated += 1; evaluatedNow += 1;
+    // Cooldown persis backtest: terpicu sinyal basis (semua gerbang
+    // kecuali relvol), bukan hanya trigger lolos semua. Gagal relvol
+    // mengonsumsi sinyal itu; mint tidak dievaluasi lagi 24 jam.
+    // Batasnya tutup candle sinyal +24 jam = sinyal ke-96 berikutnya
+    // (i+96) baru boleh, i+95 masih terblokir.
+    const baseSignal = isBaseSignal(result.reasons);
+    const cooldownUntil = baseSignal
+      ? result.metrics.signalCandleAt + candleMs + cfg.play.cooldownHoursPerMint * 3_600_000
+      : null;
+    if (baseSignal) {
+      state.counters.baseSignals = (state.counters.baseSignals || 0) + 1;
+      state.cooldownUntil[cand.mint] = cooldownUntil;
+    }
     const signal = {
       at: curNow, mint: cand.mint, symbol: cand.symbol, opened: false,
-      reasons: result.reasons, metrics: result.metrics,
+      reasons: result.reasons, metrics: result.metrics, baseSignal, cooldownUntil,
     };
     if (!result.ok) {
       countReject(state, result.reasons);
+      if (baseSignal) log(`sinyal basis ${cand.symbol} gagal relvol (${result.reasons.join(', ')}): cooldown 24 jam, tidak dievaluasi lagi hari itu`);
       state.signals.push(signal);
     } else {
       state.counters.triggerPassed += 1;
-      state.cooldownUntil[cand.mint] = curNow + cfg.play.cooldownHoursPerMint * 3_600_000;
       log(`trigger lolos ${cand.symbol} ${cand.mint} · ${signalReason(result.metrics, cfg)}`);
       if (state.open.length >= cfg.trade.maxOpenPositions) {
         state.counters.capBlocked += 1;
@@ -255,6 +268,7 @@ export function runDemo(cfg = CONFIG) {
   state.counters.evaluated = 1;
   let closed = null;
   if (result.ok) {
+    state.counters.baseSignals = 1;
     state.counters.triggerPassed = 1;
     const pos = openPosition(state, {
       candidate: { mint: 'DemoMint1111111111111111111111111111111111', symbol: 'DEMO' },
@@ -297,7 +311,7 @@ async function main() {
   let state = loadState(cfg);
   const g = gmgnStatus();
   log(`startup pid=${process.pid} argv1=${process.argv[1]} pm_id=${process.env.pm_id ?? '-'} node=${process.version}`);
-  log(`PAPER dipaksa, tanpa jalur live. Play pullback volume moderat: umur>=${cfg.play.minAgeHours}jam MC $100-500k pullback ${cfg.play.minPullbackPct}-${cfg.play.maxPullbackPct}% support>=${cfg.play.supportMinTouches}x trigger hijau 15m relvol ${cfg.play.relvolMin}-${cfg.play.relvolMax}x, entry open candle berikutnya maks delay ${cfg.discovery.maxEntryDelayMin}mnt, size ${cfg.trade.sizeSolPerTrade} SOL maks ${cfg.trade.maxOpenPositions}, TP +${cfg.exit.takeProfitPct}% SL ${cfg.exit.stopLossPct}% time-stop ${cfg.exit.timeStopHours}jam, expanding2j shadow`);
+  log(`PAPER dipaksa, tanpa jalur live. Play pullback volume moderat: umur>=${cfg.play.minAgeHours}jam MC $100-500k pullback ${cfg.play.minPullbackPct}-${cfg.play.maxPullbackPct}% support>=${cfg.play.supportMinTouches}x trigger hijau 15m relvol ${cfg.play.relvolMin}-${cfg.play.relvolMax}x, cooldown ${cfg.play.cooldownHoursPerMint}jam sesudah sinyal basis (gagal relvol tidak dievaluasi lagi hari itu), entry open candle berikutnya maks delay ${cfg.discovery.maxEntryDelayMin}mnt, size ${cfg.trade.sizeSolPerTrade} SOL maks ${cfg.trade.maxOpenPositions}, TP +${cfg.exit.takeProfitPct}% SL ${cfg.exit.stopLossPct}% time-stop ${cfg.exit.timeStopHours}jam, expanding2j shadow`);
   log(`GMGN ${g.enabled ? 'aktif' : 'MATI (' + g.reason + ')'} · Jupiter ${jupiterEnabled() ? 'key ada' : 'TANPA KEY (posisi tidak dibuka)'}`);
   log(`state ${statePath(cfg)}: dievaluasi ${state.counters.evaluated} · dibuka ${state.counters.opened} · tertutup ${state.closed.length} · posisi terbuka ${state.open.length}`);
   startMiniApp(() => state, () => { state = resetState(cfg); resetRuntime(); saveState(state, cfg); log('RESET data Mini App: sampel mulai bersih dari nol'); }, cfg, log);

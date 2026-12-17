@@ -16,8 +16,10 @@ di sana, restart, tanpa utak-atik kode.
 - Entry open candle berikutnya (di bot: quote Jupiter dalam 5 menit
   pertama candle entry [Kita], delay dicatat; terlambat = skip).
 - Exit TP +30% / SL −15% / time-stop 24 jam, jual semua, maks 3
-  posisi, cooldown 24 jam per mint, size 0,05 SOL [Kita], biaya
-  round-trip 1% dipotong dari PnL.
+  posisi, size 0,05 SOL [Kita], biaya round-trip 1% dipotong dari PnL.
+- Cooldown 24 jam per mint terpicu **sinyal basis**: semua gerbang
+  lolos kecuali relvol boleh gagal. Gagal relvol mengonsumsi sinyal
+  itu dan mint tidak dievaluasi lagi hari itu, persis backtest awal.
 - Expanding volume 2 jam (≥1,5x) label **shadow** saja, bukan gerbang:
   di backtest menjadikannya gate meruntuhkan n ke 20.
 
@@ -96,8 +98,7 @@ pm2 logs volmoderat --lines 30 --nostream | grep -a volmoderat
 ```
 
 Sampel mulai bersih dari nol pada deploy pertama (state baru).
-Versi state naik ke pullback-volmoderat-2 pada perbaikan field
-volume kline, jadi deploy itu membuang state lama otomatis
-(sampel lama baru 1 dievaluasi, 0 trade, dan volume-nya salah
-definisi).
-Reset sesudahnya hanya lewat Mini App ketik RESET.
+Versi state naik ke pullback-volmoderat-3 pada penyamaan cooldown
+ke sinyal basis backtest, jadi deploy itu membuang state definisi
+lama otomatis dan sampel mulai bersih. Reset sesudahnya hanya
+lewat Mini App ketik RESET.
