@@ -5,8 +5,9 @@
 // (GMGN_PRIVATE_KEY_PATH, bawaan ~/gmgn_private.pem), pola yang terbukti
 // jalan di bot kita sebelumnya. Key tidak pernah dilog/Mini App/repo.
 // Rate limit GMGN (dokumentasi resmi gmgn-skills): leaky bucket
-// plan-based Free 5/5, Plus 20/20, Pro 50/50; token_kline bobot 2,
-// market/rank bobot 1. 429 membawa header X-RateLimit-Reset (Unix
+// plan-based Free 5/5 (rate 5 unit/detik), Plus 20/20, Pro 50/50;
+// token_kline bobot 2, market/rank bobot 1-3 (dokumen versi beda).
+// Pacing 1 detik/request = maks 2-3 unit/detik, di bawah rate Free. 429 membawa header X-RateLimit-Reset (Unix
 // detik) dan/atau reset_at di body: cooldown WAJIB mengikuti reset
 // itu (biasanya <1 detik untuk RATE_LIMIT_EXCEEDED, ~5 menit untuk
 // RATE_LIMIT_BANNED), bukan backoff menit karangan — request selama
@@ -162,9 +163,14 @@ async function gmgnRequestRetry(path, params, cfg, opts, kind) {
   }
   throw new Error('tidak tercapai');
 }
-// Discovery rank 24h. Prefilter server dilebarkan [Kita]; gerbang persis
-// dari kline. Rank hanya shortlist, bukan keputusan entry.
-export function parseRankRow(row) {
+// Discovery rank union [Kita]: beberapa query interval/order_by
+// (limit 100 = maks dokumentasi resmi per query; rank 24h volume
+// saja hanya mengembalikan ~32 baris di VPS), dedupe per mint.
+// Prefilter server dilebarkan; gerbang persis dari kline. Rank hanya
+// shortlist, bukan keputusan entry. Volume baris interval <24h
+// BUKAN vol24: tidak pernah dipakai sebagai volume24hUsd, gerbang
+// vol24 tetap dihitung play dari kline 96 candle.
+export function parseRankRow(row, interval = '24h') {
   if (!row?.address) return null;
   const createdSec = firstNum(row.creation_timestamp, row.created_timestamp);
   const priceUsd = firstNum(typeof row.price === 'object' ? row.price?.price : row.price);
@@ -175,8 +181,10 @@ export function parseRankRow(row) {
     marketCapUsd, priceUsd,
     mcScale: marketCapUsd > 0 && priceUsd > 0 ? marketCapUsd / priceUsd : null,
     liquidityUsd: firstNum(row.liquidity),
-    volume24hUsd: firstNum(row.volume, row.volume_24h),
+    volume24hUsd: interval === '24h' ? firstNum(row.volume, row.volume_24h) : firstNum(row.volume_24h),
+    intervalVolumeUsd: firstNum(row.volume),
     createdAt: createdSec ? createdSec * 1000 : null,
+    sources: [],
   };
 }
 export function prefilter(c, now, cfg) {
@@ -186,34 +194,77 @@ export function prefilter(c, now, cfg) {
   if (c.volume24hUsd != null && c.volume24hUsd < d.prefilterVolume24hMinUsd) return false;
   return true;
 }
+export function rankQueries(cfg) {
+  const q = cfg.discovery.rankQueries;
+  if (Array.isArray(q) && q.length) return q;
+  return [{ interval: cfg.discovery.rankInterval || '24h', orderBy: 'volume', direction: 'desc' }];
+}
+// Gabung baris mint yang sama dari query berbeda: data query 24h
+// (vol24 sah) menang, field kosong diisi query lain, sumber dicatat.
+function mergeCandidate(map, cand, source) {
+  const prev = map.get(cand.mint);
+  if (!prev) { cand.sources = [source]; map.set(cand.mint, cand); return; }
+  prev.sources.push(source);
+  for (const k of ['marketCapUsd', 'priceUsd', 'mcScale', 'liquidityUsd', 'volume24hUsd', 'createdAt']) {
+    if (prev[k] == null && cand[k] != null) prev[k] = cand[k];
+  }
+  if (cand.volume24hUsd != null && prev.volume24hUsd == null) prev.volume24hUsd = cand.volume24hUsd;
+  prev.intervalVolumeUsd = Math.max(prev.intervalVolumeUsd || 0, cand.intervalVolumeUsd || 0) || null;
+}
 export async function fetchRank(cfg, now = Date.now(), opts = {}) {
   const env = opts.env ?? process.env;
   const status = gmgnStatus(env, opts);
-  const meta = { enabled: status.enabled, reason: status.reason, requests: 0, seen: 0, skipped: null, cooldownSec: 0, error: null };
+  const queries = rankQueries(cfg);
+  const meta = { enabled: status.enabled, reason: status.reason, requests: 0, seen: 0, unique: 0,
+    queries: queries.length, queriesDone: 0, partial: false, skipped: null, cooldownSec: 0, error: null };
   if (!status.enabled) return { candidates: [], meta };
-  if (now < state.cooldownUntil) { meta.skipped = 'backoff'; meta.cooldownSec = Math.ceil((state.cooldownUntil - now) / 1000); return { candidates: [], meta }; }
-  try {
-    const { payload, requests } = await gmgnRequestRetry('/v1/market/rank', {
-      chain: 'sol', interval: cfg.discovery.rankInterval, limit: cfg.discovery.rankLimit,
-      order_by: 'volume', direction: 'desc',
-      min_marketcap: cfg.discovery.prefilterMcMinUsd, max_marketcap: cfg.discovery.prefilterMcMaxUsd,
-    }, cfg, { ...opts, env }, 'rank');
-    meta.requests += requests;
-    const rows = payload?.data?.rank || payload?.data?.data?.rank || payload?.data?.list || [];
-    if (!Array.isArray(rows)) throw new Error('respons rank GMGN bukan array');
-    meta.seen = rows.length; stats.seen += rows.length;
-    const candidates = rows.map(parseRankRow).filter(Boolean)
-      .filter(c => prefilter(c, now, cfg))
-      .sort((a, b) => (b.volume24hUsd || 0) - (a.volume24hUsd || 0))
-      .slice(0, cfg.discovery.shortlistMax);
-    return { candidates, meta };
-  } catch (e) {
-    meta.requests += e.requests || 0;
-    noteCooldown(e, Date.now());
-    meta.error = e.message; stats.lastError = e.message;
-    meta.cooldownSec = Math.max(0, Math.ceil((state.cooldownUntil - Date.now()) / 1000));
-    return { candidates: [], meta };
+  const byMint = new Map();
+  for (const q of queries) {
+    if (Date.now() < state.cooldownUntil) {
+      meta.cooldownSec = Math.ceil((state.cooldownUntil - Date.now()) / 1000);
+      if (!byMint.size) { meta.skipped = 'backoff'; return { candidates: [], meta }; }
+      meta.partial = true;
+      meta.error = meta.error || `rank union berhenti di cooldown ${meta.cooldownSec}dtk, memakai ${meta.queriesDone}/${queries.length} query`;
+      break;
+    }
+    try {
+      const { payload, requests } = await gmgnRequestRetry('/v1/market/rank', {
+        chain: 'sol', interval: q.interval, limit: cfg.discovery.rankLimit,
+        order_by: q.orderBy || 'volume', direction: q.direction || 'desc',
+        min_marketcap: cfg.discovery.prefilterMcMinUsd, max_marketcap: cfg.discovery.prefilterMcMaxUsd,
+      }, cfg, { ...opts, env }, 'rank');
+      meta.requests += requests;
+      const rows = payload?.data?.rank || payload?.data?.data?.rank || payload?.data?.list || [];
+      if (!Array.isArray(rows)) throw new Error('respons rank GMGN bukan array');
+      meta.seen += rows.length; stats.seen += rows.length;
+      meta.queriesDone += 1;
+      const source = `${q.interval}/${q.orderBy || 'volume'}`;
+      for (const row of rows) {
+        const cand = parseRankRow(row, q.interval);
+        if (cand) mergeCandidate(byMint, cand, source);
+      }
+    } catch (e) {
+      meta.requests += e.requests || 0;
+      noteCooldown(e, Date.now());
+      stats.lastError = e.message;
+      meta.cooldownSec = Math.max(0, Math.ceil((state.cooldownUntil - Date.now()) / 1000));
+      if (!byMint.size) { meta.error = e.message; return { candidates: [], meta }; }
+      // Sebagian query sudah memberi kandidat: pakai yang ada, jangan
+      // buang discovery jendela ini hanya karena query terakhir 429.
+      meta.partial = true;
+      meta.error = `rank union sebagian (${meta.queriesDone}/${queries.length} query): ${e.message}`;
+      break;
+    }
   }
+  meta.unique = byMint.size;
+  // Prioritas urutan saja (bukan gerbang): volume terbesar yang
+  // terukur, supaya cap shortlist/kline membuang yang paling sepi.
+  const priority = (c) => Math.max(c.volume24hUsd || 0, c.intervalVolumeUsd || 0);
+  const candidates = [...byMint.values()]
+    .filter(c => prefilter(c, now, cfg))
+    .sort((a, b) => priority(b) - priority(a))
+    .slice(0, cfg.discovery.shortlistMax);
+  return { candidates, meta };
 }
 // Kline 15m GMGN (dokumentasi resmi): volume = nilai USD candle,
 // amount = jumlah token. Play/backtest memakai volume USD; memakai

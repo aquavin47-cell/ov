@@ -32,12 +32,18 @@ pertama, putuskan di 100, BELUM SIAP LIVE.
 
 ## Cara kerja
 
-- Discovery GMGN market rank 24h disegarkan di awal jendela entry,
-  prefilter MC $80–650K + umur ≥24 jam [Kita, dilebarkan],
-  shortlist maks 30.
+- Discovery GMGN market rank **union 6 query** [Kita] disegarkan di
+  awal jendela entry: 24h/6h/1h volume + 24h swaps/liquidity/
+  marketcap-asc, limit 100/query (maks dokumentasi resmi; rank 24h
+  volume saja hanya mengembalikan ~32 baris di VPS), dedupe per
+  mint, prefilter MC $80–650K + umur ≥24 jam [Kita, dilebarkan],
+  shortlist maks **120**. Volume baris interval <24h bukan vol24
+  dan tidak dipakai sebagai vol24; gerbang vol24 tetap dari kline.
+  Query terakhir kena 429/cooldown: kandidat yang sudah terkumpul
+  tetap dipakai (union sebagian, error tetap terlihat).
 - Kline 15m GMGN dicek hanya dalam jendela entry (5 menit pertama
   candle berjalan, maks delay [Kita]): semua shortlist dicek dalam
-  jendela itu (maks 30/siklus), yang sudah dievaluasi untuk slot
+  jendela itu (maks 120/siklus, satu siklus), yang sudah dievaluasi untuk slot
   sinyal yang sama tidak dicek ulang, yang gagal kline/data terlambat
   dicoba lagi siklus berikutnya dalam jendela. Di luar jendela bot
   menunggu candle berikutnya dan statusnya tampil di Mini App/log —
@@ -58,15 +64,20 @@ pertama, putuskan di 100, BELUM SIAP LIVE.
   Orders, denominator, shadow expanding, keterangan siap salin
   (fallback HTTP), reset ketik RESET. Read-only, tanpa tombol live.
 
-Kuota GMGN (dokumentasi resmi): leaky bucket Free 5/5, token_kline
-bobot 2, market/rank bobot 1, dan key yang sama dipakai bot
-migrasi. Pacing 1 detik/request [Kita]: 30 kandidat ≈30 detik,
-jauh di dalam jendela entry 5 menit. 429 ber-reset pendek ditunggu
-sampai X-RateLimit-Reset lalu retry sekali; ban panjang dihormati
-sampai reset_at, batch berhenti dan kandidat dicoba lagi siklus
+Kuota GMGN (dokumentasi resmi): leaky bucket Free 5/5 (rate
+5 unit/detik), token_kline bobot 2, market/rank bobot 1–3.
+Pacing 1 detik/request [Kita] = maks 2–3 unit/detik, di bawah rate
+bucket. Budget nominal per candle 15 menit: 6 rank + 120 kline
+≈126 detik pacing, di dalam jendela entry 5 menit dengan headroom
+latency/retry; per jam maks 24 rank + 480 kline. Siklus 30 detik
+supaya siklus pertama masuk jendela entry lebih awal dan retry
+kline gagal/data terlambat lebih cepat; di luar jendela tidak ada
+request GMGN berkala. 429 ber-reset pendek ditunggu sampai
+X-RateLimit-Reset lalu retry sekali; ban panjang dihormati sampai
+reset_at, batch berhenti dan kandidat dicoba lagi siklus
 berikutnya dalam jendela — dilewati cooldown dicatat terpisah dari
-gagal kline. Rank ±4/jam + kline maks 30 per candle 15 menit;
-Jupiter quote posisi maks 6/menit + entry/probe sesekali.
+gagal kline. Jupiter quote posisi maks 6/menit + entry/probe
+sesekali.
 Field kline GMGN: `volume` = USD, `amount` = jumlah token
 (dokumentasi resmi); play memakai volume USD.
 
@@ -100,5 +111,7 @@ pm2 logs volmoderat --lines 30 --nostream | grep -a volmoderat
 Sampel mulai bersih dari nol pada deploy pertama (state baru).
 Versi state naik ke pullback-volmoderat-3 pada penyamaan cooldown
 ke sinyal basis backtest, jadi deploy itu membuang state definisi
-lama otomatis dan sampel mulai bersih. Reset sesudahnya hanya
-lewat Mini App ketik RESET.
+lama otomatis dan sampel mulai bersih. Pelebaran discovery
+(shortlist/rank union) tidak mengubah definisi play dan tidak
+menaiki versi state: sampel yang jalan **tidak reset**, denominator
+saja yang melebar. Reset hanya lewat Mini App ketik RESET.

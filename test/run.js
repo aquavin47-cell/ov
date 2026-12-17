@@ -2,7 +2,7 @@ import assert from 'node:assert';
 import { readFileSync, readdirSync } from 'node:fs';
 import { CONFIG } from '../src/config.js';
 import { evaluateSignal, findSupport, isBaseSignal, median } from '../src/play.js';
-import { parseRankRow, prefilter, parseKline, fetchKline, _resetGmgnForTest } from '../src/gmgn.js';
+import { parseRankRow, prefilter, parseKline, fetchKline, fetchRank, _resetGmgnForTest } from '../src/gmgn.js';
 import { freshState, normalizeState, openPosition, exitDecision, finalizePosition, stats } from '../src/paper.js';
 import { summaryText } from '../src/miniapp.js';
 import { demoCandles, runDemo, isMainModule, runCycle, resetRuntime } from '../src/index.js';
@@ -27,6 +27,14 @@ ok('config semua angka play persis backtest', () => {
   assert.equal(cfg.exit.timeStopHours, 24);
   assert.equal(cfg.trade.maxOpenPositions, 3);
   assert.equal(cfg.ops.miniappPort, 8795);
+  // Discovery dilebarkan [Kita], definisi play di atas tidak berubah.
+  assert.equal(cfg.discovery.shortlistMax, 120);
+  assert.equal(cfg.discovery.klineChecksPerCycle, 120);
+  assert.equal(cfg.discovery.rankLimit, 100);
+  assert.equal(cfg.discovery.rankQueries.length, 6);
+  assert.equal(cfg.discovery.gmgnPacingMs, 1000);
+  assert.ok((cfg.discovery.rankQueries.length + cfg.discovery.klineChecksPerCycle)
+    * cfg.discovery.gmgnPacingMs <= cfg.discovery.maxEntryDelayMin * 60_000);
 });
 
 const demo = demoCandles(cfg);
@@ -133,6 +141,20 @@ ok('state versi lama dibuang bersih', () => {
   const s = normalizeState({ version: 'lama', balanceSol: 99, closed: [{ mint: 'x' }] }, cfg);
   assert.equal(s.balanceSol, cfg.paper.capitalSol);
   assert.equal(s.closed.length, 0);
+});
+
+ok('discovery lebar tidak mereset sampel: versi state tetap v3', () => {
+  const raw = { version: 'pullback-volmoderat-3', balanceSol: 4.95,
+    closed: [{ mint: 'x', netPct: 10, pnlSol: 0.005 }],
+    counters: { cycles: 87, evaluated: 160, opened: 1, rejects: {} },
+    evaluatedKeys: { 'Mint0:1': 1 }, cooldownUntil: { Mint0: 999 } };
+  const s = normalizeState(raw, cfg);
+  assert.equal(s.version, 'pullback-volmoderat-3');
+  assert.equal(s.balanceSol, 4.95);
+  assert.equal(s.closed.length, 1);
+  assert.equal(s.counters.evaluated, 160);
+  assert.equal(s.evaluatedKeys['Mint0:1'], 1);
+  assert.equal(s.cooldownUntil.Mint0, 999);
 });
 
 ok('demo lolos dan keterangan lengkap', () => {
@@ -385,10 +407,117 @@ ok('state korup dinormalisasi, median genap benar', () => {
   assert.equal(s.counters.cycles, 3);
   assert.equal(stats(s).medianPct, -5);
 });
+
+resetRuntime();
+{
+  // Discovery union: 6 query interval/order_by, dedupe per mint,
+  // volume interval <24h bukan vol24, vol24 sah dari query 24h
+  // tetap menyaring prefilter walau mint juga muncul di query 1h.
+  _resetGmgnForTest();
+  const now = slot + 30_000;
+  const row = (mint, volume, mc = 300000) => ({ address: mint, symbol: mint, market_cap: mc,
+    price: mc / 300000000, liquidity: 50000, volume,
+    creation_timestamp: (now - 72 * 3600_000) / 1000 });
+  const seenQueries = [];
+  const fetchImpl = async (url) => {
+    const u = new URL(String(url));
+    const q = `${u.searchParams.get('interval')}/${u.searchParams.get('order_by')}/${u.searchParams.get('direction')}`;
+    seenQueries.push(q);
+    assert.equal(u.searchParams.get('limit'), '100');
+    assert.equal(u.searchParams.get('min_marketcap'), '80000');
+    assert.equal(u.searchParams.get('max_marketcap'), '650000');
+    const rows = {
+      '24h/volume/desc': [row('MintA', 80000), row('MintSepi', 10000)],
+      '6h/volume/desc': [row('MintA', 30000), row('MintB', 20000)],
+      '1h/volume/desc': [row('MintC', 5000), row('MintSepi', 9000)],
+      '24h/swaps/desc': [row('MintD', 40000), row('MintA', 80000)],
+      '24h/liquidity/desc': [row('MintE', 30000)],
+      '24h/marketcap/asc': [row('MintF', 25000, 90000), row('MintMuda', 90000)],
+    }[q] || [];
+    if (q === '24h/marketcap/asc') rows[1].creation_timestamp = (now - 3600_000) / 1000;
+    return { ok: true, status: 200, headers: { get: () => null },
+      json: async () => ({ code: 0, data: { rank: rows } }) };
+  };
+  const { candidates, meta } = await fetchRank(cfg, now,
+    { env: testEnv, fetchImpl, noPacing: true, sleep: async () => {} });
+  assert.deepEqual(seenQueries, ['24h/volume/desc', '6h/volume/desc', '1h/volume/desc',
+    '24h/swaps/desc', '24h/liquidity/desc', '24h/marketcap/asc']);
+  assert.equal(meta.requests, 6);
+  assert.equal(meta.seen, 11);
+  assert.equal(meta.unique, 8);
+  assert.equal(meta.queriesDone, 6);
+  assert.equal(meta.partial, false);
+  const mints = candidates.map(c => c.mint);
+  assert.deepEqual(new Set(mints), new Set(['MintA', 'MintB', 'MintC', 'MintD', 'MintE', 'MintF']));
+  const a = candidates.find(c => c.mint === 'MintA');
+  assert.equal(a.volume24hUsd, 80000);
+  assert.deepEqual(a.sources, ['24h/volume', '6h/volume', '24h/swaps']);
+  const c = candidates.find(x => x.mint === 'MintC');
+  assert.equal(c.volume24hUsd, null, 'volume 1h tidak boleh jadi vol24');
+  assert.equal(c.intervalVolumeUsd, 5000);
+  assert.ok(!mints.includes('MintSepi'), 'vol24 sah 10k < prefilter 15k tetap tersaring');
+  assert.ok(!mints.includes('MintMuda'), 'umur <24jam tetap tersaring');
+  n++; console.log('PASS discovery union 6 query: dedupe, vol interval bukan vol24, prefilter utuh');
+}
+{
+  // Query terakhir 429 ban: kandidat query sebelumnya tetap dipakai
+  // (partial), bukan dibuang; tidak ada request sesudah ban.
+  _resetGmgnForTest();
+  const now = slot + 30_000;
+  let calls = 0;
+  const fetchImpl = async (url) => {
+    calls++;
+    const u = new URL(String(url));
+    if (u.searchParams.get('interval') === '6h') {
+      return { ok: false, status: 429, headers: { get: () => null },
+        json: async () => ({ code: 429, error: 'RATE_LIMIT_BANNED', reset_at: Math.floor(Date.now() / 1000) + 300 }) };
+    }
+    return { ok: true, status: 200, headers: { get: () => null },
+      json: async () => ({ code: 0, data: { rank: [{ address: 'MintA', symbol: 'A',
+        market_cap: 300000, price: 0.001, liquidity: 50000, volume: 80000,
+        creation_timestamp: (now - 72 * 3600_000) / 1000 }] } }) };
+  };
+  const { candidates, meta } = await fetchRank(cfg, now,
+    { env: testEnv, fetchImpl, noPacing: true, sleep: async () => {} });
+  assert.equal(calls, 2, 'berhenti sesudah ban, query sisa tidak diminta');
+  assert.equal(meta.partial, true);
+  assert.equal(meta.queriesDone, 1);
+  assert.equal(candidates.length, 1);
+  assert.ok(meta.error.includes('sebagian'), meta.error);
+  _resetGmgnForTest();
+  n++; console.log('PASS rank union sebagian: 429 di tengah tidak membuang kandidat terkumpul');
+}
+resetRuntime();
+{
+  // Shortlist 120 semua dicek dalam satu siklus jendela entry
+  // (cap lama 30 sudah tidak mengikat).
+  const state = freshState(cfg);
+  let klineCalls = 0;
+  await runCycle(state, cfg, { now: slot + 30_000, env: testEnv,
+    fetchRank: rankOk(mkCands(120)),
+    fetchKline: async () => { klineCalls++; return { candles: mkCandles(), requests: 1 }; },
+    entryWithSellProbe: entryFail });
+  assert.equal(klineCalls, 120);
+  assert.equal(state.counters.klineChecked, 120);
+  assert.equal(state.counters.evaluated, 120);
+  assert.equal(state.counters.shortlisted, 120);
+  n++; console.log('PASS shortlist 120: semua dicek satu siklus, cap 30 tidak mengikat');
+}
+
 ok('config tidak masuk akal ditolak', () => {
   const bad = JSON.parse(JSON.stringify(cfg)); bad.play.relvolMin = 3;
   assert.throws(() => validateConfig(bad), /relvol/);
   const bad2 = JSON.parse(JSON.stringify(cfg)); bad2.discovery.cycleSec = 0;
   assert.throws(() => validateConfig(bad2), /cycleSec/);
+  const bad3 = JSON.parse(JSON.stringify(cfg)); bad3.discovery.rankLimit = 101;
+  assert.throws(() => validateConfig(bad3), /rankLimit/);
+  const bad4 = JSON.parse(JSON.stringify(cfg)); bad4.discovery.shortlistMax = 121;
+  assert.throws(() => validateConfig(bad4), /shortlistMax/);
+  const bad5 = JSON.parse(JSON.stringify(cfg)); bad5.discovery.klineChecksPerCycle = 300; bad5.discovery.shortlistMax = 300;
+  assert.throws(() => validateConfig(bad5), /budget pacing/);
+  const bad6 = JSON.parse(JSON.stringify(cfg)); bad6.discovery.gmgnPacingMs = 100;
+  assert.throws(() => validateConfig(bad6), /gmgnPacingMs/);
+  const bad7 = JSON.parse(JSON.stringify(cfg)); bad7.discovery.rankQueries = [{ interval: '3h', orderBy: 'volume' }];
+  assert.throws(() => validateConfig(bad7), /interval/);
 });
 console.log(`${n} check PASS`);

@@ -83,13 +83,17 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
     const { candidates, meta } = await fetchRankFn(cfg, now, deps);
     state.feed.rankRequests += meta.requests || 0;
     state.counters.rankSeen += meta.seen || 0;
-    if (meta.error) { state.feed.lastError = meta.error; logErr(`rank GMGN: ${meta.error}`); }
-    else if (meta.skipped) { state.feed.lastError = `rank GMGN dilewati: ${meta.skipped}${meta.cooldownSec ? ` (cooldown ${meta.cooldownSec}dtk)` : ''}`; }
+    if (meta.skipped && !candidates.length) { state.feed.lastError = `rank GMGN dilewati: ${meta.skipped}${meta.cooldownSec ? ` (cooldown ${meta.cooldownSec}dtk)` : ''}`; }
+    else if (meta.error && !candidates.length && !meta.queriesDone) { state.feed.lastError = meta.error; logErr(`rank GMGN: ${meta.error}`); }
     else {
+      // Union sebagian (query terakhir 429/cooldown) tetap dipakai:
+      // kandidat yang sudah terkumpul lebih baik daripada shortlist
+      // basi, dan errornya tetap terlihat di Mini App/log.
       shortlist = candidates;
       lastRankAt = now;
       state.counters.shortlisted = candidates.length;
-      log(`rank 24h: terlihat ${meta.seen}, shortlist ${candidates.length}`);
+      if (meta.error) { state.feed.lastError = meta.error; logErr(`rank GMGN: ${meta.error}`); }
+      log(`rank union ${meta.queriesDone ?? meta.queries ?? 1}/${meta.queries ?? 1} query: terlihat ${meta.seen} baris, unik ${meta.unique ?? candidates.length}, shortlist ${candidates.length}`);
     }
   }
   if (!inWindow) return state;
@@ -312,6 +316,7 @@ async function main() {
   const g = gmgnStatus();
   log(`startup pid=${process.pid} argv1=${process.argv[1]} pm_id=${process.env.pm_id ?? '-'} node=${process.version}`);
   log(`PAPER dipaksa, tanpa jalur live. Play pullback volume moderat: umur>=${cfg.play.minAgeHours}jam MC $100-500k pullback ${cfg.play.minPullbackPct}-${cfg.play.maxPullbackPct}% support>=${cfg.play.supportMinTouches}x trigger hijau 15m relvol ${cfg.play.relvolMin}-${cfg.play.relvolMax}x, cooldown ${cfg.play.cooldownHoursPerMint}jam sesudah sinyal basis (gagal relvol tidak dievaluasi lagi hari itu), entry open candle berikutnya maks delay ${cfg.discovery.maxEntryDelayMin}mnt, size ${cfg.trade.sizeSolPerTrade} SOL maks ${cfg.trade.maxOpenPositions}, TP +${cfg.exit.takeProfitPct}% SL ${cfg.exit.stopLossPct}% time-stop ${cfg.exit.timeStopHours}jam, expanding2j shadow`);
+  log(`discovery [Kita]: rank union ${cfg.discovery.rankQueries?.length || 1} query limit ${cfg.discovery.rankLimit}/query, shortlist maks ${cfg.discovery.shortlistMax}, kline maks ${cfg.discovery.klineChecksPerCycle}/siklus, pacing GMGN ${cfg.discovery.gmgnPacingMs}ms, siklus ${cfg.discovery.cycleSec}dtk; definisi play tetap, versi state tetap (sampel tidak reset)`);
   log(`GMGN ${g.enabled ? 'aktif' : 'MATI (' + g.reason + ')'} · Jupiter ${jupiterEnabled() ? 'key ada' : 'TANPA KEY (posisi tidak dibuka)'}`);
   log(`state ${statePath(cfg)}: dievaluasi ${state.counters.evaluated} · dibuka ${state.counters.opened} · tertutup ${state.closed.length} · posisi terbuka ${state.open.length}`);
   startMiniApp(() => state, () => { state = resetState(cfg); resetRuntime(); saveState(state, cfg); log('RESET data Mini App: sampel mulai bersih dari nol'); }, cfg, log);

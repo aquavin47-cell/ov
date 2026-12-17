@@ -46,6 +46,27 @@ export function validateConfig(cfg) {
   if (cfg.play.relvolMin >= cfg.play.relvolMax) throw new Error('config.json: relvol min wajib < relvol maks');
   if (cfg.play.minPullbackPct >= cfg.play.maxPullbackPct) throw new Error('config.json: pullback min wajib < maks');
   if (cfg.discovery.maxEntryDelayMin >= cfg.play.candleMinutes) throw new Error('config.json: maxEntryDelayMin wajib < candleMinutes');
+  // Discovery [Kita] budget kuota/jendela: limit rank maks 100 per
+  // query (dokumentasi resmi GMGN), pacing tidak boleh menembus rate
+  // bucket Free 5 unit/detik (rank bobot maks 3 -> jeda >=700ms
+  // memberi headroom), semua shortlist harus tercek dalam satu siklus,
+  // dan budget pacing nominal rank+kline wajib muat jendela entry.
+  const d = cfg.discovery;
+  if (!Array.isArray(d.rankQueries) || !d.rankQueries.length) throw new Error('config.json: discovery.rankQueries wajib array tidak kosong');
+  for (const q of d.rankQueries) {
+    if (!['1m', '5m', '1h', '6h', '24h'].includes(q?.interval)) throw new Error(`config.json: rankQueries interval tidak sah: ${q?.interval}`);
+    if (!['volume', 'swaps', 'liquidity', 'marketcap', 'holders', 'holder_count', 'price', 'change', 'change1m', 'change5m', 'change1h', 'renowned_count', 'smart_degen_count', 'creation_timestamp', 'history_highest_market_cap', 'gas_fee'].includes(q?.orderBy || 'volume')) {
+      throw new Error(`config.json: rankQueries orderBy tidak sah: ${q?.orderBy}`);
+    }
+    if (q?.direction && !['asc', 'desc'].includes(q.direction)) throw new Error(`config.json: rankQueries direction tidak sah: ${q.direction}`);
+  }
+  if (!(d.rankLimit >= 1 && d.rankLimit <= 100)) throw new Error('config.json: rankLimit wajib 1-100 (maks dokumentasi GMGN)');
+  if (d.gmgnPacingMs < 700) throw new Error('config.json: gmgnPacingMs wajib >=700 (rate bucket Free GMGN 5 unit/detik, rank bobot maks 3)');
+  if (d.shortlistMax > d.klineChecksPerCycle) throw new Error('config.json: shortlistMax wajib <= klineChecksPerCycle supaya semua shortlist tercek satu siklus');
+  const budgetMs = (d.rankQueries.length + d.klineChecksPerCycle) * d.gmgnPacingMs;
+  if (budgetMs > d.maxEntryDelayMin * 60_000) {
+    throw new Error(`config.json: budget pacing discovery ${budgetMs}ms melebihi jendela entry ${d.maxEntryDelayMin} menit`);
+  }
   return cfg;
 }
 export const CONFIG = loadConfig();
