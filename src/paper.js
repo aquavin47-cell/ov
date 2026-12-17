@@ -1,129 +1,149 @@
-// Mesin paper filter baru user. Satu posisi per mint, maks 3, size 0,05.
-// Exit: TP1 +35% jual 50% awal, TP2 +70% jual 30% awal, sisa 20%
-// trailing 20% puncak [Kita], SL -22%, time-stop 12 jam [Kita].
-// Multiple dinilai dari quote jual sisa Jupiter (proceeds executable),
-// bukan harga observasi. PnL dari proceeds quote parsial + sisa.
-import { CONFIG } from './config.js';
-
-export function freshState() {
+// Mesin paper pullback volume moderat. Exit [Backtest] TP +30% /
+// SL -15% / time-stop 24 jam, jual semua. Multiple dari quote jual
+// Jupiter (proceeds executable), bukan high/low candle. PnL dipotong
+// biaya round-trip 1% [Backtest].
+export function dayKey(ts = Date.now()) {
+  return new Date(ts).toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
+}
+export function freshState(cfg, now = Date.now()) {
   return {
-    version: 'filter-mc100k-2', balanceSol: CONFIG.paperBalanceSol,
-    paperCapitalSol: CONFIG.paperBalanceSol, realizedPnlSol: 0,
-    pnlTodaySol: 0, tradesToday: 0, signalsToday: 0, dayKey: dayKey(),
-    open: [], closed: [], signals: [], seenMints: {}, rejectCache: {},
+    version: 'pullback-volmoderat-1', balanceSol: cfg.paper.capitalSol,
+    paperCapitalSol: cfg.paper.capitalSol, realizedPnlSol: 0,
+    pnlTodaySol: 0, tradesToday: 0, dayKey: dayKey(now),
+    open: [], closed: [], signals: [],
+    evaluatedKeys: {}, cooldownUntil: {},
+    counters: {
+      cycles: 0, rankSeen: 0, shortlisted: 0, klineChecked: 0,
+      evaluated: 0, triggerPassed: 0, opened: 0, capBlocked: 0, rejects: {},
+    },
     feed: {
-      gmgn: { rankRequests: 0, klineRequests: 0, rateLimited: 0, seen: 0, lastError: null, cooldownRemainingSec: 0 },
-      jupiter: { checks: 0, ok: 0, failed: 0, lastError: null },
-      lastCycleAt: null, lastFunnel: null, lastError: null,
+      gmgnEnabled: false, gmgnReason: null, rankRequests: 0, klineRequests: 0,
+      jupiterOk: 0, jupiterFailed: 0, lastError: null, lastCycleAt: null,
     },
     lastResetAt: null,
   };
 }
-export function dayKey(ts = Date.now()) {
-  return new Date(ts).toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
+// Versi state beda = sampel definisi lama dibuang, mulai bersih dari nol.
+export function normalizeState(raw, cfg) {
+  const s = freshState(cfg);
+  if (!raw || raw.version !== s.version) return s;
+  return {
+    ...s, ...raw,
+    counters: { ...s.counters, ...(raw.counters || {}), rejects: { ...(raw.counters?.rejects || {}) } },
+    feed: { ...s.feed, ...(raw.feed || {}) },
+    evaluatedKeys: raw.evaluatedKeys || {}, cooldownUntil: raw.cooldownUntil || {},
+  };
 }
 export function rollDay(state, ts = Date.now()) {
   const k = dayKey(ts);
-  if (state.dayKey !== k) { state.dayKey = k; state.pnlTodaySol = 0; state.tradesToday = 0; state.signalsToday = 0; }
+  if (state.dayKey !== k) { state.dayKey = k; state.pnlTodaySol = 0; state.tradesToday = 0; }
 }
-export function normalizeState(raw) {
-  const s = freshState();
-  if (!raw || raw.version !== s.version) return s; // definisi lama (trenches/AZ1S): mulai bersih, reset wajib
-  return { ...s, ...raw, feed: { ...s.feed, ...(raw.feed || {}) } };
+export function countReject(state, reasons) {
+  for (const r of reasons) state.counters.rejects[r] = (state.counters.rejects[r] || 0) + 1;
 }
 let seq = 0;
-export function openPosition(state, { candidate, entryQuote, reason = null, trigger = null, now = Date.now() }) {
-  if (state.open.some(p => p.mint === candidate.mint)) return null;
-  if (state.open.length >= CONFIG.maxPositions) return null;
-  if (state.balanceSol < CONFIG.sizeSol) return null;
+export function openPosition(state, { candidate, metrics, entryQuote, roundtripLossPct = null, now = Date.now() }, cfg) {
+  if (cfg.trade.onePositionPerMint && state.open.some(p => p.mint === candidate.mint)) return null;
+  if (state.open.length >= cfg.trade.maxOpenPositions) return null;
+  const reserved = state.open.reduce((a, x) => a + (x.sizeSol || 0), 0);
+  if (state.balanceSol - reserved < cfg.trade.sizeSolPerTrade) return null;
   const pos = {
     id: `${now}-${++seq}`, mint: candidate.mint, symbol: candidate.symbol,
-    openedAt: now, sizeSol: CONFIG.sizeSol,
-    entry: {
-      marketCapUsd: candidate.marketCapUsd, liquidityUsd: candidate.liquidityUsd,
-      holderCountGmgn: candidate.holderCountGmgn,
-      top10Rate: candidate.top10Rate, devRate: candidate.devRate,
-      bundlerRate: candidate.bundlerRate, volume1hUsd: candidate.volume1hUsd,
-      createdAt: candidate.createdAt, reason, trigger,
-    },
+    openedAt: now, sizeSol: cfg.trade.sizeSolPerTrade,
+    entry: { ...candidate, metrics },
     entryQuote: {
       tokenAmount: entryQuote.tokenAmount, tokenAmountRaw: entryQuote.tokenAmountRaw,
       impliedSolPerToken: entryQuote.impliedSolPerToken, router: entryQuote.router,
+      priceImpactPct: entryQuote.priceImpactPct ?? null, decimals: entryQuote.decimals ?? null,
     },
-    remainingRaw: entryQuote.tokenAmountRaw, proceedsSol: 0, sells: [],
-    tp1Done: false, tp2Done: false, peakMultiple: 1, lastMultiple: 1,
-    exitPending: null,
+    roundtripLossPct, peakMultiple: 1, lastMultiple: 1, exitPending: null,
   };
   state.open.push(pos);
-  state.seenMints[candidate.mint] = now;
+  state.counters.opened += 1;
   return pos;
 }
-export function rawFractionOf(raw, fraction) {
-  const r = BigInt(raw);
-  if (fraction >= 0.999) return raw;
-  const v = (r * BigInt(Math.round(fraction * 1e6))) / 1_000_000n;
-  return (v > 0n ? v : 1n).toString();
-}
-export function remainingFraction(pos) {
-  return Number(BigInt(pos.remainingRaw)) / Number(BigInt(pos.entryQuote.tokenAmountRaw));
-}
-export function applySell(pos, sellRaw, proceedsSol, reason, now = Date.now()) {
-  pos.remainingRaw = (BigInt(pos.remainingRaw) - BigInt(sellRaw)).toString();
-  pos.proceedsSol += proceedsSol;
-  pos.sells.push({ at: now, reason, sellRaw, proceedsSol });
-  pos.exitPending = null;
-  if (reason === 'tp1_+35%') pos.tp1Done = true;
-  if (reason === 'tp2_+70%') pos.tp2Done = true;
-  return pos;
-}
-export function positionDone(pos) { return BigInt(pos.remainingRaw) <= 0n; }
-// Keputusan exit dari multiple quote sisa.
-// Prioritas: SL > TP bertahap > trailing sisa > time-stop.
-// Gap loncat melewati TP1 dan TP2: TP1 dulu, TP2 poll berikutnya.
-export function exitDecision(pos, multiple, now = Date.now(), cfg = CONFIG) {
+// Prioritas SL dulu seperti simulasi backtest dalam satu candle.
+export function exitDecision(pos, multiple, now = Date.now(), cfg) {
   pos.peakMultiple = Math.max(pos.peakMultiple, multiple);
   pos.lastMultiple = multiple;
-  const ageSec = (now - pos.openedAt) / 1000;
-  if (multiple <= 1 + cfg.stopLossPct / 100) return { fractionOfRemaining: 1, reason: 'stop_loss' };
-  if (!pos.tp1Done && multiple >= cfg.tp1Multiple) return { fractionOfOriginal: cfg.tp1Fraction, reason: 'tp1_+35%' };
-  if (pos.tp1Done && !pos.tp2Done && multiple >= cfg.tp2Multiple) return { fractionOfOriginal: cfg.tp2Fraction, reason: 'tp2_+70%' };
-  if (pos.tp2Done && multiple <= pos.peakMultiple * (1 - cfg.trailPct / 100)) {
-    return { fractionOfRemaining: 1, reason: 'trailing' };
-  }
-  if (ageSec >= cfg.maxHoldMin * 60) return { fractionOfRemaining: 1, reason: 'time_stop' };
+  if (multiple <= 1 + cfg.exit.stopLossPct / 100) return 'stop_loss';
+  if (multiple >= 1 + cfg.exit.takeProfitPct / 100) return 'take_profit';
+  if ((now - pos.openedAt) / 3_600_000 >= cfg.exit.timeStopHours) return 'time_stop';
   return null;
 }
-export function finalizePosition(state, pos, now = Date.now()) {
+export function finalizePosition(state, pos, proceedsSol, reason, now = Date.now(), cfg, exitQuote = null) {
   const i = state.open.indexOf(pos);
   if (i < 0) return null;
   state.open.splice(i, 1);
-  const netSol = pos.proceedsSol - pos.sizeSol * (1 + CONFIG.quoteResidualCostPct / 100);
+  const costsSol = pos.sizeSol * cfg.paper.residualCostPct / 100;
+  const netSol = proceedsSol - pos.sizeSol - costsSol;
   const rec = {
     id: pos.id, mint: pos.mint, symbol: pos.symbol, openedAt: pos.openedAt, closedAt: now,
-    sizeSol: pos.sizeSol, entry: pos.entry,
-    netPct: netSol / pos.sizeSol * 100, pnlSol: netSol, proceedsSol: pos.proceedsSol,
-    exitReason: pos.sells[pos.sells.length - 1]?.reason || null,
-    sells: pos.sells, peakMultiple: pos.peakMultiple,
-    holdSec: Math.round((now - pos.openedAt) / 1000),
+    sizeSol: pos.sizeSol, entry: pos.entry, exitReason: reason,
+    netPct: netSol / pos.sizeSol * 100, pnlSol: netSol, proceedsSol, costsSol,
+    peakMultiple: pos.peakMultiple, holdSec: Math.round((now - pos.openedAt) / 1000),
+    roundtripLossPct: pos.roundtripLossPct,
+    expanding2h: pos.entry?.metrics?.expanding2h ?? null,
+    slippage: {
+      entryPriceImpactPct: pos.entryQuote.priceImpactPct ?? null,
+      exitPriceImpactPct: exitQuote?.priceImpactPct ?? null,
+      roundtripLossPct: pos.roundtripLossPct,
+    },
   };
   state.closed.push(rec);
-  if (state.closed.length > 500) state.closed = state.closed.slice(-500);
+  if (state.closed.length > cfg.ops.maxStoredClosed) state.closed = state.closed.slice(-cfg.ops.maxStoredClosed);
   state.balanceSol += netSol;
   state.realizedPnlSol += netSol;
   rollDay(state, now);
   state.pnlTodaySol += netSol; state.tradesToday += 1;
   return rec;
 }
-export function stats(state) {
-  const rows = state.closed;
-  const n = rows.length;
+const avgOf = (vals) => {
+  const v = vals.filter(x => x != null && Number.isFinite(x));
+  return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+};
+function bucketStats(rows) {
   const pcts = rows.map(r => r.netPct).sort((a, b) => a - b);
   const wins = rows.filter(r => r.netPct > 0).length;
   return {
-    closed: n, wins, losses: n - wins,
-    wr: n ? wins / n * 100 : null,
-    expectancyPct: n ? pcts.reduce((a, b) => a + b, 0) / n : null,
-    medianPct: n ? pcts[Math.floor((n - 1) / 2)] : null,
-    withoutTop3Pct: n > 3 ? pcts.slice(0, n - 3).reduce((a, b) => a + b, 0) / (n - 3) : null,
+    closed: rows.length, wins,
+    wr: rows.length ? wins / rows.length * 100 : null,
+    expectancyPct: avgOf(pcts),
+    medianPct: rows.length ? pcts[Math.floor((rows.length - 1) / 2)] : null,
+    pnlSol: rows.reduce((a, r) => a + r.pnlSol, 0),
   };
+}
+export function stats(state) {
+  const rows = state.closed;
+  const base = bucketStats(rows);
+  const pcts = rows.map(r => r.netPct).sort((a, b) => a - b);
+  const lossRows = rows.filter(r => r.netPct <= 0);
+  const winRows = rows.filter(r => r.netPct > 0);
+  return {
+    ...base, losses: lossRows.length,
+    withoutTop3Pct: rows.length > 3 ? pcts.slice(0, rows.length - 3).reduce((a, b) => a + b, 0) / (rows.length - 3) : null,
+    realizedProfitSol: winRows.reduce((a, r) => a + r.pnlSol, 0),
+    realizedLossSol: lossRows.reduce((a, r) => a + r.pnlSol, 0),
+    largestLoss: lossRows.length ? (() => { const r = lossRows.reduce((a, b) => (b.pnlSol < a.pnlSol ? b : a)); return { symbol: r.symbol, mint: r.mint, pnlSol: r.pnlSol, netPct: r.netPct }; })() : null,
+    largestWin: winRows.length ? (() => { const r = winRows.reduce((a, b) => (b.pnlSol > a.pnlSol ? b : a)); return { symbol: r.symbol, mint: r.mint, pnlSol: r.pnlSol, netPct: r.netPct }; })() : null,
+    totalCostsSol: rows.reduce((a, r) => a + (r.costsSol || 0), 0),
+    avgCostSol: avgOf(rows.map(r => r.costsSol)),
+    slippage: {
+      avgEntryPriceImpactPct: avgOf(rows.map(r => r.slippage?.entryPriceImpactPct)),
+      avgExitPriceImpactPct: avgOf(rows.map(r => r.slippage?.exitPriceImpactPct)),
+      avgRoundtripLossPct: avgOf(rows.map(r => r.slippage?.roundtripLossPct)),
+    },
+    exitReasons: rows.reduce((a, r) => { a[r.exitReason] = (a[r.exitReason] || 0) + 1; return a; }, {}),
+    // Shadow expanding 2 jam: dibaca terpisah, bukan gerbang.
+    shadowExpanding: {
+      ya: bucketStats(rows.filter(r => r.expanding2h === true)),
+      tidak: bucketStats(rows.filter(r => r.expanding2h === false)),
+      tidakTerukur: bucketStats(rows.filter(r => r.expanding2h == null)),
+    },
+  };
+}
+export function resetState(cfg, now = Date.now()) {
+  const s = freshState(cfg, now);
+  s.lastResetAt = now;
+  return s;
 }

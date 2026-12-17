@@ -1,244 +1,264 @@
-import { readFileSync, writeFileSync, renameSync, mkdirSync, appendFileSync, existsSync, statSync } from 'node:fs';
-import { dirname } from 'node:path';
+// Pullback Volume Moderat Paper — bot baru, PAPER dipaksa, tanpa jalur
+// live/wallet/signing. Discovery GMGN rank 24h, candle 15m GMGN,
+// fill quote Jupiter. Definisi persis backtest 17 Des 2026; expanding
+// volume 2 jam label shadow. Sampel bersih mulai deploy pertama;
+// versi state beda = state lama dibuang.
+import { readFileSync, writeFileSync, mkdirSync, renameSync, existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CONFIG } from './config.js';
-import { fetchRank, fetchTrigger, filterGate, candidateReason, ageMin, gmgnStatus, gmgnStats } from './gmgn.js';
-import { jupiterQuote } from './jupiter.js';
-import { freshState, normalizeState, rollDay, openPosition, rawFractionOf, remainingFraction, applySell, exitDecision, positionDone, finalizePosition } from './paper.js';
-import { startMiniApp } from './miniapp.js';
+import { CONFIG, ROOT_DIR } from './config.js';
+import { gmgnStatus, gmgnStats, fetchRank, fetchKline } from './gmgn.js';
+import { jupiterEnabled, jupiterQuote, entryWithSellProbe } from './jupiter.js';
+import { evaluateSignal, signalReason } from './play.js';
+import {
+  freshState, normalizeState, resetState, rollDay, countReject,
+  openPosition, exitDecision, finalizePosition,
+} from './paper.js';
+import { startMiniApp, summaryText } from './miniapp.js';
 
-// Filter ov diganti semua 16 Des 2026 atas perintah user.
-// DRY RUN paper dipaksa, tanpa jalur live/wallet/private key Solana.
-// Approval buy/sell user berlaku untuk live yang tidak dibangun.
-const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const STATE_PATH = `${ROOT}/data/state.json`;
-const LOG_PATH = `${ROOT}/data/overlap.jsonl`;
-const log = (...a) => console.log(new Date().toISOString(), ...a);
-let state = freshState(); let generation = 0;
-if (existsSync(STATE_PATH)) {
+const log = (...a) => console.log(`[volmoderat] ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', hour12: false })} WIB`, ...a);
+const logErr = (...a) => console.error(`[volmoderat] ERROR ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', hour12: false })} WIB`, ...a);
+
+export function statePath(cfg = CONFIG) { return join(ROOT_DIR, cfg.ops.stateFile); }
+export function loadState(cfg = CONFIG) {
   try {
-    const raw = JSON.parse(readFileSync(STATE_PATH, 'utf8'));
-    state = normalizeState(raw);
-    if (raw.version !== state.version) log('[state] definisi play lama dibuang, sampel filter baru mulai bersih (reset setara wajib)');
-  } catch (e) {
-    try { renameSync(STATE_PATH, `${STATE_PATH}.corrupt-${Date.now()}`); } catch {}
-    log('[state] gagal baca, salinan rusak disimpan, mulai bersih:', e.message);
-  }
+    if (existsSync(statePath(cfg))) return normalizeState(JSON.parse(readFileSync(statePath(cfg), 'utf8')), cfg);
+  } catch (e) { logErr(`state tidak terbaca, mulai bersih: ${e.message}`); }
+  return freshState(cfg);
 }
-function save() {
-  try { mkdirSync(dirname(STATE_PATH), { recursive: true }); writeFileSync(`${STATE_PATH}.tmp`, JSON.stringify(state)); renameSync(`${STATE_PATH}.tmp`, STATE_PATH); }
-  catch (e) { log('[state] gagal simpan (bot lanjut):', e.message); }
+export function saveState(state, cfg = CONFIG) {
+  const path = statePath(cfg);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(`${path}.tmp`, JSON.stringify(state));
+  renameSync(`${path}.tmp`, path);
 }
-function journal(entry) {
-  try {
-    mkdirSync(dirname(LOG_PATH), { recursive: true });
-    try { if (statSync(LOG_PATH).size > 10 * 1024 * 1024) renameSync(LOG_PATH, `${LOG_PATH}.1`); } catch {}
-    appendFileSync(LOG_PATH, JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n');
-  } catch (e) { log('[jurnal] gagal tulis (bot lanjut):', e.message); }
-}
-async function quote(args) {
-  const q = await jupiterQuote(args);
-  if (!q.skipped) {
-    state.feed.jupiter.checks += 1;
-    if (q.ok) state.feed.jupiter.ok += 1;
-    else { state.feed.jupiter.failed += 1; state.feed.jupiter.lastError = q.error || q.skipped; }
-  }
-  return q;
-}
-function recordSignal(rec) {
-  rollDay(state); state.signalsToday += 1;
-  state.signals.push(rec);
-  if (state.signals.length > 300) state.signals = state.signals.slice(-300);
-  journal({ type: 'signal', ...rec });
-}
-function maybeFinalize(pos) {
-  if (!positionDone(pos)) return;
-  const rec = finalizePosition(state, pos);
-  if (rec) {
-    log(`[close] ${rec.symbol} ${rec.exitReason} net ${rec.netPct.toFixed(2)}% PnL ${rec.pnlSol.toFixed(4)} SOL hold ${rec.holdSec}dtk peak ${rec.peakMultiple.toFixed(2)}x`);
-    journal({ type: 'close', ...rec });
-  }
-}
-async function sellPosition(pos, sellRaw, reason, proceedsKnown = null) {
-  const gen = generation;
-  let proceedsSol = proceedsKnown;
-  if (proceedsSol == null) {
-    const q = await quote({ mint: pos.mint, side: 'exit', sizeSol: pos.sizeSol, tokenAmountRaw: sellRaw });
-    if (gen !== generation) return null;
-    if (!q.ok) {
-      pos.exitPending = { reason, sellRaw, error: q.error || q.skipped, attempts: (pos.exitPending?.attempts || 0) + 1, since: pos.exitPending?.since || Date.now() };
-      log(`[exit] ${pos.symbol} quote gagal (${reason}), retry poll posisi: ${q.error || q.skipped}`);
-      save(); return null;
+
+let shortlist = [];
+let lastRankAt = 0;
+let rotation = 0;
+let cycleRunning = false;
+let positionRunning = false;
+
+export async function runCycle(state, cfg = CONFIG, deps = {}) {
+  const now = deps.now ?? Date.now();
+  const fetchRankFn = deps.fetchRank || fetchRank;
+  const fetchKlineFn = deps.fetchKline || fetchKline;
+  const entryFn = deps.entryWithSellProbe || entryWithSellProbe;
+  rollDay(state, now);
+  state.counters.cycles += 1;
+  state.feed.lastCycleAt = now;
+  const status = gmgnStatus(deps.env ?? process.env, deps);
+  state.feed.gmgnEnabled = status.enabled;
+  state.feed.gmgnReason = status.reason;
+  if (!status.enabled) { state.feed.lastError = `GMGN mati: ${status.reason}`; return state; }
+  if (now - lastRankAt >= cfg.discovery.rankPollSec * 1000 || !shortlist.length) {
+    const { candidates, meta } = await fetchRankFn(cfg, now, deps);
+    lastRankAt = now;
+    state.feed.rankRequests += meta.requests;
+    state.counters.rankSeen += meta.seen;
+    if (meta.error) { state.feed.lastError = meta.error; logErr(`rank GMGN: ${meta.error}`); }
+    else if (!meta.skipped) {
+      shortlist = candidates;
+      state.counters.shortlisted = candidates.length;
+      log(`rank 24h: terlihat ${meta.seen}, shortlist ${candidates.length}`);
     }
-    proceedsSol = q.proceedsSol;
   }
-  applySell(pos, sellRaw, proceedsSol, reason);
-  log(`[exit] ${pos.symbol} ${reason} proceeds ${proceedsSol.toFixed(4)} SOL sisa raw ${pos.remainingRaw}`);
-  journal({ type: 'sell', mint: pos.mint, reason, sellRaw, proceedsSol });
-  maybeFinalize(pos); save();
-  return proceedsSol;
-}
-
-// Discovery: GMGN market rank 1h + gerbang lokal persis filter user
-// (MC $100k-1,5M, liquidity >=$50k, age >=30mnt, top10 <=32%,
-// dev <=5%, bundlers <=15%; tidak terukur = tolak), lalu trigger buy
-// user dari kline 1m GMGN: volume15m >=$6k, harga tidak turun >12%
-// dalam 10mnt, aktivitas beli masih berjalan (proksi volume terarah
-// 5mnt [Kita], lihat config). Lolos filter+trigger = usulan entry
-// paper, dibuka bila posisi belum penuh dan quote entry Jupiter sah.
-// Semua kandidat tercatat funnel; yang ditolak tidak dibuka diam-diam.
-let discovering = false;
-async function discoveryCycle() {
-  if (discovering) return;
-  discovering = true;
-  const gen = generation;
-  try {
-    const now = Date.now(); rollDay(state);
-    const { candidates, meta } = await fetchRank(now);
-    if (gen !== generation) return;
-    state.feed.gmgn = gmgnStats();
-    const funnel = { at: now, discovery: candidates.length, evaluated: 0, triggerChecked: 0, passed: 0, opened: 0, rejects: {}, gmgn: meta };
-    const signalFields = (c) => ({
-      marketCapUsd: c.marketCapUsd, liquidityUsd: c.liquidityUsd,
-      ageMin: ageMin(c, Date.now()), top10Rate: c.top10Rate,
-      devRate: c.devRate, bundlerRate: c.bundlerRate,
-      holderCountGmgn: c.holderCountGmgn, volume1hUsd: c.volume1hUsd,
-    });
-    const reject = (c, reasons, extra = {}, cacheMin = CONFIG.rejectCacheMin) => {
-      for (const r of reasons) funnel.rejects[r] = (funnel.rejects[r] || 0) + 1;
-      recordSignal({ at: Date.now(), mint: c.mint, symbol: c.symbol, opened: false, reasons, ...signalFields(c), ...extra });
-      // Cache tolak trigger lebih pendek (1 mnt) supaya trigger yang
-      // baru menyala tidak tertahan cache filter 5 menit.
-      state.rejectCache[c.mint] = Date.now() - (CONFIG.rejectCacheMin - cacheMin) * 60_000;
+  // Evaluasi hanya dalam jendela entry candle berjalan (backtest entry
+  // di open candle sesudah sinyal). Di luar jendela tidak membakar kline.
+  const candleMs = cfg.play.candleMinutes * 60_000;
+  const intoCandleMin = (now % candleMs) / 60_000;
+  if (intoCandleMin > cfg.discovery.maxEntryDelayMin) return state;
+  if (!shortlist.length) return state;
+  const cap = Math.min(cfg.discovery.klineChecksPerCycle, shortlist.length);
+  const batch = [];
+  for (let k = 0; k < cap; k++) batch.push(shortlist[(rotation + k) % shortlist.length]);
+  rotation = (rotation + cap) % shortlist.length;
+  for (const cand of batch) {
+    if (state.open.some(p => p.mint === cand.mint)) continue;
+    if ((state.cooldownUntil[cand.mint] || 0) > now) continue;
+    const candles = await fetchKlineFn(cand.mint, cfg, now, deps);
+    state.counters.klineChecked += 1;
+    state.feed.klineRequests += 1;
+    if (!candles || !candles.length) { state.feed.lastError = `kline kosong/gagal ${cand.symbol}`; continue; }
+    const result = evaluateSignal(candles, { createdAt: cand.createdAt, mcScale: cand.mcScale, now }, cfg);
+    const key = `${cand.mint}:${result.metrics.signalCandleAt}`;
+    if (state.evaluatedKeys[key]) continue;
+    state.evaluatedKeys[key] = now;
+    const keys = Object.keys(state.evaluatedKeys);
+    if (keys.length > cfg.ops.maxEvaluatedKeys) {
+      for (const k of keys.slice(0, keys.length - cfg.ops.maxEvaluatedKeys)) delete state.evaluatedKeys[k];
+    }
+    state.counters.evaluated += 1;
+    const signal = {
+      at: now, mint: cand.mint, symbol: cand.symbol, opened: false,
+      reasons: result.reasons, metrics: result.metrics,
     };
-    const sorted = [...candidates].sort((a, b) => (b.volume1hUsd || 0) - (a.volume1hUsd || 0));
-    for (const c of sorted) {
-      if (gen !== generation) return;
-      if (state.open.some(p => p.mint === c.mint) || state.seenMints[c.mint]) { funnel.rejects.sudah_pernah_entry = (funnel.rejects.sudah_pernah_entry || 0) + 1; continue; }
-      const cachedReject = state.rejectCache[c.mint];
-      if (cachedReject && Date.now() - cachedReject < CONFIG.rejectCacheMin * 60_000) { funnel.rejects.cache_tolak = (funnel.rejects.cache_tolak || 0) + 1; continue; }
-      funnel.evaluated += 1;
-      const gateReasons = filterGate(c, Date.now());
-      if (gateReasons.length) { reject(c, gateReasons); continue; }
-      if (state.open.length >= CONFIG.maxPositions) { reject(c, ['posisi_penuh'], {}, 1); continue; }
-      if (funnel.triggerChecked >= CONFIG.maxTriggerChecksPerCycle) { funnel.rejects.antre_cek_trigger = (funnel.rejects.antre_cek_trigger || 0) + 1; continue; }
-      funnel.triggerChecked += 1;
-      const trigger = await fetchTrigger(c.mint, Date.now());
-      if (gen !== generation) return;
-      state.feed.gmgn = gmgnStats();
-      if (!trigger) { reject(c, ['trigger_tidak_terukur'], {}, 1); continue; }
-      if (!trigger.ok) { reject(c, trigger.reasons, { trigger: trigger.metrics }, 1); continue; }
-      funnel.passed += 1;
-      const reason = `${candidateReason(c, Date.now())} · trigger vol15m $${Math.round(trigger.metrics.volume15mUsd)} · harga10m ${trigger.metrics.priceChange10mPct.toFixed(1)}% · aktivitas beli ${trigger.metrics.activeMin}/5 mnt hijau $${Math.round(trigger.metrics.upAmountUsd)}>=merah $${Math.round(trigger.metrics.downAmountUsd)}`;
-      const entryQuote = await quote({ mint: c.mint, side: 'entry', sizeSol: CONFIG.sizeSol });
-      if (gen !== generation) return;
-      if (!entryQuote.ok) {
-        reject(c, [entryQuote.skipped === 'tanpa_key' ? 'quote_entry_tanpa_key' : 'quote_entry_gagal']);
-        log(`[signal] ${c.symbol} lolos filter tapi TIDAK dibuka: quote entry ${entryQuote.error || entryQuote.skipped}`);
-        continue;
-      }
-      const pos = openPosition(state, { candidate: c, entryQuote, reason, trigger: trigger.metrics });
-      recordSignal({ at: Date.now(), mint: c.mint, symbol: c.symbol, opened: Boolean(pos), reasons: pos ? [] : ['gagal_buka'], reason, trigger: trigger.metrics, sizeSol: CONFIG.sizeSol, ...signalFields(c) });
-      if (pos) {
-        funnel.opened += 1;
-        log(`[open] PAPER ${pos.symbol} ${pos.mint} ${reason} size ${CONFIG.sizeSol} SOL exit TP1 +35% jual 50%, TP2 +70% jual 30%, SL ${CONFIG.stopLossPct}%`);
-        journal({ type: 'open', ...pos });
+    if (!result.ok) {
+      countReject(state, result.reasons);
+      state.signals.push(signal);
+    } else {
+      state.counters.triggerPassed += 1;
+      state.cooldownUntil[cand.mint] = now + cfg.play.cooldownHoursPerMint * 3_600_000;
+      log(`trigger lolos ${cand.symbol} ${cand.mint} · ${signalReason(result.metrics, cfg)}`);
+      if (state.open.length >= cfg.trade.maxOpenPositions) {
+        state.counters.capBlocked += 1;
+        signal.reasons = ['cap_posisi_penuh'];
+        countReject(state, signal.reasons);
+        state.signals.push(signal);
+      } else {
+        const entry = await entryFn({ mint: cand.mint, cfg, env: deps.env, fetchImpl: deps.fetchImpl, now });
+        if (!entry.ok) {
+          state.feed.jupiterFailed += 1;
+          signal.reasons = [`quote_${entry.stage}_gagal`];
+          countReject(state, signal.reasons);
+          state.feed.lastError = entry.entry?.error || entry.probe?.error || signal.reasons[0];
+          logErr(`entry ${cand.symbol} gagal: ${signal.reasons[0]} ${state.feed.lastError}`);
+          state.signals.push(signal);
+        } else {
+          state.feed.jupiterOk += 1;
+          const pos = openPosition(state, {
+            candidate: cand, metrics: result.metrics,
+            entryQuote: entry.entry, roundtripLossPct: entry.roundtripLossPct, now,
+          }, cfg);
+          if (pos) {
+            signal.opened = true; signal.reasons = [];
+            log(`DIBUKA paper ${cand.symbol} size ${cfg.trade.sizeSolPerTrade} SOL · entry delay ${result.metrics.entryDelayMin?.toFixed(1)} mnt`);
+          } else {
+            signal.reasons = ['saldo_paper_tidak_cukup'];
+            countReject(state, signal.reasons);
+          }
+          state.signals.push(signal);
+        }
       }
     }
-    state.feed.lastCycleAt = Date.now();
-    state.feed.lastFunnel = funnel;
-    state.feed.lastError = meta.error || null;
-    log(`[funnel] discovery ${funnel.discovery} dievaluasi ${funnel.evaluated} cekTrigger ${funnel.triggerChecked} lolos ${funnel.passed} dibuka ${funnel.opened} tolak ${JSON.stringify(funnel.rejects)}${meta.skipped ? ` gmgn=${meta.skipped} cooldown ${meta.cooldownSec}dtk` : ''}${meta.error ? ` error=${meta.error}` : ''}${!meta.enabled ? ` gmgn_mati=${meta.reason}` : ''}`);
-    save();
-  } catch (e) {
-    state.feed.lastError = e.message;
-    log('[discovery] gagal siklus (bot lanjut):', e.message);
-    save();
-  } finally { discovering = false; }
+    if (state.signals.length > cfg.ops.maxStoredSignals) {
+      state.signals = state.signals.slice(-cfg.ops.maxStoredSignals);
+    }
+  }
+  return state;
 }
 
-// Poll posisi: quote jual sisa tiap 10dtk untuk multiple.
-// Exit quote gagal = pending retry, tidak
-// ditutup harga karangan; no-route berulang lewat time-stop+5mnt
-// ditutup proceeds 0 berlabel (rug/no-route), bukan harga tebakan.
-let polling = false;
-async function pollPositions() {
-  if (polling || !state.open.length) return;
-  polling = true;
-  const gen = generation;
-  try {
-    for (const pos of [...state.open]) {
-      if (gen !== generation) return;
-      const q = await quote({ mint: pos.mint, side: 'exit', sizeSol: pos.sizeSol, tokenAmountRaw: pos.remainingRaw });
-      if (gen !== generation) return;
-      const ageSec = (Date.now() - pos.openedAt) / 1000;
-      if (!q.ok) {
-        const attempts = (pos.exitPending?.attempts || 0) + 1;
-        pos.exitPending = { reason: pos.exitPending?.reason || 'quote_exit_gagal', sellRaw: pos.remainingRaw, error: q.error || q.skipped, attempts, since: pos.exitPending?.since || Date.now() };
-        if (attempts >= 3 && ageSec >= (CONFIG.maxHoldMin + 5) * 60 && q.status === 400) {
-          log(`[exit] ${pos.symbol} no-route berulang lewat time-stop, tutup proceeds 0`);
-          await sellPosition(pos, pos.remainingRaw, 'no_route_proceeds_0', 0);
-        } else {
-          log(`[exit] ${pos.symbol} quote sisa gagal, retry: ${q.error || q.skipped}`);
-        }
-        continue;
-      }
-      const multiple = q.proceedsSol / (pos.sizeSol * remainingFraction(pos));
-      const decision = exitDecision(pos, multiple, Date.now());
-      if (!decision) { pos.exitPending = null; continue; }
-      const sellRaw = decision.fractionOfRemaining != null
-        ? rawFractionOf(pos.remainingRaw, decision.fractionOfRemaining)
-        : rawFractionOf(pos.entryQuote.tokenAmountRaw, Math.min(decision.fractionOfOriginal, remainingFraction(pos)));
-      // Jual seluruh sisa: pakai proceeds quote poll ini persis.
-      // Parsial TP: quote ulang jumlah persisnya di sellPosition.
-      await sellPosition(pos, sellRaw, decision.reason, sellRaw === pos.remainingRaw ? q.proceedsSol : null);
+export async function pollPositions(state, cfg = CONFIG, deps = {}) {
+  const now = deps.now ?? Date.now();
+  const quoteFn = deps.jupiterQuote || jupiterQuote;
+  for (const pos of [...state.open]) {
+    const q = await quoteFn({
+      mint: pos.mint, side: 'exit', tokenAmountRaw: pos.entryQuote.tokenAmountRaw,
+      decimals: pos.entryQuote.decimals, cfg, env: deps.env, fetchImpl: deps.fetchImpl, now,
+    });
+    if (!q.ok) {
+      state.feed.jupiterFailed += 1;
+      // Exit yang sudah terpicu tidak pernah ditutup di harga karangan:
+      // exitPending, coba lagi poll berikutnya.
+      if (pos.exitPending) pos.exitPending.error = q.error || q.skipped || 'quote gagal';
+      state.feed.lastError = `quote posisi ${pos.symbol}: ${q.error || q.skipped}`;
+      continue;
     }
-    save();
-  } finally { polling = false; }
-}
-function resetData() {
-  generation += 1;
-  const feed = state.feed;
-  state = freshState(); state.feed = feed; state.lastResetAt = Date.now();
-  save(); journal({ type: 'reset_data' });
-  log('[reset] data filter baru direset dari Mini App');
-}
-async function demo() {
-  const s = freshState();
-  const pos = openPosition(s, {
-    candidate: { mint: 'DemoMint1111111111111111111111111111111111', symbol: 'DEMO', marketCapUsd: 500000, liquidityUsd: 120000, holderCountGmgn: 900, top10Rate: 0.2, devRate: 0.01, bundlerRate: 0.05, volume1hUsd: 200000, createdAt: Date.now() - 3600_000 },
-    entryQuote: { tokenAmount: 100, tokenAmountRaw: '100000000', impliedSolPerToken: 0.0005, router: 'demo' },
-    reason: 'demo lolos filter',
-  });
-  let d = exitDecision(pos, 1.4, pos.openedAt + 60_000);
-  applySell(pos, rawFractionOf(pos.entryQuote.tokenAmountRaw, d.fractionOfOriginal), 0.035, d.reason);
-  d = exitDecision(pos, 1.8, pos.openedAt + 120_000);
-  applySell(pos, rawFractionOf(pos.entryQuote.tokenAmountRaw, d.fractionOfOriginal), 0.027, d.reason);
-  d = exitDecision(pos, 1.4, pos.openedAt + 180_000);
-  applySell(pos, pos.remainingRaw, 0.014, d.reason);
-  const rec = finalizePosition(s, pos);
-  console.log('[demo] exit', rec.exitReason, 'net', rec.netPct.toFixed(2) + '%', 'saldo', s.balanceSol.toFixed(4));
-  if (d.reason !== 'trailing' || !rec) process.exit(1);
-  console.log('[demo] PASS');
-}
-const mode = process.argv[2];
-if (mode === '--demo') await demo();
-else if (mode === '--smoke') {
-  const status = gmgnStatus();
-  console.log('[smoke] GMGN', status.enabled ? 'AKTIF' : `mati (${status.reason})`, '· Jupiter quote', CONFIG.jupiterQuoteEnabled ? 'AKTIF' : 'tanpa key');
-  if (status.enabled) {
-    const { candidates, meta } = await fetchRank(Date.now());
-    console.log('[smoke] rank discovery', candidates.length, 'meta', JSON.stringify(meta));
-    for (const c of candidates.slice(0, 5)) console.log('[smoke] kandidat', c.symbol, c.mint, 'gate', filterGate(c).join(',') || 'lolos-filter');
+    state.feed.jupiterOk += 1;
+    const multiple = q.proceedsSol / pos.sizeSol;
+    const reason = pos.exitPending?.reason || exitDecision(pos, multiple, now, cfg);
+    if (reason) {
+      const rec = finalizePosition(state, pos, q.proceedsSol, reason, now, cfg, q);
+      if (rec) log(`TUTUP ${pos.symbol} ${reason} net ${rec.netPct.toFixed(2)}% PnL ${rec.pnlSol.toFixed(4)} SOL`);
+    }
   }
-  console.log('[smoke] PASS');
-} else {
-  const gmgn = gmgnStatus();
-  log(`[overlap] PAPER dipaksa, tanpa jalur live. FILTER BARU menggantikan semua filter trenches 16 Des 2026: MC $100k-1,5M, liquidity >=$50k, age >=30mnt, top10 <=32%, dev <=5%, bundlers <=15%, trigger volume15m >=$6k + harga tidak turun >12%/10mnt + aktivitas beli berjalan, tidak terukur ditolak; entry paper ${CONFIG.sizeSol} SOL maks ${CONFIG.maxPositions}; TP1 +35% jual 50%, TP2 +70% jual 30%, sisa trailing ${CONFIG.trailPct}% [Kita], SL ${CONFIG.stopLossPct}%, time-stop ${CONFIG.maxHoldMin / 60} jam [Kita]; modal paper ${CONFIG.paperBalanceSol} SOL; RESET sampel wajib`);
-  log(gmgn.enabled ? '[gmgn] market rank 1h + kline trigger AKTIF (prefilter server + gerbang lokal + trigger volume15m/harga10m/aktivitas beli)' : `[gmgn] MATI (${gmgn.reason}): discovery tidak jalan, posisi tidak dibuka`);
-  log(CONFIG.jupiterQuoteEnabled ? '[jupiter] fill paper quote AKTIF (entry token amount, exit proceeds)' : '[jupiter] JUPITER_API_KEY kosong: posisi TIDAK dibuka tanpa quote entry');
-  startMiniApp(() => state, resetData);
-  discoveryCycle();
-  setInterval(discoveryCycle, CONFIG.discoveryPollSec * 1000);
-  setInterval(pollPositions, CONFIG.positionPollSec * 1000);
+  return state;
+}
+
+// Demo sintetis: candle dibangun memenuhi play persis, posisi dibuka dan
+// ditutup TP di memori. Tidak menyentuh state file / jaringan.
+export function demoCandles(cfg = CONFIG) {
+  const candleMs = cfg.play.candleMinutes * 60_000;
+  const t0 = Math.floor(Date.now() / candleMs) * candleMs - 130 * candleMs;
+  const candles = [];
+  for (let j = 0; j < 122; j++) {
+    let o = 74, h = 76, l = 72, c = 75, v = 1000;
+    if (j === 30) { h = 100; } // high24 di jendela 96 sebelum sinyal (i=120)
+    if (j === 80 || j === 100) { o = 62; h = 64; l = 58; c = 61; } // sentuhan support 58
+    if (j === 90) { h = 70; } // pantulan >= 58*1,08
+    if (j === 120) { o = 59; h = 61; l = 58.5; c = 60; v = 1000; } // sinyal hijau di support
+    if (j === 121) { o = 60.5; h = 62; l = 60; c = 61; v = 500; } // candle entry
+    candles.push({ t: t0 + j * candleMs, o, h, l, c, v });
+  }
+  const now = candles[121].t + 60_000;
+  return { candles, now, createdAt: candles[120].t - 48 * 3_600_000, mcScale: 5000 };
+}
+export function runDemo(cfg = CONFIG) {
+  const { candles, now, createdAt, mcScale } = demoCandles(cfg);
+  const result = evaluateSignal(candles, { createdAt, mcScale, now }, cfg);
+  const state = freshState(cfg, now);
+  state.counters.evaluated = 1;
+  let closed = null;
+  if (result.ok) {
+    state.counters.triggerPassed = 1;
+    const pos = openPosition(state, {
+      candidate: { mint: 'DemoMint1111111111111111111111111111111111', symbol: 'DEMO' },
+      metrics: result.metrics,
+      entryQuote: { tokenAmount: 1000, tokenAmountRaw: '1000000000', impliedSolPerToken: 0.00005, router: 'demo', priceImpactPct: 0.1, decimals: 6 },
+      roundtripLossPct: 0.4, now,
+    }, cfg);
+    const reason = exitDecision(pos, 1.31, now + 3_600_000, cfg);
+    closed = finalizePosition(state, pos, cfg.trade.sizeSolPerTrade * 1.31, reason, now + 3_600_000, cfg,
+      { priceImpactPct: 0.1 });
+  }
+  return { result, closed, state };
+}
+
+export function isMainModule(env = process.env, argv = process.argv) {
+  // Di bawah pm2 fork argv[1] menunjuk wrapper pm2, bukan file ini;
+  // pm_id disetel pm2. Import dari test bukan main.
+  if (env.pm_id != null && env.pm_id !== '') return true;
+  try { return argv[1] && fileURLToPath(import.meta.url) === argv[1]; } catch { return false; }
+}
+
+async function main() {
+  const cfg = CONFIG;
+  if (process.argv.includes('--demo')) {
+    const { result, closed, state } = runDemo(cfg);
+    console.log('[DEMO] mulai — state terpisah di memori, tidak menulis state file');
+    console.log('[DEMO]', JSON.stringify({ ok: result.ok, reasons: result.reasons, metrics: result.metrics }, null, 1));
+    console.log('[DEMO] tutup:', closed ? `${closed.exitReason} net ${closed.netPct.toFixed(2)}%` : 'tidak dibuka');
+    console.log(summaryText(state, cfg).split('\n').map(l => `[DEMO] ${l}`).join('\n'));
+    console.log('[DEMO] selesai');
+    if (!result.ok || !closed) process.exitCode = 1;
+    return;
+  }
+  if (process.argv.includes('--smoke')) {
+    const g = gmgnStatus();
+    console.log(`[volmoderat] smoke: GMGN ${g.enabled ? 'aktif' : 'mati (' + g.reason + ')'} · Jupiter ${jupiterEnabled() ? 'key ada' : 'tanpa key'} · Mini App port ${cfg.ops.miniappPort}`);
+    console.log('[volmoderat] smoke selesai tanpa membuka posisi');
+    return;
+  }
+  let state = loadState(cfg);
+  const g = gmgnStatus();
+  log(`startup pid=${process.pid} argv1=${process.argv[1]} pm_id=${process.env.pm_id ?? '-'} node=${process.version}`);
+  log(`PAPER dipaksa, tanpa jalur live. Play pullback volume moderat: umur>=${cfg.play.minAgeHours}jam MC $100-500k pullback ${cfg.play.minPullbackPct}-${cfg.play.maxPullbackPct}% support>=${cfg.play.supportMinTouches}x trigger hijau 15m relvol ${cfg.play.relvolMin}-${cfg.play.relvolMax}x, entry open candle berikutnya maks delay ${cfg.discovery.maxEntryDelayMin}mnt, size ${cfg.trade.sizeSolPerTrade} SOL maks ${cfg.trade.maxOpenPositions}, TP +${cfg.exit.takeProfitPct}% SL ${cfg.exit.stopLossPct}% time-stop ${cfg.exit.timeStopHours}jam, expanding2j shadow`);
+  log(`GMGN ${g.enabled ? 'aktif' : 'MATI (' + g.reason + ')'} · Jupiter ${jupiterEnabled() ? 'key ada' : 'TANPA KEY (posisi tidak dibuka)'}`);
+  log(`state ${statePath(cfg)}: dievaluasi ${state.counters.evaluated} · dibuka ${state.counters.opened} · tertutup ${state.closed.length} · posisi terbuka ${state.open.length}`);
+  startMiniApp(() => state, () => { state = resetState(cfg); saveState(state, cfg); log('RESET data Mini App: sampel mulai bersih dari nol'); }, cfg, log);
+  const tick = async () => {
+    if (cycleRunning) return;
+    cycleRunning = true;
+    try { await runCycle(state, cfg); saveState(state, cfg); }
+    catch (e) { logErr(`siklus: ${e.message}`); state.feed.lastError = e.message; }
+    finally { cycleRunning = false; }
+  };
+  const posTick = async () => {
+    if (positionRunning || !state.open.length) return;
+    positionRunning = true;
+    try { await pollPositions(state, cfg); saveState(state, cfg); }
+    catch (e) { logErr(`poll posisi: ${e.message}`); }
+    finally { positionRunning = false; }
+  };
+  await tick();
+  setInterval(tick, cfg.discovery.cycleSec * 1000);
+  setInterval(posTick, cfg.exit.positionPollSec * 1000);
+  setInterval(() => {
+    const gs = gmgnStats();
+    log(`heartbeat: siklus ${state.counters.cycles} · shortlist ${shortlist.length} · dievaluasi ${state.counters.evaluated} · trigger lolos ${state.counters.triggerPassed} · dibuka ${state.counters.opened} · posisi ${state.open.length} · tertutup ${state.closed.length} · GMGN rank ${gs.rankRequests} kline ${gs.klineRequests}${gs.cooldownRemainingSec ? ` cooldown ${gs.cooldownRemainingSec}dtk` : ''}${state.feed.lastError ? ` · error terakhir ${state.feed.lastError}` : ''}`);
+  }, cfg.ops.heartbeatSec * 1000);
+}
+process.on('unhandledRejection', (e) => logErr(`unhandledRejection: ${e?.message || e}`));
+if (isMainModule()) {
+  main().catch((e) => { logErr(`fatal: ${e.stack || e.message}`); process.exit(1); });
 }
