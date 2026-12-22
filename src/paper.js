@@ -1,25 +1,30 @@
 // State Early Signal Alpha Feed + PAPER entry [User 22 Des 2026].
 // PAPER dipaksa: quote Jupiter saja, tanpa live/wallet/signing/
-// swap transaction. State early-signal-paper-1: definisi berubah
-// dari alert-only, sampel alert lama dibuang dan tidak dicampur,
+// swap transaction. State early-signal-paper-2: definisi berubah
+// (gate Jupiter dev/top holders, organic0 maks 74, antrean paper
+// prioritas skor), sampel paper-1 dibuang dan tidak dicampur,
 // hanya cooldown GMGN dipertahankan.
-export const STATE_VERSION = 'early-signal-paper-1';
+export const STATE_VERSION = 'early-signal-paper-2';
 export function freshState(cfg) {
   return {
     version: STATE_VERSION,
     startedAt: Date.now(),
     counters: {
       cycles: 0, discoverySeen: 0, uniqueSeen: 0, shortlisted: 0,
+      shortlistedTotal: 0,
       infoChecked: 0, infoFailed: 0, infoSkippedCooldown: 0, infoCached: 0,
-      evaluated: 0, gatePassed: 0, alerts: 0, alertCooldownSkipped: 0,
+      evaluated: 0, evaluatedUnique: 0, gatePassed: 0, alerts: 0, alertCooldownSkipped: 0,
       jupiterChecked: 0, jupiterFailed: 0, jupiterNotFound: 0,
       capSkipped: 0, rejects: {}, paperOpened: 0, paperClosed: 0,
       paperSkippedCap: 0, paperSkippedOpen: 0, paperEntryFailed: 0,
-      paperExitQuoteFailed: 0,
+      paperExitQuoteFailed: 0, paperQueued: 0, paperQueueExpired: 0,
+      paperQueueDropped: 0,
     },
     alerts: [],
+    // Denominator unik sepanjang sampel, bukan per siklus.
+    seenMints: [], evaluatedMints: [],
     paper: { capitalSol: cfg.paper.capitalSol, cashSol: cfg.paper.capitalSol,
-      positions: [], orders: [] },
+      positions: [], orders: [], queue: [] },
     alertedAt: {}, // mint -> ts alert terakhir (cooldown per mint)
     feed: {
       status: 'menunggu siklus pertama', gmgnEnabled: false, gmgnReason: null,
@@ -69,7 +74,19 @@ export function normalizeState(raw, cfg) {
     if (Array.isArray(raw.paper.orders)) {
       s.paper.orders = raw.paper.orders.filter(x => x && x.mint).slice(-300);
     }
+    if (Array.isArray(raw.paper.queue)) {
+      s.paper.queue = raw.paper.queue.filter(x => x && x.alert?.mint)
+        .slice(-cfg.paper.maxQueue);
+    }
   }
+  for (const key of ['seenMints', 'evaluatedMints']) {
+    if (Array.isArray(raw[key])) {
+      s[key] = [...new Set(raw[key].filter(x => typeof x === 'string'))]
+        .slice(-cfg.ops.maxEvaluatedKeys);
+    }
+  }
+  s.counters.uniqueSeen = s.seenMints.length;
+  s.counters.evaluatedUnique = s.evaluatedMints.length;
   if (raw.alertedAt && typeof raw.alertedAt === 'object') {
     for (const [mint, ts] of Object.entries(raw.alertedAt)) {
       if (Number.isFinite(Number(ts))) s.alertedAt[mint] = Number(ts);
@@ -104,6 +121,60 @@ export function pruneAlerted(state, cfg, now = Date.now()) {
   }
 }
 
+// Denominator unik jujur: set persisten sepanjang sampel.
+export function rememberMint(state, key, mint, cfg) {
+  if (!mint || state[key].includes(mint)) return false;
+  state[key].push(mint);
+  if (state[key].length > cfg.ops.maxEvaluatedKeys) {
+    state[key].splice(0, state[key].length - cfg.ops.maxEvaluatedKeys);
+  }
+  return true;
+}
+
+// Antrean paper prioritas skor [Kita]: alert kena cap/cash/quote
+// gagal tidak hilang oleh cooldown alert; dicoba lagi tiap siklus
+// urut skor tertinggi lalu alert tertua, kedaluwarsa
+// queueExpiryMin dan maks queueMaxAttempts percobaan entry.
+export function enqueuePaper(state, alert, cfg, now, reason) {
+  if (state.paper.positions.some(x => x.mint === alert.mint)) return null;
+  const existing = state.paper.queue.find(x => x.alert.mint === alert.mint);
+  if (existing) {
+    if ((alert.score?.total ?? 0) > (existing.alert.score?.total ?? 0)) existing.alert = alert;
+    existing.reason = reason;
+    sortPaperQueue(state);
+    return existing;
+  }
+  const item = { alert, queuedAt: now, attempts: 0, nextRetryAt: now, reason };
+  state.paper.queue.push(item);
+  state.counters.paperQueued += 1;
+  sortPaperQueue(state);
+  while (state.paper.queue.length > cfg.paper.maxQueue) {
+    const dropped = state.paper.queue.pop();
+    dropped.alert.paper = { status: 'antre_dibuang', reason: 'antrean_penuh_skor_rendah' };
+    state.counters.paperQueueDropped += 1;
+  }
+  return state.paper.queue.includes(item) ? item : null;
+}
+export function sortPaperQueue(state) {
+  state.paper.queue.sort((a, b) =>
+    ((b.alert.score?.total ?? 0) - (a.alert.score?.total ?? 0))
+    || (a.queuedAt - b.queuedAt));
+}
+export function prunePaperQueue(state, cfg, now) {
+  const before = state.paper.queue.length;
+  state.paper.queue = state.paper.queue.filter(item => {
+    const expired = now - item.queuedAt > cfg.paper.queueExpiryMin * 60_000
+      || item.attempts >= cfg.paper.queueMaxAttempts;
+    if (expired) {
+      item.alert.paper = { status: 'antre_kedaluwarsa',
+        reason: item.attempts >= cfg.paper.queueMaxAttempts
+          ? 'percobaan_entry_habis' : 'antrean_kedaluwarsa' };
+      state.counters.paperQueueExpired += 1;
+    }
+    return !expired;
+  });
+  return before - state.paper.queue.length;
+}
 
 // --- Ledger paper [Kita] ---
 // Fill dari quote Jupiter: entry SOL->token (outAmount raw token),
@@ -196,8 +267,15 @@ export function paperStats(state, cfg, now = Date.now()) {
       : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2) : null;
   const without3 = rets.length > 3
     ? [...rets].sort((a, b) => b - a).slice(3) : [];
+  const staleAfterSec = cfg.discovery.cycleSec * 2;
+  const quoteAgesSec = positions.map(x => x.lastQuoteAt
+    ? Math.max(0, Math.round((now - x.lastQuoteAt) / 1000)) : null);
   return {
     capitalSol: cfg.paper.capitalSol, cashSol: state.paper.cashSol,
+    stalePositionCount: quoteAgesSec.filter(a => a == null || a > staleAfterSec).length,
+    oldestQuoteAgeSec: quoteAgesSec.length
+      ? Math.max(...quoteAgesSec.map(a => a ?? Number.MAX_SAFE_INTEGER)) : null,
+    queueCount: state.paper.queue.length,
     equitySol, openValueSol, realizedPnlSol, unrealizedPnlSol,
     totalPnlSol: equitySol - cfg.paper.capitalSol,
     pnlTodaySol: closedToday.reduce((a, o) => a + (Number(o.pnlSol) || 0), 0),

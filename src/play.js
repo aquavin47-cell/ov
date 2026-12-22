@@ -131,17 +131,42 @@ export function scoreCandidate(cand, m, jup = null) {
   if (m.freshWalletPct != null && m.freshWalletPct > 30) safety -= 2;
   if (m.creatorCreatedCount != null && m.creatorCreatedCount > 100) safety -= 3;
   if (!jup) safety -= 3;
-  else if (jup.organicScore != null) safety += clamp((jup.organicScore - 50) / 10, -5, 5);
-  else safety -= 2;
+  else {
+    // Sampah Jupiter [Kita] paper-2: dev balance/top holders di
+    // bawah ambang gate tetap penalti safety besar; absen = tidak
+    // terukur, penalti kecil, bukan bersih.
+    if (jup.devBalancePct == null) safety -= 2;
+    else safety -= clamp(jup.devBalancePct * 0.6, 0, 10);
+    if (jup.topHoldersPct == null) safety -= 2;
+    else safety -= clamp(Math.max(0, jup.topHoldersPct - 15) * 0.25, 0, 8);
+    if (jup.liquidityUsd != null && jup.liquidityUsd < 5000) safety -= 3;
+    if (jup.organicScore != null) {
+      safety += jup.organicScore === 0 ? -12
+        : clamp((jup.organicScore - 50) / 10, -8, 5);
+    } else safety -= 3;
+  }
   safety = clamp(safety, 0, 30);
   const parts = {
     momentum: Math.round(momentum), likuiditas: Math.round(likuiditas),
     holderSmart: Math.round(holderSmart), safety: Math.round(safety),
   };
-  return { total: parts.momentum + parts.likuiditas + parts.holderSmart + parts.safety, parts };
+  let total = parts.momentum + parts.likuiditas + parts.holderSmart + parts.safety;
+  // OrganicScore 0 [Kita]: tidak boleh High Conviction, total
+  // dibatasi 74 dengan memotong safety lalu momentum supaya
+  // jumlah komponen tetap sama dengan total.
+  let cappedReason = null;
+  if (jup?.organicScore === 0 && total > 74) {
+    cappedReason = 'organic_score_0_maks_74';
+    let excess = total - 74;
+    const cutSafety = Math.min(parts.safety, excess);
+    parts.safety -= cutSafety; excess -= cutSafety;
+    if (excess > 0) parts.momentum -= Math.min(parts.momentum, excess);
+    total = parts.momentum + parts.likuiditas + parts.holderSmart + parts.safety;
+  }
+  return { total, parts, cappedReason };
 }
 
-export function riskAnalysis(cand, m, score, cfg) {
+export function riskAnalysis(cand, m, score, cfg, jup = null) {
   const g = cfg.gate, flags = [];
   if (m.bundlerPct != null && m.bundlerPct > g.maxBundlerPct) flags.push(`bundler ${m.bundlerPct.toFixed(1)}%`);
   if (m.devPct != null && m.devPct > g.maxDevPct) flags.push(`dev ${m.devPct.toFixed(1)}%`);
@@ -150,6 +175,13 @@ export function riskAnalysis(cand, m, score, cfg) {
   if (m.sniperPct != null && m.sniperPct > g.maxSniperPct) flags.push(`sniper ${m.sniperPct.toFixed(1)}%`);
   if (m.insiderPct != null && m.insiderPct > g.maxInsiderPct) flags.push(`insider ${m.insiderPct.toFixed(1)}%`);
   if (m.creatorCreatedCount != null && m.creatorCreatedCount > 100) flags.push(`dev membuat ${m.creatorCreatedCount} token`);
+  if (jup?.devBalancePct != null && jup.devBalancePct > cfg.gate.maxJupiterDevPct) {
+    flags.push(`dev balance Jupiter ${jup.devBalancePct.toFixed(1)}%`);
+  }
+  if (jup?.topHoldersPct != null && jup.topHoldersPct > cfg.gate.maxJupiterTopHoldersPct) {
+    flags.push(`top holders Jupiter ${jup.topHoldersPct.toFixed(1)}%`);
+  }
+  if (jup?.organicScore === 0) flags.push('organicScore Jupiter 0');
   if (cand.isWashTrading == null) flags.push('wash tidak terukur');
   const level = score.parts.safety < 12 || flags.length >= 3 ? 'HIGH'
     : score.parts.safety >= 22 && !flags.length ? 'LOW' : 'MEDIUM';

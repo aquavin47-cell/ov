@@ -32,7 +32,7 @@ export function alertLine(a) {
     `Insider  ${yesNo(a.risk?.insider)} · Bundled  ${yesNo(a.risk?.bundled)}`,
     `Skor [Kita]: momentum ${a.score.parts.momentum}/30 · likuiditas ${a.score.parts.likuiditas}/20 · holder/smart ${a.score.parts.holderSmart}/20 · safety ${a.score.parts.safety}/30`,
     `Holder ${fmt(m.holders)} · bundler ${fmt(m.bundlerPct, 1)}% · top10 ${fmt(m.top10Pct, 1)}% · dev ${fmt(m.devPct, 1)}% · bot ${fmt(m.botDegenCount)} (${fmt(m.botDegenPct, 1)}%) · wash ${m.isWashTrading == null ? 'tidak terukur' : m.isWashTrading ? 'YA' : 'tidak'} · clusterProxy ${fmt(m.clusterProxyWallets)} wallet`,
-    `Jupiter organic ${a.jupiter ? fmt(a.jupiter.organicScore, 1) : 'tidak terindeks/tidak terukur'} · organicVol1h ${a.jupiter?.organicVolumeShare1hPct == null ? 'tidak terukur' : fmt(a.jupiter.organicVolumeShare1hPct, 1) + '%'} · organicBuyers1h ${fmt(a.jupiter?.numOrganicBuyers1h)}/${fmt(a.jupiter?.numTraders1h)}`,
+    `Jupiter organic ${a.jupiter ? fmt(a.jupiter.organicScore, 1) : 'tidak terindeks/tidak terukur'} · devBalance ${a.jupiter?.devBalancePct == null ? 'tidak terukur' : fmt(a.jupiter.devBalancePct, 1) + '%'} · topHolders ${a.jupiter?.topHoldersPct == null ? 'tidak terukur' : fmt(a.jupiter.topHoldersPct, 1) + '%'} · organicVol1h ${a.jupiter?.organicVolumeShare1hPct == null ? 'tidak terukur' : fmt(a.jupiter.organicVolumeShare1hPct, 1) + '%'} · organicBuyers1h ${a.jupiter?.numOrganicBuyers1h == null ? 'tidak terukur' : fmt(a.jupiter.numOrganicBuyers1h)} · traders1h ${a.jupiter?.numTraders1h == null ? 'tidak terukur' : fmt(a.jupiter.numTraders1h)} · netBuyers1h ${a.jupiter?.numNetBuyers1h == null ? 'tidak terukur' : fmt(a.jupiter.numNetBuyers1h)}`,
     `📜 Thesis`,
     `🟣 ${a.thesis || 'Momentum belum terkonfirmasi.'}`,
     `Hasil terukur: ${outcomeText(a)}`,
@@ -59,11 +59,11 @@ export function summaryText(state, cfg, ts = Date.now()) {
     `Early Signal Paper · ${when} WIB`,
     `Mode: PAPER · BELUM SIAP LIVE`,
     `Balance/equity: ${fmt(ps.equitySol, 4)} SOL (cash ${fmt(ps.cashSol, 4)} SOL)`,
-    `PnL total: ${sol(ps.totalPnlSol)} · hari ini: ${sol(ps.pnlTodaySol)}`,
+    `PnL total: ${sol(ps.totalPnlSol)} · realisasi hari ini: ${sol(ps.pnlTodaySol)}`,
     `Trade hari ini: dibuka ${ps.openedToday} · tertutup ${ps.closedToday}`,
-    `Posisi terbuka: ${ps.openCount}/${cfg.paper.maxPositions} · tertutup: ${ps.closedCount}`,
+    `Posisi terbuka: ${ps.openCount}/${cfg.paper.maxPositions} · tertutup: ${ps.closedCount} · antre: ${ps.queueCount} · quote basi: ${ps.stalePositionCount}`,
     `WR: ${ps.winRatePct == null ? '–' : fmt(ps.winRatePct, 1) + '%'} · expectancy: ${pct(ps.expectancyPct)}/trade`,
-    `Alert: ${c.alerts} · dievaluasi: ${c.evaluated} · siklus: ${c.cycles}`,
+    `Alert: ${c.alerts} · dievaluasi unik: ${c.evaluatedUnique} (evaluasi ${c.evaluated}) · siklus: ${c.cycles}`,
     `Status: ${f.status || '-'}`,
   ].join('\n');
 }
@@ -71,7 +71,12 @@ export function publicState(state, cfg, ts = Date.now()) {
   return {
     mode: 'PAPER', updatedAt: ts, counters: state.counters, feed: state.feed,
     paper: paperStats(state, cfg, ts),
-    positions: [...state.paper.positions].reverse(),
+    positions: [...state.paper.positions].reverse().map(x => ({ ...x,
+      quoteAgeSec: x.lastQuoteAt ? Math.max(0, Math.round((ts - x.lastQuoteAt) / 1000)) : null,
+      quoteStale: !x.lastQuoteAt || ts - x.lastQuoteAt > cfg.discovery.cycleSec * 2 * 1000 })),
+    queue: [...state.paper.queue].map(x => ({ mint: x.alert.mint,
+      symbol: x.alert.symbol, score: x.alert.score?.total ?? null,
+      queuedAt: x.queuedAt, attempts: x.attempts, reason: x.reason })),
     orders: [...state.paper.orders].slice(-100).reverse(),
     alerts: [...state.alerts].slice(-100).reverse(),
     summary: summaryText(state, cfg, ts),
@@ -138,12 +143,12 @@ function render(){if(!data)return;const c=data.counters,p=data.paper||{};
  document.getElementById('main').innerHTML='<div class="grid">'
  +card('Balance paper',f(p.equitySol,4)+' SOL','cash '+f(p.cashSol,4)+' SOL · modal '+f(p.capitalSol,4)+' SOL','',true)
  +card('PnL total',sol(p.totalPnlSol),'realisasi '+sol(p.realizedPnlSol)+' · belum '+sol(p.unrealizedPnlSol),cls(p.totalPnlSol))
- +card('PnL hari ini',sol(p.pnlTodaySol),'trade dibuka '+(p.openedToday||0)+' · tertutup '+(p.closedToday||0),cls(p.pnlTodaySol))
- +card('Posisi terbuka',(p.openCount||0)+' / 3','tertutup '+(p.closedCount||0)+' · WR '+(p.winRatePct==null?'–':f(p.winRatePct,1)+'%'))
+ +card('PnL realisasi hari ini',sol(p.pnlTodaySol),'trade dibuka '+(p.openedToday||0)+' · tertutup '+(p.closedToday||0),cls(p.pnlTodaySol))
+ +card('Posisi terbuka',(p.openCount||0)+' / 3','tertutup '+(p.closedCount||0)+' · antre '+(p.queueCount||0)+' · quote basi '+(p.stalePositionCount||0)+' · WR '+(p.winRatePct==null?'–':f(p.winRatePct,1)+'%'))
  +card('Expectancy',pct(p.expectancyPct),'median '+pct(p.medianReturnPct)+' · tanpa 3 terbaik '+pct(p.expectancyWithout3BestPct),cls(p.expectancyPct))
  +'</div><h3>Posisi terbuka</h3>'
- +((data.positions||[]).map(x=>'<div class="line"><span><b>$'+esc(x.symbol)+'</b> · skor '+(x.score??'–')+' · size '+f(x.sizeSol,4)+' SOL</span><b class="'+cls(x.lastReturnPct)+'">'+pct(x.lastReturnPct)+'</b></div>').join('')||'<div class="row note">belum ada posisi paper</div>')
- +'<h3>Status bot</h3><div class="row">siklus '+c.cycles+' · dievaluasi '+c.evaluated+' · alert '+c.alerts+' · paper dibuka '+c.paperOpened+' · tertutup '+c.paperClosed
+ +((data.positions||[]).map(x=>'<div class="line"><span><b>$'+esc(x.symbol)+'</b> · skor '+(x.score??'–')+' · size '+f(x.sizeSol,4)+' SOL'+(x.quoteStale?' · quote basi '+(x.quoteAgeSec==null?'tidak terukur':x.quoteAgeSec+'dtk'):'')+'</span><b class="'+cls(x.lastReturnPct)+'">'+pct(x.lastReturnPct)+'</b></div>').join('')||'<div class="row note">belum ada posisi paper</div>')
+ +'<h3>Status bot</h3><div class="row">siklus '+c.cycles+' · dievaluasi unik '+(c.evaluatedUnique||0)+' (evaluasi '+c.evaluated+') · alert '+c.alerts+' · paper dibuka '+c.paperOpened+' · tertutup '+c.paperClosed
  +'<br>status: '+esc(data.feed.status||'-')
  +'<br><span class="note">tolak: '+esc(Object.entries(c.rejects||{}).sort((a,b)=>b[1]-a[1]).slice(0,6).map(([k,v])=>k+'='+v).join(', ')||'-')+'</span>'
  +(data.feed.cooldownSec?'<br><span class="note">cooldown GMGN '+data.feed.cooldownSec+'dtk, nol request</span>':'')
@@ -151,10 +156,12 @@ function render(){if(!data)return;const c=data.counters,p=data.paper||{};
  +(data.feed.lastError?'<br><span class="neg">error terakhir: '+esc(data.feed.lastError)+'</span>':'')+'</div>';
  document.getElementById('alerts').innerHTML='<h3>Alpha Feed · EARLY Signal</h3>'
  +((data.alerts||[]).map(a=>{const m=a.metrics;const age=m.ageMin==null?'tidak terukur':m.ageMin<60?m.ageMin+'m':Math.floor(m.ageMin/60)+'j '+(m.ageMin%60)+'m';const yn=v=>v==null?'tidak terukur':v?'Yes':'No';
-  return '<div class="row">🟣 <b>EARLY Signal · SOL</b><br><b>$'+esc(a.symbol)+'&nbsp; '+a.score.total+'/100</b> [Kita]<br>👀 Alpha Feed · '+esc(a.conviction||'')+' · paper '+esc(a.paper&&a.paper.status||'belum dicoba')+(a.paper&&a.paper.reason?' ('+esc(a.paper.reason)+')':'')+'<br><br>🎯 First Early Catch<br>💰 MCap $'+f(m.marketCapUsd)+'<br>💵 Price '+(m.priceUsd==null?'tidak terukur':'$'+Number(m.priceUsd).toLocaleString('en-US',{maximumSignificantDigits:6}))+'<br>💧 Liquidity $'+f(m.liquidityUsd)+'<br>🕐 Detected '+new Date(a.at).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB<br>⏳ Token age '+age+'<br><br>🧠 Smart Money <span class="note">(GMGN wallet tags)</span><br>Smart wallets '+(m.smartWallets==null&&m.renownedWallets==null?'tidak terukur':f((m.smartWallets||0)+(m.renownedWallets||0)))+'<br>Buy pressure '+(m.buyPressurePct==null?'tidak terukur':f(m.buyPressurePct)+'%')+'<br>Scan volume $'+f(m.scanVolumeUsd)+' (1h)<br><br>🛡️ Risk Analysis<br>Risk '+esc(a.risk&&a.risk.level||'tidak terukur')+' · Snipers '+(a.risk&&a.risk.snipers!=null?f(a.risk.snipers):'tidak terukur')+'<br>Insider '+yn(a.risk&&a.risk.insider)+' · Bundled '+yn(a.risk&&a.risk.bundled)+'<br><span class="note">skor momentum '+a.score.parts.momentum+'/30 · likuiditas '+a.score.parts.likuiditas+'/20 · holder/smart '+a.score.parts.holderSmart+'/20 · safety '+a.score.parts.safety+'/30</span><br>holder '+f(m.holders)+' · bundler '+f(m.bundlerPct,1)+'% · top10 '+f(m.top10Pct,1)+'% · dev '+f(m.devPct,1)+'% · bot '+f(m.botDegenCount)+' ('+f(m.botDegenPct,1)+'%) · wash '+(m.isWashTrading==null?'tidak terukur':m.isWashTrading?'YA':'tidak')+'<br>Jupiter organic '+(a.jupiter?f(a.jupiter.organicScore,1):'tidak terindeks/tidak terukur')+'<br><br>📜 Thesis<br>🟣 '+esc(a.thesis||'Momentum belum terkonfirmasi.')+'<br>hasil alert: '+esc(!a.outcome||a.outcome.status==='tidak_terukur'?'tidak terukur':a.outcome.status+' '+(a.outcome.finalPct==null?'':pct(a.outcome.finalPct)))+'<br><br>CA'+caBox(a.mint)+'</div>'}).join('')
+  return '<div class="row">🟣 <b>EARLY Signal · SOL</b><br><b>$'+esc(a.symbol)+'&nbsp; '+a.score.total+'/100</b> [Kita]<br>👀 Alpha Feed · '+esc(a.conviction||'')+' · paper '+esc(a.paper&&a.paper.status||'belum dicoba')+(a.paper&&a.paper.reason?' ('+esc(a.paper.reason)+')':'')+'<br><br>🎯 First Early Catch<br>💰 MCap $'+f(m.marketCapUsd)+'<br>💵 Price '+(m.priceUsd==null?'tidak terukur':'$'+Number(m.priceUsd).toLocaleString('en-US',{maximumSignificantDigits:6}))+'<br>💧 Liquidity $'+f(m.liquidityUsd)+'<br>🕐 Detected '+new Date(a.at).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB<br>⏳ Token age '+age+'<br><br>🧠 Smart Money <span class="note">(GMGN wallet tags)</span><br>Smart wallets '+(m.smartWallets==null&&m.renownedWallets==null?'tidak terukur':f((m.smartWallets||0)+(m.renownedWallets||0)))+'<br>Buy pressure '+(m.buyPressurePct==null?'tidak terukur':f(m.buyPressurePct)+'%')+'<br>Scan volume $'+f(m.scanVolumeUsd)+' (1h)<br><br>🛡️ Risk Analysis<br>Risk '+esc(a.risk&&a.risk.level||'tidak terukur')+' · Snipers '+(a.risk&&a.risk.snipers!=null?f(a.risk.snipers):'tidak terukur')+'<br>Insider '+yn(a.risk&&a.risk.insider)+' · Bundled '+yn(a.risk&&a.risk.bundled)+'<br><span class="note">skor momentum '+a.score.parts.momentum+'/30 · likuiditas '+a.score.parts.likuiditas+'/20 · holder/smart '+a.score.parts.holderSmart+'/20 · safety '+a.score.parts.safety+'/30</span><br>holder '+f(m.holders)+' · bundler '+f(m.bundlerPct,1)+'% · top10 '+f(m.top10Pct,1)+'% · dev '+f(m.devPct,1)+'% · bot '+f(m.botDegenCount)+' ('+f(m.botDegenPct,1)+'%) · wash '+(m.isWashTrading==null?'tidak terukur':m.isWashTrading?'YA':'tidak')+'<br>Jupiter organic '+(a.jupiter?f(a.jupiter.organicScore,1):'tidak terindeks/tidak terukur')+' · devBalance '+(a.jupiter&&a.jupiter.devBalancePct!=null?f(a.jupiter.devBalancePct,1)+'%':'tidak terukur')+' · topHolders '+(a.jupiter&&a.jupiter.topHoldersPct!=null?f(a.jupiter.topHoldersPct,1)+'%':'tidak terukur')+' · organicBuyers1h '+(a.jupiter&&a.jupiter.numOrganicBuyers1h!=null?f(a.jupiter.numOrganicBuyers1h):'tidak terukur')+' · traders1h '+(a.jupiter&&a.jupiter.numTraders1h!=null?f(a.jupiter.numTraders1h):'tidak terukur')+'<br><br>📜 Thesis<br>🟣 '+esc(a.thesis||'Momentum belum terkonfirmasi.')+'<br>hasil alert: '+esc(!a.outcome||a.outcome.status==='tidak_terukur'?'tidak terukur':a.outcome.status+' '+(a.outcome.finalPct==null?'':pct(a.outcome.finalPct)))+'<br><br>CA'+caBox(a.mint)+'</div>'}).join('')
   ||'<div class="row">belum ada alert</div>');
  document.getElementById('orders').innerHTML='<h3>Posisi terbuka</h3>'
  +((data.positions||[]).map(x=>'<div class="row"><b>$'+esc(x.symbol)+'</b> · skor '+(x.score??'–')+' · '+esc(x.conviction||'')+'<br>size '+f(x.sizeSol,4)+' SOL · biaya entry '+f(x.entryFeeSol,4)+' SOL · sell-probe '+f(x.sellProbeProceedsSol,4)+' SOL<br>return sekarang <b class="'+cls(x.lastReturnPct)+'">'+pct(x.lastReturnPct)+'</b> · nilai keluar bersih '+f(x.lastNetProceedsSol,4)+' SOL<br>dibuka '+new Date(x.openedAt).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB · TP +30% · SL -20% · time-stop 24jam<br>CA'+caBox(x.mint)+'</div>').join('')||'<div class="row note">tidak ada posisi terbuka</div>')
+ +'<h3>Antrean paper (prioritas skor)</h3>'
+ +((data.queue||[]).map(q=>'<div class="line"><span><b>$'+esc(q.symbol)+'</b> · skor '+(q.score??'–')+' · percobaan '+q.attempts+'</span><span class="note">'+esc(q.reason||'')+'</span></div>').join('')||'<div class="row note">antrean kosong</div>')
  +'<h3>Order tertutup</h3>'
  +((data.orders||[]).map(o=>'<div class="row"><b>$'+esc(o.symbol)+'</b> · '+esc(o.closeReason)+' · skor '+(o.score??'–')+'<br>return <b class="'+cls(o.returnPct)+'">'+pct(o.returnPct)+'</b> · PnL <b class="'+cls(o.pnlSol)+'">'+sol(o.pnlSol)+'</b> · size '+f(o.sizeSol,4)+' SOL<br>dibuka '+new Date(o.openedAt).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' · ditutup '+new Date(o.closedAt).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB<br>CA'+caBox(o.mint)+'</div>').join('')||'<div class="row note">belum ada order tertutup</div>');
 }

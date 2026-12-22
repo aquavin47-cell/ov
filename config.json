@@ -1,5 +1,5 @@
 {
-  "_keterangan": "Early Signal Alpha Feed + PAPER entry [User 22 Des 2026]. PAPER dipaksa: tanpa live/wallet/signing/swap transaction. Skor/ambang [Kita], bukan skor proprietary Degen Hunter. Bukan rekomendasi beli.",
+  "_keterangan": "Early Signal Alpha Feed + PAPER entry definisi paper-2 [User 22 Des 2026]. PAPER dipaksa: tanpa live/wallet/signing/swap transaction. Skor/ambang [Kita], bukan skor proprietary Degen Hunter. Bukan rekomendasi beli.",
   "discovery": {
     "_budget": "[Kita] maks 3 discovery + 8 info/security = 11 request/siklus 2 menit, pacing 2,0 detik = 22 detik pacing, burst maks 30/menit, maks 330/jam rata-rata 5,5/menit. Selama cooldown 429 nol request.",
     "_keterangan": "[Kita] tiap 2 menit: 1x trenches (new/near/completed) + rank 5m volume + rank 1h volume, dedupe per mint, prioritas shortlist volume absolut. Info+security maks 4 kandidat/siklus rotasi identitas, cache 5 menit/mint.",
@@ -42,11 +42,11 @@
     "minSwaps5m": 5,
     "minVolume1hUsd": 2500,
     "minVolume5mUsd": 250,
-    "_jupiter": "[Kita] Jupiter hanya gerbang fatal: isSus dan mint/freeze authority aktif tolak. Tidak terindeks/organic rendah tidak menolak, menurunkan skor/label unmeasured. Organic share/buyers label.",
+    "_jupiter": "[Kita] paper-2: Jupiter isSus/authority aktif/devBalancePercentage>10%/topHoldersPercentage>60% menolak. Field audit absen=tidak terukur penalti skor. OrganicScore 0 penalti safety besar dan total maks 74 (tidak High Conviction). Organic share/buyers label; numOrganicBuyers kondisional.",
     "minOrganicScore": 0,
     "maxJupiterTopHoldersPct": 60,
     "maxJupiterDevPct": 10,
-    "minJupiterLiquidityUsd": 0,
+    "minJupiterLiquidityUsd": 3000,
     "_gmgn_cluster_wash_bot": "[Kita] GMGN wash=true gerbang fatal. Bot/entrapment/rat/fresh/dev serial/bundler/dev/top10/sniper/insider adalah penalti skor + risk flag, bukan gerbang sendiri. Cluster resmi tidak ada: proxy wallet ditampilkan.",
     "maxBotDegenPct": 70,
     "maxEntrapmentPct": 60,
@@ -68,7 +68,7 @@
     "outcomeSlPct": -20
   },
   "paper": {
-    "_keterangan": "[Kita] Alert lolos skor>=45 jadi sinyal paper. Modal 1 SOL, size 0,05 SOL, maks 3 posisi, satu posisi/mint. Entry hanya bila quote Jupiter SOL->token dan sell-probe token->SOL berhasil dan hasil probe kotor >=70% size. TP +30% / SL -20% dari return bersih, time-stop 24 jam, dicek tiap siklus 2 menit dari quote exit Jupiter. Biaya model 1% per sisi di luar fee pool/slippage yang sudah di quote; total biaya model 2% round-trip. Quote gagal = tidak entry / posisi tetap terbuka pending retry, harga tidak dikarang.",
+    "_keterangan": "[Kita] Alert lolos skor>=45 jadi sinyal paper/antrean. Modal 1 SOL, size 0,05 SOL, maks 3 posisi, satu posisi/mint. Entry quote+sell-probe >=70% size. TP +30% SL -20% time-stop 24 jam return bersih, biaya model 1%/sisi. Quote exit gagal=posisi pending retry dan staleness ditampilkan.",
     "capitalSol": 1,
     "sizeSol": 0.05,
     "maxPositions": 3,
@@ -78,6 +78,12 @@
     "feePctPerSide": 1,
     "slippageBps": 300,
     "minSellProbeReturnPct": 70,
-    "_budget": "[Kita] Quote Jupiter: maks 3 exit/siklus + maks 2 per alert baru yang dicoba entry (entry+sell-probe), berurutan dalam siklus 2 menit; ditambah 1 batch Tokens/siklus. 429 = cooldown, nol request Jupiter selama cooldown."
+    "_budget": "[Kita] Quote Jupiter: maks 3 exit/siklus + maks 2 percobaan entry/siklus (masing-masing entry+sell-probe=2 quote) berurutan; ditambah 1 batch Tokens/siklus. Total maks 8 request Jupiter/siklus 2 menit. 429=cooldown, nol request selama cooldown.",
+    "maxQueue": 20,
+    "queueExpiryMin": 30,
+    "queueMaxAttempts": 5,
+    "queueRetrySec": 120,
+    "maxEntryAttemptsPerCycle": 2,
+    "_antrean": "[Kita] Alert kena cap/cash/quote gagal masuk antrean prioritas skor tertinggi lalu tertua, maks 20, kedaluwarsa 30 menit, maks 5 percobaan entry, retry tiap >=120 detik, maks 2 percobaan entry/siklus."
   }
 }

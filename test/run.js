@@ -3,9 +3,9 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { CONFIG } from '../src/config.js';
 import { parseInfoSecurity, gateReasons, scoreCandidate, buyPressurePct, riskAnalysis, thesisText, convictionLabel } from '../src/play.js';
 import { parseDiscoveryRow, fetchDiscovery, fetchInfoSecurity, gmgnStatus, _resetGmgnForTest, cooldownMsFor, isRateBanned } from '../src/gmgn.js';
-import { freshState, normalizeState, resetState, openPaperPosition, markPaperPosition, paperStats, paperEntryCheck } from '../src/paper.js';
+import { freshState, normalizeState, resetState, openPaperPosition, markPaperPosition, paperStats, paperEntryCheck, rememberMint, enqueuePaper, prunePaperQueue } from '../src/paper.js';
 import { summaryText, publicState, MINIAPP_PAGE, alertLine } from '../src/miniapp.js';
-import { rotate, isMainEntry, tryPaperEntry, monitorPaper } from '../src/index.js';
+import { rotate, isMainEntry, tryPaperEntry, monitorPaper, processPaperQueue } from '../src/index.js';
 import { parseJupiterToken, jupiterGateReasons, fetchJupiterTokens, fetchJupiterQuote, parseJupiterQuote, SOL_MINT, _resetJupiterForTest } from '../src/jupiter.js';
 import { newOutcome, openOutcomeMints, updateOutcome, closeStaleOutcomes, outcomeStats } from '../src/outcome.js';
 
@@ -92,10 +92,10 @@ t('parse baris discovery trenches/rank', () => {
   assert.equal(c.sources[0], 'trenches/new_creation');
   assert.equal(parseDiscoveryRow({}, 'x'), null);
 });
-t('state alert lama dibuang ke early-signal-paper-1, reset pertahankan cooldown', () => {
+t('state paper-1 dibuang ke early-signal-paper-2, reset pertahankan cooldown', () => {
   const s = normalizeState({ version: 'early-signal-1', counters: { cycles: 99, alerts: 0 },
     alerts: [], gmgnCooldownUntil: NOW + 600_000, gmgnCooldownReason: 'RATE_LIMIT_BANNED' }, CONFIG);
-  assert.equal(s.version, 'early-signal-paper-1');
+  assert.equal(s.version, 'early-signal-paper-2');
   assert.equal(s.counters.cycles, 0);
   assert.equal(s.paper.cashSol, CONFIG.paper.capitalSol);
   assert.equal(s.paper.positions.length, 0);
@@ -126,7 +126,9 @@ t('miniapp PAPER sub menu Utama/Alert/Orders + fallback salin HTTP', () => {
   assert.match(MINIAPP_PAGE, /showTab\('alert'\)/);
   assert.match(MINIAPP_PAGE, /showTab\('orders'\)/);
   assert.match(MINIAPP_PAGE, /Balance paper/);
-  assert.match(MINIAPP_PAGE, /PnL hari ini/);
+  assert.match(MINIAPP_PAGE, /PnL realisasi hari ini/);
+  assert.match(MINIAPP_PAGE, /Antrean paper/);
+  assert.match(MINIAPP_PAGE, /quote basi/);
   assert.match(MINIAPP_PAGE, /Alpha Feed/);
   assert.match(MINIAPP_PAGE, /execCommand\('copy'\)/);
   assert.match(MINIAPP_PAGE, /Salin CA/);
@@ -140,9 +142,9 @@ t('miniapp PAPER sub menu Utama/Alert/Orders + fallback salin HTTP', () => {
   const sum = summaryText(s, CONFIG);
   assert.match(sum, /Mode: PAPER · BELUM SIAP LIVE/);
   assert.match(sum, /Balance\/equity:/);
-  assert.match(sum, /PnL total:.*hari ini:/);
+  assert.match(sum, /PnL total:.*realisasi hari ini:/);
   assert.match(sum, /WR:.*expectancy:/);
-  assert.match(sum, /Alert:.*dievaluasi:.*siklus:/);
+  assert.match(sum, /Alert:.*dievaluasi unik:.*evaluasi.*siklus:/);
   assert.doesNotMatch(sum, /Definisi|Denominator|Tolak terbanyak|Bukan rekomendasi/);
   assert.ok(sum.split('\n').length <= 9);
   const m = parseInfoSecurity(info, sec);
@@ -261,9 +263,14 @@ t('jupiter parse format resmi + gerbang sampah', () => {
   assert.deepEqual(jupiterGateReasons(j, CONFIG), []); // isVerified false bukan tolak
   assert.deepEqual(jupiterGateReasons(null, CONFIG), []); // tidak terindeks label/penalti, bukan fatal
   const sus = parseJupiterToken({ id: 'MintB', organicScore: 10, liquidity: 1000,
-    audit: { isSus: true, mintAuthorityDisabled: false, topHoldersPercentage: 55 } });
+    audit: { isSus: true, mintAuthorityDisabled: false, topHoldersPercentage: 55,
+      devBalancePercentage: 82.4 } });
   const r = jupiterGateReasons(sus, CONFIG);
-  for (const k of ['jupiter_is_sus', 'jupiter_mint_authority_aktif']) assert.ok(r.includes(k), k);
+  for (const k of ['jupiter_is_sus', 'jupiter_mint_authority_aktif',
+    'jupiter_dev_balance_besar', 'jupiter_likuiditas_rendah']) assert.ok(r.includes(k), k);
+  const topHeavy = parseJupiterToken({ id: 'MintTop', organicScore: 80, liquidity: 50000,
+    audit: { topHoldersPercentage: 61, devBalancePercentage: 1 } });
+  assert.ok(jupiterGateReasons(topHeavy, CONFIG).includes('jupiter_top_holders_besar'));
   assert.ok(!r.includes('jupiter_organic_rendah'));
 });
 await ta('jupiter batch 1 request banyak mint, keyless tanpa header key', async () => {
@@ -316,19 +323,28 @@ t('gmgn cluster/wash/bot/dev field nyata + wash fatal, sisanya risk', () => {
   assert.equal(clean.clusterProxyWallets, 27);
   assert.ok(!gateReasons(cand, clean, CONFIG, NOW).includes('gmgn_wash_trading'));
 });
-t('jupiter organic share + buyers label, organicScore penalti skor', () => {
+t('jupiter organic share + buyers kondisional, organicScore0 maks 74', () => {
+  // Format nyata: stats1h.numOrganicBuyers ada di sebagian respons
+  // (SOL) dan absen di token lain (NVDA 22 Des 2026).
   const j = parseJupiterToken({ id: 'MintC', organicScore: 40, liquidity: 20000, audit: {},
     stats1h: { buyVolume: 10000, sellVolume: 10000, buyOrganicVolume: 100,
-      sellOrganicVolume: 100, numTraders: 500, numOrganicBuyers: 3 } });
+      sellOrganicVolume: 100, numTraders: 608, numNetBuyers: 120,
+      numBuys: 900, numSells: 700 } });
   assert.equal(j.organicVolumeShare1hPct, 1);
-  assert.equal(j.numOrganicBuyers1h, 3); // tetap terbaca sebagai label
+  assert.equal(j.numOrganicBuyers1h, null); // absen = tidak terukur, bukan 0/rasio
+  assert.equal(j.numTraders1h, 608);
+  assert.equal(j.numNetBuyers1h, 120);
   assert.deepEqual(jupiterGateReasons(j, CONFIG), []); // share/buyers tidak menolak
   const lowScore = parseJupiterToken({ id: 'MintLow', organicScore: 24.9, liquidity: 20000, audit: {},
     stats1h: { buyVolume: 10000, sellVolume: 10000, buyOrganicVolume: 9000,
-      sellOrganicVolume: 9000, numTraders: 500, numOrganicBuyers: 300 } });
+      sellOrganicVolume: 9000, numTraders: 500 } });
   assert.deepEqual(jupiterGateReasons(lowScore, CONFIG), []);
   assert.ok(scoreCandidate(cand, parseInfoSecurity(info, sec), lowScore).total
     < scoreCandidate(cand, parseInfoSecurity(info, sec), { organicScore: 90 }).total);
+  const zeroOrganic = scoreCandidate(cand, parseInfoSecurity(info, sec),
+    { organicScore: 0, devBalancePct: 0, topHoldersPct: 10, liquidityUsd: 50000 });
+  assert.ok(zeroOrganic.total <= 74, `organic0 skor ${zeroOrganic.total}`);
+  assert.notEqual(convictionLabel(zeroOrganic.total), 'High Conviction');
   const noStats = parseJupiterToken({ id: 'MintD', organicScore: 40, liquidity: 20000, audit: {} });
   assert.equal(noStats.organicVolumeShare1hPct, null); // unmeasured
   assert.deepEqual(jupiterGateReasons(noStats, CONFIG), []);
@@ -370,7 +386,7 @@ t('hasil alert: mint berjalan masuk batch, basi ditutup jujur', () => {
   assert.equal(a.outcome.status, 'selesai_24h');
   assert.equal(a.outcome.staleClose, true);
   const old = normalizeState({ version: 'early-signal-1', alerts: [{ mint: 'MintOld', at: NOW }], gmgnCooldownUntil: NOW + 600000 }, CONFIG);
-  assert.equal(old.version, 'early-signal-paper-1');
+  assert.equal(old.version, 'early-signal-paper-2');
   assert.equal(old.alerts.length, 0); // sampel lama dibuang total
 });
 
@@ -443,8 +459,71 @@ await ta('jupiter quote format resmi + entry/monitor paper via quote', async () 
   // quote gagal: tidak entry, tidak dikarang
   const fail = await tryPaperEntry(s, { mint: 'MintFail', symbol: 'F', score: { total: 70 }, metrics: {} },
     CONFIG, { env: {}, fetchImpl: async () => jsonRes({ error: 'no route' }, 400) }, NOW);
-  assert.equal(fail.status, 'gagal');
+  assert.equal(fail.status, 'antre_retry');
   assert.equal(s.paper.positions.length, 0);
+  _resetJupiterForTest();
+});
+
+t('denominator unik persisten + staleness quote posisi', () => {
+  const s = freshState(CONFIG);
+  assert.equal(rememberMint(s, 'seenMints', 'MintA', CONFIG), true);
+  assert.equal(rememberMint(s, 'seenMints', 'MintA', CONFIG), false);
+  assert.equal(s.seenMints.length, 1);
+  const alert = { mint: 'MintStale', symbol: 'STALE', score: { total: 60 }, metrics: {} };
+  const opened = openPaperPosition(s, alert, { outAmount: '1000' },
+    { outAmount: '49000000' }, CONFIG, NOW);
+  const ps = paperStats(s, CONFIG, NOW + (CONFIG.discovery.cycleSec * 2 + 60) * 1000);
+  assert.equal(ps.stalePositionCount, 1);
+  assert.ok(ps.oldestQuoteAgeSec > CONFIG.discovery.cycleSec * 2);
+  const pub = publicState(s, CONFIG, NOW + (CONFIG.discovery.cycleSec * 2 + 60) * 1000);
+  assert.equal(pub.positions[0].quoteStale, true);
+});
+await ta('antrean paper prioritas skor + retry quote gagal + kedaluwarsa', async () => {
+  _resetJupiterForTest();
+  const s = freshState(CONFIG);
+  const low = { mint: 'MintLowQ', symbol: 'LOW', score: { total: 50 }, metrics: {} };
+  const high = { mint: 'MintHighQ', symbol: 'HIGH', score: { total: 80 }, metrics: {} };
+  enqueuePaper(s, low, CONFIG, NOW, 'cap_posisi');
+  enqueuePaper(s, high, CONFIG, NOW + 1000, 'cap_posisi');
+  assert.deepEqual(s.paper.queue.map(x => x.alert.mint), ['MintHighQ', 'MintLowQ']);
+  const fetchImpl = async (url) => {
+    const u = new URL(String(url));
+    if (u.searchParams.get('inputMint') === SOL_MINT) {
+      return jsonRes({ inputMint: SOL_MINT, outputMint: u.searchParams.get('outputMint'),
+        inAmount: '50000000', outAmount: '1000000000' });
+    }
+    return jsonRes({ inputMint: u.searchParams.get('inputMint'), outputMint: SOL_MINT,
+      inAmount: '1000000000', outAmount: '49000000' });
+  };
+  const budget = { attempts: 0 };
+  const opened = await processPaperQueue(s, CONFIG, { env: {}, fetchImpl }, NOW + 2000,
+    () => true, budget);
+  assert.equal(opened, 2); // maks 2 percobaan entry/siklus, urut skor
+  assert.deepEqual(s.paper.positions.map(x => x.mint), ['MintHighQ', 'MintLowQ']);
+  // Quote gagal: tetap antre retry, bukan hilang/cooldown alert.
+  const failAlert = { mint: 'MintRetry', symbol: 'RETRY', score: { total: 70 }, metrics: {} };
+  enqueuePaper(s, failAlert, CONFIG, NOW + 3000, 'alert_baru');
+  await processPaperQueue(s, CONFIG,
+    { env: {}, fetchImpl: async () => jsonRes({ error: 'no route' }, 400) },
+    NOW + 4000, () => true, { attempts: 0 });
+  assert.equal(s.paper.queue.length, 1);
+  assert.equal(s.paper.queue[0].attempts, 1);
+  assert.equal(failAlert.paper.status, 'antre_retry');
+  assert.equal(prunePaperQueue(s, CONFIG,
+    NOW + (CONFIG.paper.queueExpiryMin + 1) * 60_000), 1);
+  assert.equal(failAlert.paper.status, 'antre_kedaluwarsa');
+  _resetJupiterForTest();
+});
+await ta('race reset: quote selesai sesudah reset tidak mutasi', async () => {
+  _resetJupiterForTest();
+  const s = freshState(CONFIG);
+  const alert = { mint: 'MintRace', symbol: 'RACE', score: { total: 70 }, metrics: {} };
+  const r = await tryPaperEntry(s, alert, CONFIG, { env: {},
+    fetchImpl: async () => jsonRes({ inputMint: SOL_MINT, outputMint: 'MintRace',
+      inAmount: '50000000', outAmount: '1000000000' }) }, NOW, () => false);
+  assert.equal(r.status, 'dibatalkan_reset');
+  assert.equal(s.paper.positions.length, 0);
+  assert.equal(s.paper.cashSol, CONFIG.paper.capitalSol);
   _resetJupiterForTest();
 });
 

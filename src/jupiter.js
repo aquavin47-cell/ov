@@ -47,19 +47,37 @@ export function parseJupiterToken(row) {
     buyOrganicVolume1hUsd: num(row.stats1h?.buyOrganicVolume),
     sellOrganicVolume1hUsd: num(row.stats1h?.sellOrganicVolume),
     numTraders1h: num(row.stats1h?.numTraders),
+    // stats1h.numOrganicBuyers field nyata tapi kondisional:
+    // terverifikasi ada pada respons SOL, absen pada NVDA
+    // 22 Des 2026. Absen = null/tidak terukur, bukan 0.
     numOrganicBuyers1h: num(row.stats1h?.numOrganicBuyers),
+    numNetBuyers1h: num(row.stats1h?.numNetBuyers),
+    numBuys1h: num(row.stats1h?.numBuys),
+    numSells1h: num(row.stats1h?.numSells),
   };
 }
 
-// Gerbang fatal Jupiter [Kita]: isSus dan authority aktif saja.
-// Tidak terindeks/organic rendah/top holders/dev/likuiditas tidak
-// menolak sendiri; masuk skor safety dan label kartu.
+// Gerbang Jupiter [Kita] definisi paper-2: isSus, authority aktif,
+// devBalancePercentage > maxJupiterDevPct, dan
+// topHoldersPercentage > maxJupiterTopHoldersPct menolak. Field
+// audit kondisional: absen = tidak terukur (penalti skor/label),
+// bukan bersih. Tidak terindeks tidak menolak sendiri.
 export function jupiterGateReasons(jup, cfg) {
   if (!jup) return [];
   const r = [];
   if (jup.isSus === true) r.push('jupiter_is_sus');
   if (jup.mintAuthorityDisabled === false) r.push('jupiter_mint_authority_aktif');
   if (jup.freezeAuthorityDisabled === false) r.push('jupiter_freeze_authority_aktif');
+  if (jup.devBalancePct != null && jup.devBalancePct > cfg.gate.maxJupiterDevPct) {
+    r.push('jupiter_dev_balance_besar');
+  }
+  if (jup.topHoldersPct != null && jup.topHoldersPct > cfg.gate.maxJupiterTopHoldersPct) {
+    r.push('jupiter_top_holders_besar');
+  }
+  if (jup.liquidityUsd != null && cfg.gate.minJupiterLiquidityUsd > 0
+    && jup.liquidityUsd < cfg.gate.minJupiterLiquidityUsd) {
+    r.push('jupiter_likuiditas_rendah');
+  }
   return r;
 }
 

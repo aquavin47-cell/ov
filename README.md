@@ -2,8 +2,8 @@
 
 Bot early token Solana gaya format Degen Hunter dengan paper
 entry, atas perintah user 22 Des 2026. State baru
-`early-signal-paper-1`, sampel bersih dari nol; sampel alert-only
-lama dibuang dan tidak dicampur, hanya cooldown GMGN
+`early-signal-paper-2`, sampel bersih dari nol; sampel paper-1
+dibuang dan tidak dicampur, hanya cooldown GMGN
 dipertahankan. **PAPER dipaksa, BELUM SIAP LIVE**: tanpa live,
 wallet, signing, atau swap transaction. Bukan rekomendasi beli.
 Skor dan semua ambang **[Kita]**, bukan skor proprietary atau
@@ -22,11 +22,16 @@ label smart money Degen Hunter.
   vol1h ≥$2.500, swaps1h ≥30, buy dan sell volume 5m >0.
 - Gerbang fatal: honeypot/can_not_sell/blacklist,
   mint/freeze belum renounced atau security tidak terukur,
-  GMGN wash trading, Jupiter `isSus`, mint/freeze authority aktif.
-- Sampah non-fatal (bundler/dev/top10/bot/sniper/insider/
-  entrapment/fresh/dev serial/organic rendah/Jupiter tidak
-  terindeks) tidak menolak sendiri: penalti skor safety +
-  risk flag + thesis. Field absen = tidak terukur.
+  GMGN wash trading, Jupiter `isSus`, mint/freeze authority
+  aktif, Jupiter `devBalancePercentage` >10%,
+  `topHoldersPercentage` >60%, likuiditas Jupiter <$3K.
+- Sampah non-fatal lain (bundler/dev/top10/bot/sniper/insider/
+  entrapment/fresh/dev serial/Jupiter tidak terindeks) penalti
+  skor safety + risk flag + thesis. Field audit absen = tidak
+  terukur, bukan bersih. `organicScore` 0 penalti safety besar
+  dan total skor maks 74, tidak boleh High Conviction.
+  `stats1h.numOrganicBuyers` kondisional: absen tampil tidak
+  terukur, terpisah dari `numTraders`/`numNetBuyers`.
 - Skor **[Kita]** 100 = momentum 30 + likuiditas 20 +
   holder/smart 20 + safety 30. Alert skor ≥45, cooldown
   6 jam/mint. Label: Watch 45–59, Moderate 60–74,
@@ -34,7 +39,11 @@ label smart money Degen Hunter.
 
 ## Definisi paper [Kita]
 
-- Alert lolos jadi sinyal paper. Modal **1 SOL**, size
+- Alert lolos jadi sinyal/antrean paper prioritas skor
+  tertinggi lalu tertua. Kena cap/cash/quote gagal tetap antre
+  maks 20, kedaluwarsa 30 menit, maks 5 percobaan entry,
+  retry ≥120 detik, maks 2 percobaan entry/siklus. Modal
+  **1 SOL**, size
   **0,05 SOL**, maks **3 posisi**, satu posisi per mint.
 - Entry hanya bila quote Jupiter SOL→token dan sell-probe
   token→SOL berhasil, dan hasil sell-probe kotor ≥70% size.
@@ -44,8 +53,11 @@ label smart money Degen Hunter.
   return bersih quote exit. Harga gap dicatat apa adanya.
 - Biaya model **1% per sisi** (2% round-trip) di luar fee
   pool/slippage yang sudah termasuk di quote.
-- Quote entry gagal = tidak entry. Quote exit gagal = posisi
-  tetap terbuka pending retry. Harga/PnL tidak dikarang.
+- Quote entry gagal = antre retry. Quote exit gagal = posisi
+  tetap terbuka pending retry, umur quote/staleness tampil di
+  Mini App. Harga/PnL tidak dikarang. Denominator discovery/
+  dievaluasi unik dihitung persisten sepanjang sampel, terpisah
+  dari jumlah evaluasi berulang.
 - Hasil alert tetap diukur terpisah dari PnL paper: MC Jupiter
   saat alert, TP +30% / SL −20% dalam 24 jam, kotor.
 
@@ -68,7 +80,7 @@ tombol live.
 Kuota GMGN: maks 3 discovery + 8 info/security = **11 request/
 siklus 2 menit**, pacing 2,0 detik, maks 330/jam. Jupiter:
 1 request batch Tokens/siklus (30/jam) + quote paper berurutan
-maks 3 exit/siklus dan 2 per alert baru yang dicoba entry.
+maks 3 exit/siklus dan 2 percobaan entry/siklus (4 quote).
 `RATE_LIMIT_BANNED` GMGN tidak pernah di-retry: reset resmi
 dihormati, tanpa reset cooldown minimum 10 menit, cooldown
 persisten, nol request selama cooldown. Jupiter 429 juga
@@ -85,4 +97,4 @@ pm2 stop narasi && cd ~/obicle-paper && git pull && npm test && pm2 restart nara
 
 `.env` lama berisi `GMGN_API_KEY`; `JUPITER_API_KEY` untuk
 quote paper dan Tokens v2. Sampel mulai bersih dari nol
-(state `early-signal-paper-1`).
+(state `early-signal-paper-2`).

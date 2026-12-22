@@ -7,7 +7,7 @@ import { CONFIG, ROOT_DIR } from './config.js';
 import { gmgnStatus, gmgnStats, fetchDiscovery, fetchInfoSecurity, restoreGmgnCooldown } from './gmgn.js';
 import { parseInfoSecurity, gateReasons, scoreCandidate, buyPressurePct, riskAnalysis, thesisText, convictionLabel } from './play.js';
 import { jupiterStatus, jupiterStats, fetchJupiterTokens, jupiterGateReasons, fetchJupiterQuote, SOL_MINT } from './jupiter.js';
-import { freshState, normalizeState, resetState, countReject, pruneAlerted, STATE_VERSION, paperEntryCheck, openPaperPosition, markPaperPosition, paperStats } from './paper.js';
+import { freshState, normalizeState, resetState, countReject, pruneAlerted, STATE_VERSION, paperEntryCheck, openPaperPosition, markPaperPosition, paperStats, rememberMint, enqueuePaper, sortPaperQueue, prunePaperQueue } from './paper.js';
 import { startMiniApp, alertLine } from './miniapp.js';
 import { newOutcome, openOutcomeMints, updateOutcome, closeStaleOutcomes } from './outcome.js';
 
@@ -51,13 +51,16 @@ export function rotate(candidates, afterMint) {
 // Monitor posisi paper dulu tiap siklus, walau GMGN cooldown:
 // exit tidak boleh menunggu discovery. Quote gagal = posisi tetap
 // terbuka pending retry, PnL tidak dikarang.
-export async function monitorPaper(state, cfg, opts, now) {
+export async function monitorPaper(state, cfg, opts, now, isCurrent = () => true) {
   let closed = 0;
   for (const pos of [...state.paper.positions]) {
+    if (!isCurrent()) return closed;
     const r = await fetchJupiterQuote({ inputMint: pos.mint, outputMint: SOL_MINT,
       amountRaw: pos.tokenAmountRaw }, cfg, opts);
+    if (!isCurrent()) return closed; // reset saat quote jalan: jangan mutasi state baru
     if (!r.quote) {
       pos.exitQuoteFailures = (pos.exitQuoteFailures || 0) + 1;
+      pos.lastQuoteErrorAt = now;
       state.counters.paperExitQuoteFailed += 1;
       state.feed.lastNotice = `quote exit paper ${pos.symbol} gagal, posisi tetap terbuka: ${r.error}`;
       continue;
@@ -70,33 +73,35 @@ export async function monitorPaper(state, cfg, opts, now) {
   }
   return closed;
 }
-export async function tryPaperEntry(state, alert, cfg, opts, now) {
+export async function tryPaperEntry(state, alert, cfg, opts, now, isCurrent = () => true) {
   const blocked = paperEntryCheck(state, alert.mint, cfg);
   if (blocked) {
     if (blocked === 'cap_posisi' || blocked === 'cash_kurang') state.counters.paperSkippedCap += 1;
     else state.counters.paperSkippedOpen += 1;
-    alert.paper = { status: 'dilewati', reason: blocked };
+    alert.paper = { status: 'antre', reason: blocked };
     return alert.paper;
   }
   const amountRaw = String(Math.round(cfg.paper.sizeSol * 1e9));
   const entry = await fetchJupiterQuote({ inputMint: SOL_MINT,
     outputMint: alert.mint, amountRaw }, cfg, opts);
+  if (!isCurrent()) return { status: 'dibatalkan_reset' };
   if (!entry.quote) {
     state.counters.paperEntryFailed += 1;
-    alert.paper = { status: 'gagal', reason: `quote entry: ${entry.error}` };
+    alert.paper = { status: 'antre_retry', reason: `quote entry: ${entry.error}` };
     return alert.paper;
   }
   const probe = await fetchJupiterQuote({ inputMint: alert.mint,
     outputMint: SOL_MINT, amountRaw: entry.quote.outAmount }, cfg, opts);
+  if (!isCurrent()) return { status: 'dibatalkan_reset' };
   if (!probe.quote) {
     state.counters.paperEntryFailed += 1;
-    alert.paper = { status: 'gagal', reason: `sell-probe: ${probe.error}` };
+    alert.paper = { status: 'antre_retry', reason: `sell-probe: ${probe.error}` };
     return alert.paper;
   }
   const r = openPaperPosition(state, alert, entry.quote, probe.quote, cfg, now);
   if (!r.opened) {
     state.counters.paperEntryFailed += 1;
-    alert.paper = { status: 'gagal', reason: r.reason };
+    alert.paper = { status: 'antre_retry', reason: r.reason };
     return alert.paper;
   }
   alert.paper = { status: 'dibuka', positionId: r.position.id,
@@ -104,23 +109,69 @@ export async function tryPaperEntry(state, alert, cfg, opts, now) {
   log(`PAPER OPEN ${alert.symbol} size=${r.position.sizeSol} SOL skor=${alert.score.total} probe=${r.position.sellProbeProceedsSol.toFixed(4)} SOL`);
   return alert.paper;
 }
+// Antrean paper prioritas skor [Kita]. budget.attempts membatasi
+// percobaan entry ber-quote per siklus; cap/cash tidak membakar
+// quote dan menghentikan proses antrean siklus ini.
+export async function processPaperQueue(state, cfg, opts, now, isCurrent = () => true, budget = { attempts: 0 }) {
+  prunePaperQueue(state, cfg, now);
+  sortPaperQueue(state);
+  let opened = 0;
+  for (const item of [...state.paper.queue]) {
+    if (!isCurrent()) break;
+    if (budget.attempts >= cfg.paper.maxEntryAttemptsPerCycle) break;
+    if (item.nextRetryAt > now) continue;
+    const blocked = paperEntryCheck(state, item.alert.mint, cfg);
+    if (blocked === 'sudah_ada_posisi') {
+      state.paper.queue = state.paper.queue.filter(x => x !== item);
+      item.alert.paper = { status: 'dilewati', reason: blocked };
+      continue;
+    }
+    if (blocked) {
+      item.reason = blocked;
+      item.alert.paper = { status: 'antre', reason: blocked };
+      break; // cap/cash berlaku untuk semua antrean size sama
+    }
+    budget.attempts += 1;
+    item.attempts += 1;
+    const r = await tryPaperEntry(state, item.alert, cfg, opts, now, isCurrent);
+    if (!isCurrent() || r.status === 'dibatalkan_reset') break;
+    if (r.status === 'dibuka') {
+      state.paper.queue = state.paper.queue.filter(x => x !== item);
+      opened += 1;
+    } else {
+      item.reason = r.reason;
+      item.nextRetryAt = now + cfg.paper.queueRetrySec * 1000;
+      item.alert.paper = { status: 'antre_retry', reason: r.reason,
+        attempts: item.attempts };
+    }
+  }
+  prunePaperQueue(state, cfg, now);
+  return opened;
+}
 
 export async function runCycle(state, cfg = CONFIG, opts = {}) {
   if (cycleRunning) return { skipped: 'siklus_masih_jalan' };
   cycleRunning = true;
   const gen = generation;
+  const isCurrent = () => gen === generation;
+  const entryBudget = { attempts: 0 };
   const now = opts.now ?? Date.now();
   const c = state.counters, f = state.feed;
   try {
     c.cycles += 1;
-    await monitorPaper(state, cfg, opts, now);
-    if (gen !== generation) return { skipped: 'reset' };
+    await monitorPaper(state, cfg, opts, now, isCurrent);
+    if (!isCurrent()) return { skipped: 'reset' };
+    await processPaperQueue(state, cfg, opts, now, isCurrent, entryBudget);
+    if (!isCurrent()) return { skipped: 'reset' };
     const status = gmgnStatus(opts.env ?? process.env, opts);
     f.gmgnEnabled = status.enabled; f.gmgnReason = status.reason;
     const { candidates, meta } = await fetchDiscovery(cfg, now, opts);
-    if (gen !== generation) return { skipped: 'reset' };
-    c.discoverySeen += meta.seen; c.uniqueSeen += meta.unique;
+    if (!isCurrent()) return { skipped: 'reset' };
+    c.discoverySeen += meta.seen;
+    for (const cand of candidates) rememberMint(state, 'seenMints', cand.mint, cfg);
+    c.uniqueSeen = state.seenMints.length;
     c.shortlisted = candidates.length;
+    c.shortlistedTotal += candidates.length;
     f.lastCycleAt = Date.now();
     if (meta.cooldownUntil) {
       state.gmgnCooldownUntil = Math.max(state.gmgnCooldownUntil || 0, meta.cooldownUntil);
@@ -150,7 +201,7 @@ export async function runCycle(state, cfg = CONFIG, opts = {}) {
     const outcomeMints = openOutcomeMints(state.alerts, cfg, now, new Set(batchMints))
       .slice(0, Math.max(0, 100 - batchMints.length));
     const jupRes = await fetchJupiterTokens([...batchMints, ...outcomeMints], cfg, opts);
-    if (gen !== generation) return { skipped: 'reset' };
+    if (!isCurrent()) return { skipped: 'reset' };
     if (jupRes.error) {
       c.jupiterFailed += 1;
       f.status = `filter Jupiter gagal, siklus tanpa alert: ${jupRes.error}`;
@@ -167,7 +218,7 @@ export async function runCycle(state, cfg = CONFIG, opts = {}) {
     c.jupiterNotFound += batch.filter(x => !jupRes.byMint.has(x.mint)).length;
     let alertsNow = 0;
     for (const cand of batch) {
-      if (gen !== generation) return { skipped: 'reset' };
+      if (!isCurrent()) return { skipped: 'reset' };
       rotationAfterMint = cand.mint;
       const cached = infoCache.get(cand.mint);
       let info, sec;
@@ -176,7 +227,7 @@ export async function runCycle(state, cfg = CONFIG, opts = {}) {
         c.infoCached += 1;
       } else {
         const res = await fetchInfoSecurity(cand.mint, cfg, opts);
-        if (gen !== generation) return { skipped: 'reset' };
+        if (!isCurrent()) return { skipped: 'reset' };
         if (res.cooldownUntil) {
           state.gmgnCooldownUntil = Math.max(state.gmgnCooldownUntil || 0, res.cooldownUntil);
           state.gmgnCooldownReason = res.cooldownReason || state.gmgnCooldownReason;
@@ -202,9 +253,11 @@ export async function runCycle(state, cfg = CONFIG, opts = {}) {
       const reasons = [...gateReasons(cand, metrics, cfg, now),
         ...jupiterGateReasons(jup, cfg)];
       c.evaluated += 1;
+      rememberMint(state, 'evaluatedMints', cand.mint, cfg);
+      c.evaluatedUnique = state.evaluatedMints.length;
       if (reasons.length) { countReject(state, reasons); continue; }
       const score = scoreCandidate(cand, metrics, jup);
-      const risk = riskAnalysis(cand, metrics, score, cfg);
+      const risk = riskAnalysis(cand, metrics, score, cfg, jup);
       if (score.total < cfg.gate.minScore) { countReject(state, ['skor_rendah']); continue; }
       c.gatePassed += 1;
       const lastAlert = state.alertedAt[cand.mint] || 0;
@@ -244,22 +297,27 @@ export async function runCycle(state, cfg = CONFIG, opts = {}) {
       }
       state.alertedAt[cand.mint] = now;
       c.alerts += 1; alertsNow += 1;
-      await tryPaperEntry(state, alert, cfg, opts, now);
+      enqueuePaper(state, alert, cfg, now, 'alert_baru');
       log(`ALERT ${alertLine(alert)}`);
     }
+    if (!isCurrent()) return { skipped: 'reset' };
+    await processPaperQueue(state, cfg, opts, now, isCurrent, entryBudget);
+    if (!isCurrent()) return { skipped: 'reset' };
     pruneAlerted(state, cfg, now);
-    f.status = `siklus selesai: shortlist ${candidates.length}, dievaluasi ${c.evaluated}, alert ${c.alerts}`;
+    f.status = `siklus selesai: shortlist siklus ini ${candidates.length}, dievaluasi unik ${c.evaluatedUnique} (evaluasi ${c.evaluated}), alert ${c.alerts}, antre paper ${state.paper.queue.length}`;
     if (!meta.partial) f.lastError = null;
     return { alertsNow, meta };
   } finally {
+    if (gen === generation) {
     const gs = gmgnStats();
     f.discoveryRequests = gs.discoveryRequests; f.infoRequests = gs.infoRequests;
     f.securityRequests = gs.securityRequests; f.rateLimited = gs.rateLimited;
     const js = jupiterStats();
     f.jupiterRequests = js.requests; f.jupiterQuoteRequests = js.quoteRequests; f.jupiterCooldownSec = js.cooldownRemainingSec;
     f.cooldownSec = gs.cooldownRemainingSec; f.cooldownReason = gs.cooldownReason;
-    cycleRunning = false;
     if (!opts.noSave) { try { saveState(state, cfg); } catch (e) { logErr(`simpan state gagal: ${e.message}`); } }
+    }
+    cycleRunning = false;
   }
 }
 
@@ -275,11 +333,11 @@ async function main() {
   log(`startup pid=${process.pid} node=${process.version}`);
   log(`EARLY Signal Alpha Feed + PAPER dipaksa: alert lolos jadi sinyal paper, tanpa live/wallet/signing/swap transaction. Skor [Kita], bukan skor proprietary pihak lain. BELUM SIAP LIVE.`);
   log(`paper [Kita]: modal ${cfg.paper.capitalSol} SOL, size ${cfg.paper.sizeSol} SOL, maks ${cfg.paper.maxPositions} posisi, TP +${cfg.paper.tpPct}% SL ${cfg.paper.slPct}% time-stop ${cfg.paper.timeStopHours}jam, biaya model ${cfg.paper.feePctPerSide}%/sisi di luar quote, entry quote+sell-probe Jupiter`);
-  log(`discovery [Kita]: trenches limit ${cfg.discovery.trenchesLimit} + rank ${cfg.discovery.rankQueries.map(q => q.interval).join('/')} limit ${cfg.discovery.rankLimit}, info maks ${cfg.discovery.infoChecksPerCycle}/siklus, pacing GMGN ${cfg.discovery.gmgnPacingMs}ms, siklus ${cfg.discovery.cycleSec}dtk; versi state ${STATE_VERSION} (definisi paper 22 Des 2026, sampel alert lama dibuang, bersih dari nol)`);
-  { const ps = paperStats(state, cfg); log(`state ${statePath(cfg)}: siklus ${state.counters.cycles} · dievaluasi ${state.counters.evaluated} · alert ${state.counters.alerts} · paper equity ${ps.equitySol.toFixed(4)} SOL · posisi ${ps.openCount} · tertutup ${ps.closedCount}`); }
+  log(`discovery [Kita]: trenches limit ${cfg.discovery.trenchesLimit} + rank ${cfg.discovery.rankQueries.map(q => q.interval).join('/')} limit ${cfg.discovery.rankLimit}, info maks ${cfg.discovery.infoChecksPerCycle}/siklus, pacing GMGN ${cfg.discovery.gmgnPacingMs}ms, siklus ${cfg.discovery.cycleSec}dtk; versi state ${STATE_VERSION} (definisi paper-2 22 Des 2026, sampel paper-1 dibuang, bersih dari nol)`);
+  { const ps = paperStats(state, cfg); log(`state ${statePath(cfg)}: siklus ${state.counters.cycles} · dievaluasi unik ${state.counters.evaluatedUnique} (evaluasi ${state.counters.evaluated}) · alert ${state.counters.alerts} · paper equity ${ps.equitySol.toFixed(4)} SOL · posisi ${ps.openCount} · tertutup ${ps.closedCount}`); }
   log(`GMGN ${status.enabled ? 'aktif (key ada, terbukti sesudah request pertama berhasil)' : 'mati (' + status.reason + ')'}`);
   const jupStatus = jupiterStatus();
-  log(`Jupiter Tokens v2: ${jupStatus.keyPresent ? 'key ada (terbukti sesudah request pertama berhasil), free 1 req/detik' : 'keyless 0,5 req/detik'}; bot 1 request batch Tokens/siklus + quote paper berurutan, gerbang fatal isSus/authority aktif`);
+  log(`Jupiter Tokens v2: ${jupStatus.keyPresent ? 'key ada (terbukti sesudah request pertama berhasil), free 1 req/detik' : 'keyless 0,5 req/detik'}; bot 1 request batch Tokens/siklus + quote paper berurutan, gerbang isSus/authority aktif/dev balance>10%/top holders>60%/likuiditas Jupiter<$3K`);
   if (demo) {
     // Demo offline: kandidat early low-cap volume hidup harus jadi
     // kartu skor>=45 + paper TP. Tanpa request GMGN/Jupiter.
@@ -340,7 +398,7 @@ async function main() {
   setInterval(tick, cfg.discovery.cycleSec * 1000);
   setInterval(() => {
     const c = state.counters, f = state.feed;
-    { const ps = paperStats(state, cfg); log(`heartbeat: siklus ${c.cycles} · shortlist ${c.shortlisted} · dievaluasi ${c.evaluated} · alert ${c.alerts} · paper equity ${ps.equitySol.toFixed(4)} SOL pnlHariIni ${ps.pnlTodaySol.toFixed(4)} posisi ${ps.openCount}/${cfg.paper.maxPositions} tertutup ${ps.closedCount} · status ${f.status}${f.cooldownSec ? ` · cooldown ${f.cooldownSec}dtk` : ''}`); }
+    { const ps = paperStats(state, cfg); log(`heartbeat: siklus ${c.cycles} · shortlist ${c.shortlisted} · dievaluasi unik ${c.evaluatedUnique} (evaluasi ${c.evaluated}) · alert ${c.alerts} · paper equity ${ps.equitySol.toFixed(4)} SOL pnlRealisasiHariIni ${ps.pnlTodaySol.toFixed(4)} posisi ${ps.openCount}/${cfg.paper.maxPositions} tertutup ${ps.closedCount} · status ${f.status}${f.cooldownSec ? ` · cooldown ${f.cooldownSec}dtk` : ''}`); }
   }, cfg.ops.heartbeatSec * 1000);
 }
 
