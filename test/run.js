@@ -137,8 +137,14 @@ t('miniapp PAPER sub menu Utama/Alert/Orders + fallback salin HTTP', () => {
   assert.match(MINIAPP_PAGE, /CA tersalin/);
   assert.match(MINIAPP_PAGE, /tekan lama lalu Salin/);
   const s = freshState(CONFIG);
-  assert.match(summaryText(s, CONFIG), /PAPER dipaksa, BELUM SIAP LIVE/);
-  assert.match(summaryText(s, CONFIG), /Definisi paper \[Kita\]/);
+  const sum = summaryText(s, CONFIG);
+  assert.match(sum, /Mode: PAPER · BELUM SIAP LIVE/);
+  assert.match(sum, /Balance\/equity:/);
+  assert.match(sum, /PnL total:.*hari ini:/);
+  assert.match(sum, /WR:.*expectancy:/);
+  assert.match(sum, /Alert:.*dievaluasi:.*siklus:/);
+  assert.doesNotMatch(sum, /Definisi|Denominator|Tolak terbanyak|Bukan rekomendasi/);
+  assert.ok(sum.split('\n').length <= 9);
   const m = parseInfoSecurity(info, sec);
   const score = scoreCandidate(cand, m, { organicScore: 62 });
   const risk = riskAnalysis(cand, m, score, CONFIG);

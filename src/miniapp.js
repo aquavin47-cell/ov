@@ -3,7 +3,6 @@ import { createServer } from 'node:http';
 // tombol live. Utama ringkas, Alert dan Orders sub menu terpisah.
 // Keterangan/CA siap salin fallback HTTP (textarea + execCommand,
 // refresh dijeda saat salin manual).
-import { outcomeStats } from './outcome.js';
 import { paperStats } from './paper.js';
 const fmt = (n, d = 0) => n == null || !Number.isFinite(Number(n)) ? '–'
   : Number(n).toLocaleString('id-ID', { maximumFractionDigits: d, minimumFractionDigits: d });
@@ -53,30 +52,20 @@ export function outcomeText(a) {
 export function summaryText(state, cfg, ts = Date.now()) {
   const c = state.counters, f = state.feed;
   const when = new Date(ts).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  const rejects = Object.entries(c.rejects || {}).sort((a, b) => b[1] - a[1]).slice(0, 10)
-    .map(([k, v]) => `${k}=${v}`).join(', ');
-  const os = outcomeStats(state.alerts, cfg);
   const ps = paperStats(state, cfg, ts);
   const sol = (v) => (v == null ? '–' : (v >= 0 ? '+' : '') + fmt(v, 4) + ' SOL');
   const pct = (v) => v == null ? '–' : (v >= 0 ? '+' : '') + fmt(v, 1) + '%';
-  const lines = [
-    `Early Signal Alpha Feed — ${when} WIB · PAPER dipaksa, BELUM SIAP LIVE, tanpa live/wallet/signing/swap`,
-    `Paper [Kita]: modal ${fmt(ps.capitalSol, 4)} SOL · equity ${fmt(ps.equitySol, 4)} SOL · cash ${fmt(ps.cashSol, 4)} SOL · PnL total ${sol(ps.totalPnlSol)} (realisasi ${sol(ps.realizedPnlSol)}, belum realisasi ${sol(ps.unrealizedPnlSol)}) · PnL hari ini ${sol(ps.pnlTodaySol)} · trade hari ini dibuka ${ps.openedToday}/tertutup ${ps.closedToday} · posisi ${ps.openCount}/${cfg.paper.maxPositions} · tertutup ${ps.closedCount} · WR ${ps.winRatePct == null ? '–' : fmt(ps.winRatePct, 1) + '%'} · expectancy ${pct(ps.expectancyPct)}/trade · median ${pct(ps.medianReturnPct)} · tanpa 3 terbaik ${pct(ps.expectancyWithout3BestPct)}`,
-    `Definisi paper [Kita]: alert skor>=${cfg.gate.minScore} jadi sinyal, size ${cfg.paper.sizeSol} SOL maks ${cfg.paper.maxPositions}, entry quote Jupiter + sell-probe >=${cfg.paper.minSellProbeReturnPct}% size, TP +${cfg.paper.tpPct}% SL ${cfg.paper.slPct}% time-stop ${cfg.paper.timeStopHours}jam dari quote exit tiap siklus, biaya model ${cfg.paper.feePctPerSide}%/sisi di luar fee pool/slippage quote. Quote gagal = tidak entry/posisi pending retry.`,
-    ...(state.paper.positions.length ? [`Posisi paper terbuka:\n${state.paper.positions.map(x => `- ${x.symbol} skor ${x.score ?? '–'} size ${fmt(x.sizeSol, 4)} SOL return ${pct(x.lastReturnPct)} CA ${x.mint}`).join('\n')}`] : ['Posisi paper terbuka: tidak ada']),
-    ...(state.paper.orders.length ? [`Order paper tertutup terakhir:\n${[...state.paper.orders].slice(-10).reverse().map(o => `- ${o.symbol} ${o.closeReason} return ${pct(o.returnPct)} PnL ${sol(o.pnlSol)} CA ${o.mint}`).join('\n')}`] : ['Order paper tertutup: belum ada']),
-    `Hasil alert [Kita, kotor sebelum biaya, snapshot siklus, horizon ${cfg.ops.outcomeHorizonHours}jam]: tersimpan ${os.total} · berjalan ${os.berjalan} · selesai ${os.resolved} (TP +${cfg.ops.outcomeTpPct}% dulu ${os.tp}, SL ${cfg.ops.outcomeSlPct}% dulu ${os.sl}, selesai 24jam ${os.selesai}, tutup basi ${os.staleClose}) · tidak terukur ${os.tidakTerukur} · expectancy kotor ${pct(os.expectancyGrossPct)}/alert selesai · median ${pct(os.medianFinalPct)}`,
-    `Denominator: siklus ${c.cycles} · discovery terlihat ${c.discoverySeen} · unik ${c.uniqueSeen} · shortlist ${c.shortlisted} · info dicek ${c.infoChecked} (gagal ${c.infoFailed}, cache ${c.infoCached}, dilewati cooldown ${c.infoSkippedCooldown}) · Jupiter dicek ${c.jupiterChecked || 0} (gagal ${c.jupiterFailed || 0}, tidak terindeks ${c.jupiterNotFound || 0}) · dievaluasi ${c.evaluated} · gerbang lolos ${c.gatePassed} · alert ${c.alerts} · alert tertahan cooldown ${c.alertCooldownSkipped} · terlewat cap ${c.capSkipped}`,
+  return [
+    `Early Signal Paper · ${when} WIB`,
+    `Mode: PAPER · BELUM SIAP LIVE`,
+    `Balance/equity: ${fmt(ps.equitySol, 4)} SOL (cash ${fmt(ps.cashSol, 4)} SOL)`,
+    `PnL total: ${sol(ps.totalPnlSol)} · hari ini: ${sol(ps.pnlTodaySol)}`,
+    `Trade hari ini: dibuka ${ps.openedToday} · tertutup ${ps.closedToday}`,
+    `Posisi terbuka: ${ps.openCount}/${cfg.paper.maxPositions} · tertutup: ${ps.closedCount}`,
+    `WR: ${ps.winRatePct == null ? '–' : fmt(ps.winRatePct, 1) + '%'} · expectancy: ${pct(ps.expectancyPct)}/trade`,
+    `Alert: ${c.alerts} · dievaluasi: ${c.evaluated} · siklus: ${c.cycles}`,
     `Status: ${f.status || '-'}`,
-    `Tolak terbanyak: ${rejects || '-'}`,
-    `Feed: GMGN ${f.gmgnEnabled ? 'aktif' : 'mati (' + (f.gmgnReason || '-') + ')'} · discovery ${f.discoveryRequests} request · info ${f.infoRequests} · security ${f.securityRequests} · 429 ${f.rateLimited}${f.cooldownSec ? ` · cooldown ${f.cooldownSec}dtk (${f.cooldownReason || '-'})` : ''} · Jupiter ${f.jupiterRequests || 0} request batch (${f.jupiterKeyPresent ? 'key ada' : 'keyless'})${f.jupiterCooldownSec ? ` cooldown ${f.jupiterCooldownSec}dtk` : ''}${f.lastError ? ` · error terakhir ${f.lastError}` : ''}${f.lastNotice ? ` · catatan ${f.lastNotice}` : ''}`,
-    `Definisi baru [Kita] mengganti total bot narasi: early band umur ${cfg.gate.minAgeMin}mnt-${cfg.gate.maxAgeHours}jam, MC $${fmt(cfg.gate.minMarketCapUsd)}-$${fmt(cfg.gate.maxMarketCapUsd)}, likuiditas>=$${fmt(cfg.gate.minLiquidityUsd)}, holder>=${cfg.gate.minHolders}, volume hidup vol5m>=$${fmt(cfg.gate.minVolume5mUsd)} swaps5m>=${cfg.gate.minSwaps5m} vol1h>=$${fmt(cfg.gate.minVolume1hUsd)} swaps1h>=${cfg.gate.minSwaps1h} buy+sell>0; gerbang fatal honeypot/can_not_sell/blacklist/wash/mint-freeze belum renounced/Jupiter isSus/authority aktif; sampah non-fatal penalti skor+risk flag; skor [Kita] momentum30+likuiditas20+holder/smart20+safety30, alert skor>=${cfg.gate.minScore}, semua skor masuk paper bila cap/cash/quote lolos. Bukan skor proprietary/label smart money Degen Hunter.`,
-    ...(state.alerts.length
-      ? [`Alert terakhir:\n${[...state.alerts].slice(-10).reverse().map(alertLine).join('\n')}`]
-      : ['Alert terakhir: belum ada']),
-    'Bukan rekomendasi beli. Paper bukan bukti siap live; tidak ada wallet, signing, atau swap transaction di bot ini.',
-  ];
-  return lines.join('\n');
+  ].join('\n');
 }
 export function publicState(state, cfg, ts = Date.now()) {
   return {
