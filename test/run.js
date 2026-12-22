@@ -122,6 +122,13 @@ t('miniapp EARLY Signal WATCH ONLY + fallback salin HTTP', () => {
   assert.match(MINIAPP_PAGE, /WATCH ONLY/);
   assert.match(MINIAPP_PAGE, /Alpha Feed/);
   assert.match(MINIAPP_PAGE, /execCommand\('copy'\)/);
+  assert.match(MINIAPP_PAGE, /Salin CA/);
+  assert.match(MINIAPP_PAGE, /class="caText"/);
+  assert.match(MINIAPP_PAGE, /user-select:text/);
+  assert.match(MINIAPP_PAGE, /function pauseRefresh/);
+  assert.match(MINIAPP_PAGE, /if\(refreshPaused\|\|copyManual\)return/);
+  assert.match(MINIAPP_PAGE, /CA tersalin/);
+  assert.match(MINIAPP_PAGE, /tekan lama lalu Salin/);
   const s = freshState(CONFIG);
   assert.match(summaryText(s, CONFIG), /WATCH ONLY ALERT SAJA tanpa entry\/posisi/);
   const m = parseInfoSecurity(info, sec);

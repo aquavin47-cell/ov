@@ -89,7 +89,7 @@ button{background:#1d2739;color:#e8edf5;border:0;border-radius:99px;padding:8px 
 pre{white-space:pre-wrap;background:#141b29;padding:14px;border-radius:14px}
 .row{background:#141b29;border-radius:12px;padding:10px 14px;margin:8px 0;font-size:14px;word-break:break-all}
 .note{color:#93a4bd}.neg{color:#f87171}input{background:#141b29;color:#fff;border:1px solid #334155;border-radius:8px;padding:8px}
-a{color:#93c5fd}</style>
+a{color:#93c5fd}.caWrap{margin-top:6px}.caText{width:100%;box-sizing:border-box;background:#0b0f17;color:#e8edf5;border:1px solid #334155;border-radius:10px;padding:10px;font-size:16px;line-height:1.4;word-break:break-all;user-select:text;-webkit-user-select:text;resize:none}.copyCaBtn{margin-top:8px;min-height:44px;font-size:15px}.caMsg{margin-left:8px;font-size:14px}</style>
 </head><body>
 <h2 style="display:inline">Early Signal</h2> <span class="badge">WATCH ONLY</span> <span class="warn">ALPHA FEED · TANPA ENTRY</span>
 <span id="clock" style="float:right;color:#93a4bd"></span>
@@ -122,10 +122,23 @@ function render(){ if(!data)return; const c=data.counters;
  +(data.feed.cooldownSec?'<br><span class="note">cooldown GMGN '+data.feed.cooldownSec+'dtk ('+esc(data.feed.cooldownReason||'-')+'), nol request</span>':'')
  +(data.feed.lastNotice?'<br><span class="note">catatan: '+esc(data.feed.lastNotice)+'</span>':'')
  +(data.feed.lastError?'<br><span class="neg">error terakhir: '+esc(data.feed.lastError)+'</span>':'')+'</div>'
- +'<h3>Alpha Feed · EARLY Signal</h3>'+(data.alerts.map(a=>{const m=a.metrics;const age=m.ageMin==null?'tidak terukur':m.ageMin<60?m.ageMin+'m':Math.floor(m.ageMin/60)+'j '+(m.ageMin%60)+'m';const yn=v=>v==null?'tidak terukur':v?'Yes':'No';return '<div class="row">🟣 <b>EARLY Signal · SOL</b><br><b>$'+esc(a.symbol)+'&nbsp; '+a.score.total+'/100</b> [Kita]<br>👀 WATCH ONLY · Alpha Feed · '+esc(a.conviction||'')+'<br><br>🎯 First Early Catch<br>💰 MCap $'+f(m.marketCapUsd)+'<br>💵 Price '+(m.priceUsd==null?'tidak terukur':'$'+Number(m.priceUsd).toLocaleString('en-US',{maximumSignificantDigits:6}))+'<br>💧 Liquidity $'+f(m.liquidityUsd)+'<br>🕐 Detected '+new Date(a.at).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB<br>⏳ Token age '+age+'<br><br>🧠 Smart Money <span class="note">(GMGN wallet tags)</span><br>Smart wallets '+(m.smartWallets==null&&m.renownedWallets==null?'tidak terukur':f((m.smartWallets||0)+(m.renownedWallets||0)))+'<br>Buy pressure '+(m.buyPressurePct==null?'tidak terukur':f(m.buyPressurePct)+'%')+'<br>Scan volume $'+f(m.scanVolumeUsd)+' (1h)<br><br>🛡️ Risk Analysis<br>Risk '+esc(a.risk&&a.risk.level||'tidak terukur')+' · Snipers '+(a.risk&&a.risk.snipers!=null?f(a.risk.snipers):'tidak terukur')+'<br>Insider '+yn(a.risk&&a.risk.insider)+' · Bundled '+yn(a.risk&&a.risk.bundled)+'<br><span class="note">skor momentum '+a.score.parts.momentum+'/30 · likuiditas '+a.score.parts.likuiditas+'/20 · holder/smart '+a.score.parts.holderSmart+'/20 · safety '+a.score.parts.safety+'/30</span><br>holder '+f(m.holders)+' · bundler '+f(m.bundlerPct,1)+'% · top10 '+f(m.top10Pct,1)+'% · dev '+f(m.devPct,1)+'% · bot '+f(m.botDegenCount)+' ('+f(m.botDegenPct,1)+'%) · wash '+(m.isWashTrading==null?'tidak terukur':m.isWashTrading?'YA':'tidak')+'<br>Jupiter organic '+(a.jupiter?f(a.jupiter.organicScore,1):'tidak terindeks/tidak terukur')+'<br><br>📜 Thesis<br>🟣 '+esc(a.thesis||'Momentum belum terkonfirmasi.')+'<br>hasil: '+esc(!a.outcome||a.outcome.status==='tidak_terukur'?'tidak terukur':a.outcome.status+' '+(a.outcome.finalPct==null?'':(a.outcome.finalPct>=0?'+':'')+f(a.outcome.finalPct,1)+'%'))+'<br><br>CA<br>'+esc(a.mint)+'</div>'}).join('')
+ +'<h3>Alpha Feed · EARLY Signal</h3>'+(data.alerts.map(a=>{const m=a.metrics;const age=m.ageMin==null?'tidak terukur':m.ageMin<60?m.ageMin+'m':Math.floor(m.ageMin/60)+'j '+(m.ageMin%60)+'m';const yn=v=>v==null?'tidak terukur':v?'Yes':'No';return '<div class="row">🟣 <b>EARLY Signal · SOL</b><br><b>$'+esc(a.symbol)+'&nbsp; '+a.score.total+'/100</b> [Kita]<br>👀 WATCH ONLY · Alpha Feed · '+esc(a.conviction||'')+'<br><br>🎯 First Early Catch<br>💰 MCap $'+f(m.marketCapUsd)+'<br>💵 Price '+(m.priceUsd==null?'tidak terukur':'$'+Number(m.priceUsd).toLocaleString('en-US',{maximumSignificantDigits:6}))+'<br>💧 Liquidity $'+f(m.liquidityUsd)+'<br>🕐 Detected '+new Date(a.at).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB<br>⏳ Token age '+age+'<br><br>🧠 Smart Money <span class="note">(GMGN wallet tags)</span><br>Smart wallets '+(m.smartWallets==null&&m.renownedWallets==null?'tidak terukur':f((m.smartWallets||0)+(m.renownedWallets||0)))+'<br>Buy pressure '+(m.buyPressurePct==null?'tidak terukur':f(m.buyPressurePct)+'%')+'<br>Scan volume $'+f(m.scanVolumeUsd)+' (1h)<br><br>🛡️ Risk Analysis<br>Risk '+esc(a.risk&&a.risk.level||'tidak terukur')+' · Snipers '+(a.risk&&a.risk.snipers!=null?f(a.risk.snipers):'tidak terukur')+'<br>Insider '+yn(a.risk&&a.risk.insider)+' · Bundled '+yn(a.risk&&a.risk.bundled)+'<br><span class="note">skor momentum '+a.score.parts.momentum+'/30 · likuiditas '+a.score.parts.likuiditas+'/20 · holder/smart '+a.score.parts.holderSmart+'/20 · safety '+a.score.parts.safety+'/30</span><br>holder '+f(m.holders)+' · bundler '+f(m.bundlerPct,1)+'% · top10 '+f(m.top10Pct,1)+'% · dev '+f(m.devPct,1)+'% · bot '+f(m.botDegenCount)+' ('+f(m.botDegenPct,1)+'%) · wash '+(m.isWashTrading==null?'tidak terukur':m.isWashTrading?'YA':'tidak')+'<br>Jupiter organic '+(a.jupiter?f(a.jupiter.organicScore,1):'tidak terindeks/tidak terukur')+'<br><br>📜 Thesis<br>🟣 '+esc(a.thesis||'Momentum belum terkonfirmasi.')+'<br>hasil: '+esc(!a.outcome||a.outcome.status==='tidak_terukur'?'tidak terukur':a.outcome.status+' '+(a.outcome.finalPct==null?'':(a.outcome.finalPct>=0?'+':'')+f(a.outcome.finalPct,1)+'%'))+'<br><br>CA<br><div class="caWrap"><textarea class="caText" readonly rows="2" aria-label="Contract address" onfocus="caFocus(this)" onpointerdown="pauseRefresh()" ontouchstart="pauseRefresh()" onselect="pauseRefresh()" onblur="resumeRefreshSoon(1500)">'+esc(a.mint)+'</textarea><button type="button" class="copyCaBtn" data-ca="'+esc(a.mint)+'" onclick="copyCa(this)">Salin CA</button><span class="caMsg" role="status" aria-live="polite"></span></div></div>'}).join('')
    ||'<div class="row">belum ada alert</div>');
 }
-let copyManual=false,copyTimer=null;
+let copyManual=false,copyTimer=null,refreshPaused=false,resumeTimer=null;
+function pauseRefresh(){refreshPaused=true;clearTimeout(resumeTimer)}
+function resumeRefreshSoon(ms){clearTimeout(resumeTimer);resumeTimer=setTimeout(()=>{refreshPaused=false;load()},ms||3000)}
+function caFocus(ta){pauseRefresh();setTimeout(()=>{try{ta.select();ta.setSelectionRange(0,ta.value.length)}catch(e){}},0)}
+async function copyCa(btn){pauseRefresh();const text=btn.dataset.ca||'';const wrap=btn.parentNode;
+ const msg=wrap?wrap.querySelector('.caMsg'):null;const ta=wrap?wrap.querySelector('.caText'):null;
+ const done=()=>{btn.textContent='CA tersalin ✓';if(msg){msg.textContent='CA tersalin, siap ditempel.';msg.style.color='#4ade80'}
+  setTimeout(()=>{btn.textContent='Salin CA'},2500);resumeRefreshSoon(3000)};
+ if(window.isSecureContext&&navigator.clipboard&&navigator.clipboard.writeText){
+  try{await navigator.clipboard.writeText(text);done();return}catch(e){}}
+ if(fallbackCopy(text)){done();return}
+ if(ta){ta.focus();ta.select();ta.setSelectionRange(0,ta.value.length)}
+ if(msg){msg.textContent='Salin otomatis ditolak browser (HTTP). CA terpilih: tekan lama lalu Salin. Refresh dijeda.';msg.style.color='#fbbf24'}
+ btn.textContent='Salin CA'}
 function setCopyMsg(m,ok){const e=document.getElementById('copyMsg');e.textContent=m;e.style.color=ok?'#4ade80':'#fbbf24'}
 function copyDone(b){b.textContent='Tersalin ✓';setCopyMsg('Keterangan tersalin, siap ditempel.',true);
  clearTimeout(copyTimer);copyTimer=setTimeout(()=>{b.textContent='Salin keterangan'},2500)}
@@ -144,8 +157,8 @@ async function copySummary(btn){if(!data||!data.summary){setCopyMsg('Data belum 
  setCopyMsg('Salin otomatis ditolak browser (HTTP). Teks terpilih: tekan lama lalu Salin. Refresh dijeda.',false)}
 function selectManual(){const ta=document.getElementById('sumText');ta.focus();ta.select();ta.setSelectionRange(0,ta.value.length)}
 function closeManual(){copyManual=false;document.getElementById('sumManual').style.display='none';
- setCopyMsg('',true);if(data)document.getElementById('sum').textContent=data.summary}
-async function load(){try{data=await (await fetch('/api/state')).json();render();
+ setCopyMsg('',true);if(data)document.getElementById('sum').textContent=data.summary;load()}
+async function load(){if(refreshPaused||copyManual)return;try{data=await (await fetch('/api/state')).json();render();
  if(!copyManual)document.getElementById('sum').textContent=data.summary}catch(e){}}
 async function resetData(){const v=document.getElementById('rst').value;
  const r=await fetch('/api/reset',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirm:v})});
