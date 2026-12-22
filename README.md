@@ -2,9 +2,9 @@
 
 Bot early token Solana gaya format Degen Hunter dengan paper
 entry, atas perintah user 22 Des 2026. State baru
-`early-signal-paper-2`, sampel bersih dari nol; sampel paper-1
-dibuang dan tidak dicampur, hanya cooldown GMGN
-dipertahankan. **PAPER dipaksa, BELUM SIAP LIVE**: tanpa live,
+`early-signal-paper-3`, sampel bersih dari nol; sampel paper-2
+(14 tertutup, WR 21,4%, expectancy -10,3%/trade) dibuang dan
+tidak dicampur, hanya cooldown GMGN dipertahankan. **PAPER dipaksa, BELUM SIAP LIVE**: tanpa live,
 wallet, signing, atau swap transaction. Bukan rekomendasi beli.
 Skor dan semua ambang **[Kita]**, bukan skor proprietary atau
 label smart money Degen Hunter.
@@ -25,10 +25,12 @@ label smart money Degen Hunter.
   GMGN wash trading, Jupiter `isSus`, mint/freeze authority
   aktif, Jupiter `devBalancePercentage` >10%,
   `topHoldersPercentage` >60%, likuiditas Jupiter <$3K.
-- Sampah non-fatal lain (bundler/dev/top10/bot/sniper/insider/
-  entrapment/fresh/dev serial/Jupiter tidak terindeks) penalti
-  skor safety + risk flag + thesis. Field audit absen = tidak
-  terukur, bukan bersih. `organicScore` 0 penalti safety besar
+- Gate sampah keras **[Kita] paper-3**: bundler >20%, dev >5%,
+  bot_degen >50% menolak; field bundler/dev/bot absen = tidak
+  terukur dan menolak, bukan lolos. Sampah lain (top10/sniper/
+  insider/entrapment/fresh/dev serial/Jupiter tidak terindeks)
+  penalti skor safety + risk flag + thesis. Field audit Jupiter
+  absen = tidak terukur, bukan bersih. `organicScore` 0 penalti safety besar
   dan total skor maks 74, tidak boleh High Conviction.
   `stats1h.numOrganicBuyers` kondisional: absen tampil tidak
   terukur, terpisah dari `numTraders`/`numNetBuyers`.
@@ -97,4 +99,4 @@ pm2 stop narasi && cd ~/obicle-paper && git pull && npm test && pm2 restart nara
 
 `.env` lama berisi `GMGN_API_KEY`; `JUPITER_API_KEY` untuk
 quote paper dan Tokens v2. Sampel mulai bersih dari nol
-(state `early-signal-paper-2`).
+(state `early-signal-paper-3`).

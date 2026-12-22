@@ -1,10 +1,10 @@
 // State Early Signal Alpha Feed + PAPER entry [User 22 Des 2026].
 // PAPER dipaksa: quote Jupiter saja, tanpa live/wallet/signing/
-// swap transaction. State early-signal-paper-2: definisi berubah
-// (gate Jupiter dev/top holders, organic0 maks 74, antrean paper
-// prioritas skor), sampel paper-1 dibuang dan tidak dicampur,
-// hanya cooldown GMGN dipertahankan.
-export const STATE_VERSION = 'early-signal-paper-2';
+// swap transaction. State early-signal-paper-3: gate sampah keras
+// bundler>20%/dev>5%/bot_degen>50% (absen=tolak) di atas paket
+// paper-2. Sampel paper-2 dibuang dan tidak dicampur, hanya
+// cooldown GMGN dipertahankan.
+export const STATE_VERSION = 'early-signal-paper-3';
 export function freshState(cfg) {
   return {
     version: STATE_VERSION,

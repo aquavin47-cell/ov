@@ -1,5 +1,5 @@
 {
-  "_keterangan": "Early Signal Alpha Feed + PAPER entry definisi paper-2 [User 22 Des 2026]. PAPER dipaksa: tanpa live/wallet/signing/swap transaction. Skor/ambang [Kita], bukan skor proprietary Degen Hunter. Bukan rekomendasi beli.",
+  "_keterangan": "Early Signal Alpha Feed + PAPER entry definisi paper-3 [User 22 Des 2026]. PAPER dipaksa: tanpa live/wallet/signing/swap transaction. Skor/ambang [Kita], bukan skor proprietary Degen Hunter. Bukan rekomendasi beli.",
   "discovery": {
     "_budget": "[Kita] maks 3 discovery + 8 info/security = 11 request/siklus 2 menit, pacing 2,0 detik = 22 detik pacing, burst maks 30/menit, maks 330/jam rata-rata 5,5/menit. Selama cooldown 429 nol request.",
     "_keterangan": "[Kita] tiap 2 menit: 1x trenches (new/near/completed) + rank 5m volume + rank 1h volume, dedupe per mint, prioritas shortlist volume absolut. Info+security maks 4 kandidat/siklus rotasi identitas, cache 5 menit/mint.",
@@ -23,12 +23,12 @@
     "trenchesLimit": 60
   },
   "gate": {
-    "_keterangan": "[Kita] Early band + volume hidup. Gerbang fatal saja yang menolak; sampah non-fatal menurunkan skor dan tampil sebagai risk flag/thesis.",
+    "_keterangan": "[Kita] Early band + volume hidup + gate sampah keras paper-3: bundler>20%, dev>5%, bot_degen>50% menolak; field bundler/dev/bot absen=tidak terukur menolak, bukan lolos. Sampah lain penalti skor + risk flag.",
     "_volumeHidup": "[Kita] vol5m>=$250, swaps5m>=5, vol1h>=$2.500, swaps1h>=30, buy dan sell volume 5m dua-duanya >0.",
     "alertCooldownHoursPerMint": 6,
     "maxAgeHours": 24,
-    "maxBundlerPct": 35,
-    "maxDevPct": 10,
+    "maxBundlerPct": 20,
+    "maxDevPct": 5,
     "maxInsiderPct": 15,
     "maxMarketCapUsd": 500000,
     "maxSniperPct": 35,
@@ -47,8 +47,8 @@
     "maxJupiterTopHoldersPct": 60,
     "maxJupiterDevPct": 10,
     "minJupiterLiquidityUsd": 3000,
-    "_gmgn_cluster_wash_bot": "[Kita] GMGN wash=true gerbang fatal. Bot/entrapment/rat/fresh/dev serial/bundler/dev/top10/sniper/insider adalah penalti skor + risk flag, bukan gerbang sendiri. Cluster resmi tidak ada: proxy wallet ditampilkan.",
-    "maxBotDegenPct": 70,
+    "_gmgn_cluster_wash_bot": "[Kita] GMGN wash=true gerbang fatal. Paper-3 gate keras: bundler>20%/dev>5%/bot_degen>50% menolak dan absen menolak. Entrapment/rat/fresh/dev serial/top10/sniper/insider penalti skor + risk flag. Cluster resmi tidak ada: proxy wallet ditampilkan.",
+    "maxBotDegenPct": 50,
     "maxEntrapmentPct": 60,
     "maxRatTraderPct": 25,
     "maxFreshWalletPct": 50,

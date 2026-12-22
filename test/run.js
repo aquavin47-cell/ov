@@ -22,7 +22,7 @@ const info = {
   price: { market_cap: '7575.3', price: '0.0000075753', volume_5m: '4000', volume_1h: '22422', volume_6h: '22422',
     swaps_5m: 80, swaps_1h: 900, buy_volume_5m: '2400', sell_volume_5m: '1600' },
   stat: { dev_team_hold_rate: 0, top_bundler_trader_percentage: 0.154, top_10_holder_rate: 0.216,
-    top70_sniper_hold_rate: 0, insider_hold_rate: 0 },
+    top70_sniper_hold_rate: 0, insider_hold_rate: 0, bot_degen_count: 40, bot_degen_rate: 0.12 },
   wallet_tags_stat: { smart_wallets: 0, renowned_wallets: 0, sniper_wallets: 0,
     bundler_wallets: 25, rat_trader_wallets: 1, creator_wallets: 1 },
   link: {},
@@ -69,11 +69,27 @@ t('volume mati ditolak, bukan dilonggarkan', () => {
   const r = gateReasons(cand, m, CONFIG, NOW);
   assert.ok(r.includes('vol5m_mati') && r.includes('swaps5m_sepi'));
 });
-t('bundler besar penalti skor/risk, bukan gerbang fatal', () => {
+t('gate keras paper-3: bundler/dev/bot besar atau absen ditolak', () => {
   const dirty = structuredClone(info);
   dirty.stat.top_bundler_trader_percentage = 0.392;
   const m = parseInfoSecurity(dirty, sec);
-  assert.deepEqual(gateReasons(cand, m, CONFIG, NOW), []);
+  assert.ok(gateReasons(cand, m, CONFIG, NOW).includes('bundler_besar'));
+  const devDirty = structuredClone(info); devDirty.stat.dev_team_hold_rate = 0.06;
+  assert.ok(gateReasons(cand, parseInfoSecurity(devDirty, sec), CONFIG, NOW).includes('dev_besar'));
+  const botDirty = structuredClone(info); botDirty.stat.bot_degen_rate = 0.51;
+  assert.ok(gateReasons(cand, parseInfoSecurity(botDirty, sec), CONFIG, NOW).includes('bot_besar'));
+  const edge = structuredClone(info);
+  edge.stat.top_bundler_trader_percentage = 0.20; edge.stat.dev_team_hold_rate = 0.05;
+  edge.stat.bot_degen_rate = 0.50;
+  assert.deepEqual(gateReasons(cand, parseInfoSecurity(edge, sec), CONFIG, NOW), []);
+  const zeroBot = structuredClone(info); zeroBot.stat.bot_degen_rate = 0;
+  assert.equal(parseInfoSecurity(zeroBot, sec).botDegenPct, 0);
+  assert.deepEqual(gateReasons(cand, parseInfoSecurity(zeroBot, sec), CONFIG, NOW), []);
+  for (const [field, reason] of [['top_bundler_trader_percentage','bundler_tidak_terukur'],
+    ['dev_team_hold_rate','dev_tidak_terukur'], ['bot_degen_rate','bot_tidak_terukur']]) {
+    const absent = structuredClone(info); delete absent.stat[field];
+    assert.ok(gateReasons(cand, parseInfoSecurity(absent, sec), CONFIG, NOW).includes(reason), reason);
+  }
   const cleanScore = scoreCandidate(cand, parseInfoSecurity(info, sec), { organicScore: 62 });
   const dirtyScore = scoreCandidate(cand, m, { organicScore: 62 });
   assert.ok(dirtyScore.total < cleanScore.total);
@@ -82,7 +98,8 @@ t('bundler besar penalti skor/risk, bukan gerbang fatal', () => {
 t('field kritis tidak terukur = tolak tercatat', () => {
   const m = parseInfoSecurity({ price: {}, stat: {}, link: {} }, {});
   const r = gateReasons(cand, m, CONFIG, NOW);
-  for (const k of ['volume_tidak_terukur', 'security_tidak_terukur']) assert.ok(r.includes(k), k);
+  for (const k of ['volume_tidak_terukur', 'security_tidak_terukur', 'bundler_tidak_terukur',
+    'dev_tidak_terukur', 'bot_tidak_terukur']) assert.ok(r.includes(k), k);
 });
 t('parse baris discovery trenches/rank', () => {
   const c = parseDiscoveryRow({ address: 'MintX', symbol: 'X', name: 'X Cat', market_cap: '50000',
@@ -92,10 +109,10 @@ t('parse baris discovery trenches/rank', () => {
   assert.equal(c.sources[0], 'trenches/new_creation');
   assert.equal(parseDiscoveryRow({}, 'x'), null);
 });
-t('state paper-1 dibuang ke early-signal-paper-2, reset pertahankan cooldown', () => {
-  const s = normalizeState({ version: 'early-signal-1', counters: { cycles: 99, alerts: 0 },
+t('state paper-2 dibuang ke early-signal-paper-3, reset pertahankan cooldown', () => {
+  const s = normalizeState({ version: 'early-signal-paper-2', counters: { cycles: 99, alerts: 0 },
     alerts: [], gmgnCooldownUntil: NOW + 600_000, gmgnCooldownReason: 'RATE_LIMIT_BANNED' }, CONFIG);
-  assert.equal(s.version, 'early-signal-paper-2');
+  assert.equal(s.version, 'early-signal-paper-3');
   assert.equal(s.counters.cycles, 0);
   assert.equal(s.paper.cashSol, CONFIG.paper.capitalSol);
   assert.equal(s.paper.positions.length, 0);
@@ -315,7 +332,7 @@ t('gmgn cluster/wash/bot/dev field nyata + wash fatal, sisanya risk', () => {
   assert.equal(m.botDegenPct, 72);
   assert.equal(m.clusterProxyWallets, 812);
   const r = gateReasons({ ...cand, isWashTrading: true }, m, CONFIG, NOW);
-  assert.deepEqual(r, ['gmgn_wash_trading']);
+  assert.ok(r.includes('gmgn_wash_trading') && r.includes('bot_besar'));
   const risk = riskAnalysis(cand, m, scoreCandidate(cand, m, null), CONFIG);
   assert.ok(risk.flags.some(x => x.includes('bot')));
   // wash absen = unmeasured, tidak menolak sendiri
@@ -385,8 +402,8 @@ t('hasil alert: mint berjalan masuk batch, basi ditutup jujur', () => {
   assert.equal(closeStaleOutcomes([a], CONFIG, NOW + 25 * 3600000), 1);
   assert.equal(a.outcome.status, 'selesai_24h');
   assert.equal(a.outcome.staleClose, true);
-  const old = normalizeState({ version: 'early-signal-1', alerts: [{ mint: 'MintOld', at: NOW }], gmgnCooldownUntil: NOW + 600000 }, CONFIG);
-  assert.equal(old.version, 'early-signal-paper-2');
+  const old = normalizeState({ version: 'early-signal-paper-2', alerts: [{ mint: 'MintOld', at: NOW }], gmgnCooldownUntil: NOW + 600000 }, CONFIG);
+  assert.equal(old.version, 'early-signal-paper-3');
   assert.equal(old.alerts.length, 0); // sampel lama dibuang total
 });
 

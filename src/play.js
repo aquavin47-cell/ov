@@ -31,7 +31,8 @@ export function parseInfoSecurity(info, sec) {
     // Cluster/wash/bot GMGN (field nyata respons info; tidak ada
     // field cluster resmi — proxy jumlah wallet di bawah).
     botDegenCount: num(stat.bot_degen_count),
-    botDegenPct: Math.max(pctRate(stat.bot_degen_rate) ?? 0, pctRate(stat.top_bot_degen_percentage) ?? 0) || null,
+    botDegenPct: (() => { const a = pctRate(stat.bot_degen_rate), b = pctRate(stat.top_bot_degen_percentage);
+      return a == null && b == null ? null : Math.max(a ?? 0, b ?? 0); })(),
     entrapmentPct: pctRate(stat.top_entrapment_trader_percentage),
     ratTraderPct: pctRate(stat.top_rat_trader_percentage),
     freshWalletPct: pctRate(stat.fresh_wallet_rate),
@@ -58,8 +59,9 @@ const truthy = (v) => v === 1 || v === true || v === '1';
 const falsy = (v) => v === 0 || v === false || v === '0';
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
-// Gerbang fatal + early band [Kita]. Sampah non-fatal tidak menolak
-// sendiri: ia menurunkan skor safety dan tampil di risk/thesis.
+// Gerbang fatal + early band + gate sampah keras [Kita] paper-3:
+// bundler/dev/bot_degen di atas ambang menolak, field absen juga
+// menolak (tidak terukur bukan lolos). Sampah lain penalti skor.
 export function gateReasons(cand, m, cfg, now = Date.now()) {
   const g = cfg.gate, r = [];
   const createdAt = m.createdAt ?? cand.createdAt;
@@ -97,6 +99,16 @@ export function gateReasons(cand, m, cfg, now = Date.now()) {
     if (falsy(m.renouncedFreeze)) r.push('freeze_belum_renounced');
   }
   if (cand.isWashTrading === true) r.push('gmgn_wash_trading');
+  // Gate sampah keras [Kita] paper-3 (user pilih 22 Des 2026 sesudah
+  // paper-2 expectancy -10,3%/trade): bundler >20%, dev >5%,
+  // bot_degen >50% menolak. Field absen = tidak terukur = tolak,
+  // jangan dianggap lolos/bersih.
+  if (m.bundlerPct == null) r.push('bundler_tidak_terukur');
+  else if (m.bundlerPct > g.maxBundlerPct) r.push('bundler_besar');
+  if (m.devPct == null) r.push('dev_tidak_terukur');
+  else if (m.devPct > g.maxDevPct) r.push('dev_besar');
+  if (m.botDegenPct == null) r.push('bot_tidak_terukur');
+  else if (m.botDegenPct > g.maxBotDegenPct) r.push('bot_besar');
   return r;
 }
 
