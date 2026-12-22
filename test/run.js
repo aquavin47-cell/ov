@@ -624,6 +624,19 @@ t('keputusan agent tercatat + hasil dipisah per band skor', () => {
   assert.equal(s.counters.agentSkips, 1);
   assert.equal(s.counters.agentAlerts, 1);
   assert.equal(publicState(s, CONFIG).decisions.length, 2);
+  // Dedupe tampilan: skip identik berulang digabung + repeatCount,
+  // alasan berubah tetap baris sendiri; counter/state tidak berubah.
+  recordDecision(s, { at: NOW + 120000, mint: 'MintSkip', symbol: 'SKIP',
+    action: 'skip', band: null, score: null, reasons: ['bot_besar'] }, CONFIG);
+  recordDecision(s, { at: NOW + 240000, mint: 'MintSkip', symbol: 'SKIP',
+    action: 'skip', band: null, score: null,
+    reasons: ['bot_besar', 'bundler_besar'] }, CONFIG);
+  const dd = publicState(s, CONFIG).decisions;
+  assert.equal(dd.length, 3);
+  assert.equal(dd.find(d => d.mint === 'MintSkip'
+    && d.reasons.length === 1).repeatCount, 2);
+  assert.equal(s.decisions.length, 4);
+  assert.equal(s.counters.agentSkips, 3);
   s.alerts.push(
     { mint: 'MintWatch', at: NOW, score: { total: 50 },
       agent: { band: '45-59' }, outcome: { status: 'tp_dulu', finalPct: 31 } },
