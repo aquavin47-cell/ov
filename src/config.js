@@ -27,8 +27,10 @@ export function validateConfig(cfg) {
     ['gate', 'maxBotDegenPct'], ['gate', 'maxEntrapmentPct'], ['gate', 'maxRatTraderPct'],
     ['gate', 'maxFreshWalletPct'], ['gate', 'maxCreatorCreatedCount'],
     ['ops', 'heartbeatSec'], ['ops', 'httpTimeoutMs'], ['ops', 'maxStoredAlerts'],
-    ['ops', 'maxEvaluatedKeys'], ['ops', 'miniappPort'],
+    ['ops', 'maxEvaluatedKeys'], ['ops', 'miniappPort'], ['ops', 'maxStoredDecisions'],
     ['paper', 'capitalSol'], ['paper', 'sizeSol'], ['paper', 'maxPositions'],
+    ['paper', 'minScore'], ['paper', 'confirmMinVolume5mUsd'],
+    ['paper', 'confirmMinSwaps5m'], ['paper', 'confirmMinLiquidityUsd'],
     ['paper', 'tpPct'], ['paper', 'slPct'], ['paper', 'timeStopHours'],
     ['paper', 'feePctPerSide'], ['paper', 'slippageBps'], ['paper', 'minSellProbeReturnPct'],
     ['paper', 'maxQueue'], ['paper', 'queueExpiryMin'], ['paper', 'queueMaxAttempts'],
@@ -62,6 +64,16 @@ export function validateConfig(cfg) {
   if (!(pp.maxQueue >= 1 && pp.queueExpiryMin > 0 && pp.queueMaxAttempts >= 1
     && pp.queueRetrySec >= 0 && pp.maxEntryAttemptsPerCycle >= 1)) {
     throw new Error('config.json: paper antrean tidak sah');
+  }
+  // Agent deterministik [Kita]: ambang paper wajib di atas ambang
+  // alert, konfirmasi hidup wajib positif. Skor 45-59 alert saja.
+  if (!(pp.minScore > g.minScore && pp.minScore <= 100
+    && pp.confirmMinVolume5mUsd > 0 && pp.confirmMinSwaps5m >= 1
+    && pp.confirmMinLiquidityUsd > 0)) {
+    throw new Error('config.json: paper minScore/konfirmasi hidup tidak sah');
+  }
+  if (!(cfg.ops.maxStoredDecisions >= 1)) {
+    throw new Error('config.json: ops.maxStoredDecisions wajib >=1');
   }
   if (cfg.ops.miniappPort > 65535) throw new Error('config.json: ops.miniappPort wajib <= 65535');
   return cfg;

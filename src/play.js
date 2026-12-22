@@ -1,7 +1,8 @@
 // Early Signal Alpha Feed [Kita], format kartu terinspirasi contoh
 // Degen Hunter atas perintah user 22 Des 2026. Skor, ambang, label
 // risk, dan thesis buatan kita; bukan skor proprietary atau label
-// smart money pihak lain. Alert lolos jadi sinyal paper.
+// smart money pihak lain. Keputusan alert/paper oleh agent
+// deterministik di src/agent.js sesudah gate sampah keras.
 const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 const pctRate = (v) => { const n = num(v); return n == null ? null : (n <= 1 ? n * 100 : n); };
 

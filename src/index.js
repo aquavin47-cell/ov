@@ -7,7 +7,8 @@ import { CONFIG, ROOT_DIR } from './config.js';
 import { gmgnStatus, gmgnStats, fetchDiscovery, fetchInfoSecurity, restoreGmgnCooldown } from './gmgn.js';
 import { parseInfoSecurity, gateReasons, scoreCandidate, buyPressurePct, riskAnalysis, thesisText, convictionLabel } from './play.js';
 import { jupiterStatus, jupiterStats, fetchJupiterTokens, jupiterGateReasons, fetchJupiterQuote, SOL_MINT } from './jupiter.js';
-import { freshState, normalizeState, resetState, countReject, pruneAlerted, STATE_VERSION, paperEntryCheck, openPaperPosition, markPaperPosition, paperStats, rememberMint, enqueuePaper, sortPaperQueue, prunePaperQueue } from './paper.js';
+import { freshState, normalizeState, resetState, countReject, pruneAlerted, STATE_VERSION, paperEntryCheck, openPaperPosition, markPaperPosition, paperStats, rememberMint, enqueuePaper, sortPaperQueue, prunePaperQueue, recordDecision } from './paper.js';
+import { agentDecision, liveConfirmation } from './agent.js';
 import { startMiniApp, alertLine } from './miniapp.js';
 import { newOutcome, openOutcomeMints, updateOutcome, closeStaleOutcomes } from './outcome.js';
 
@@ -74,6 +75,19 @@ export async function monitorPaper(state, cfg, opts, now, isCurrent = () => true
   return closed;
 }
 export async function tryPaperEntry(state, alert, cfg, opts, now, isCurrent = () => true) {
+  // Guard agent deterministik: paper hanya skor>=60 plus
+  // konfirmasi hidup; sell-probe dicek sesudah quote entry.
+  const eligible = alert.agent ? alert.agent.paperEligible
+    : (alert.score?.total ?? 0) >= cfg.paper.minScore
+      && liveConfirmation(alert.metrics, cfg).ok;
+  if (!eligible) {
+    if ((alert.score?.total ?? 0) < cfg.paper.minScore) {
+      state.counters.paperSkippedScore += 1;
+    } else state.counters.paperSkippedConfirmation += 1;
+    alert.paper = { status: 'alert_saja',
+      reason: (alert.agent?.reasons || ['tidak_lolos_agent']).join(',') };
+    return alert.paper;
+  }
   const blocked = paperEntryCheck(state, alert.mint, cfg);
   if (blocked) {
     if (blocked === 'cap_posisi' || blocked === 'cash_kurang') state.counters.paperSkippedCap += 1;
@@ -124,6 +138,15 @@ export async function processPaperQueue(state, cfg, opts, now, isCurrent = () =>
     if (blocked === 'sudah_ada_posisi') {
       state.paper.queue = state.paper.queue.filter(x => x !== item);
       item.alert.paper = { status: 'dilewati', reason: blocked };
+      continue;
+    }
+    const eligible = item.alert.agent ? item.alert.agent.paperEligible
+      : (item.alert.score?.total ?? 0) >= cfg.paper.minScore
+        && liveConfirmation(item.alert.metrics, cfg).ok;
+    if (!eligible) {
+      state.paper.queue = state.paper.queue.filter(x => x !== item);
+      item.alert.paper = { status: 'alert_saja',
+        reason: (item.alert.agent?.reasons || ['tidak_lolos_agent']).join(',') };
       continue;
     }
     if (blocked) {
@@ -255,19 +278,36 @@ export async function runCycle(state, cfg = CONFIG, opts = {}) {
       c.evaluated += 1;
       rememberMint(state, 'evaluatedMints', cand.mint, cfg);
       c.evaluatedUnique = state.evaluatedMints.length;
-      if (reasons.length) { countReject(state, reasons); continue; }
+      const decisionBase = { at: now, mint: cand.mint, symbol: cand.symbol,
+        sources: cand.sources, discoveryPriority: cand.discoveryPriority ?? null,
+        discoveryPaceRatio: cand.discoveryPaceRatio ?? null,
+        discoveryAgeMin: cand.discoveryAgeMin ?? null };
+      if (reasons.length) {
+        // Gate sampah keras dulu: skip tanpa skor, alasan tercatat.
+        recordDecision(state, { ...decisionBase,
+          ...agentDecision({ metrics, cfg, gateReasons: reasons }) }, cfg);
+        countReject(state, reasons); continue;
+      }
       const score = scoreCandidate(cand, metrics, jup);
       const risk = riskAnalysis(cand, metrics, score, cfg, jup);
-      if (score.total < cfg.gate.minScore) { countReject(state, ['skor_rendah']); continue; }
+      if (score.total < cfg.gate.minScore) {
+        recordDecision(state, { ...decisionBase,
+          ...agentDecision({ score, metrics, cfg }) }, cfg);
+        countReject(state, ['skor_rendah']); continue;
+      }
       c.gatePassed += 1;
       const lastAlert = state.alertedAt[cand.mint] || 0;
       if (now - lastAlert < cfg.gate.alertCooldownHoursPerMint * 3_600_000) {
         c.alertCooldownSkipped += 1;
+        recordDecision(state, { ...decisionBase,
+          ...agentDecision({ score, metrics, cfg, cooldown: true }) }, cfg);
         continue;
       }
+      const decision = agentDecision({ score, metrics, cfg });
       const alert = {
         at: now, mint: cand.mint, symbol: cand.symbol, name: cand.name,
-        sources: cand.sources, score, conviction: convictionLabel(score.total), risk, thesis: thesisText(score, risk, metrics), jupiter: jup,
+        sources: cand.sources, score, agent: decision,
+        conviction: convictionLabel(score.total), risk, thesis: thesisText(score, risk, metrics), jupiter: jup,
         outcome: newOutcome(jup?.marketCapUsd, now),
         metrics: {
           marketCapUsd: metrics.marketCapUsd ?? cand.marketCapUsd,
@@ -277,6 +317,11 @@ export async function runCycle(state, cfg = CONFIG, opts = {}) {
           smartWallets: metrics.smartWallets, renownedWallets: metrics.renownedWallets,
           buyPressurePct: buyPressurePct(metrics), scanVolumeUsd: metrics.volume1hUsd,
           volume5mUsd: metrics.volume5mUsd, volume1hUsd: metrics.volume1hUsd,
+          buyVolume5mUsd: metrics.buyVolume5mUsd,
+          sellVolume5mUsd: metrics.sellVolume5mUsd,
+          discoveryPriority: cand.discoveryPriority ?? null,
+          discoveryPaceRatio: cand.discoveryPaceRatio ?? null,
+          discoveryAgeMin: cand.discoveryAgeMin ?? null,
           swaps5m: metrics.swaps5m, swaps1h: metrics.swaps1h,
           devPct: metrics.devPct, bundlerPct: metrics.bundlerPct, top10Pct: metrics.top10Pct,
           sniperPct: metrics.sniperPct, insiderPct: metrics.insiderPct,
@@ -297,8 +342,17 @@ export async function runCycle(state, cfg = CONFIG, opts = {}) {
       }
       state.alertedAt[cand.mint] = now;
       c.alerts += 1; alertsNow += 1;
-      enqueuePaper(state, alert, cfg, now, 'alert_baru');
-      log(`ALERT ${alertLine(alert)}`);
+      if (decision.paperEligible) {
+        enqueuePaper(state, alert, cfg, now, 'alert_baru');
+      } else {
+        if (score.total < cfg.paper.minScore) c.paperSkippedScore += 1;
+        else c.paperSkippedConfirmation += 1;
+        alert.paper = { status: 'alert_saja',
+          reason: decision.reasons.join(',') };
+      }
+      recordDecision(state, { ...decisionBase, ...decision,
+        paperStatus: alert.paper?.status || 'antre' }, cfg);
+      log(`ALERT agent=${decision.action} band=${decision.band} alasan=${decision.reasons.join(',')} ${alertLine(alert)}`);
     }
     if (!isCurrent()) return { skipped: 'reset' };
     await processPaperQueue(state, cfg, opts, now, isCurrent, entryBudget);
@@ -331,9 +385,9 @@ async function main() {
   }
   const status = gmgnStatus();
   log(`startup pid=${process.pid} node=${process.version}`);
-  log(`EARLY Signal Alpha Feed + PAPER dipaksa: alert lolos jadi sinyal paper, tanpa live/wallet/signing/swap transaction. Skor [Kita], bukan skor proprietary pihak lain. BELUM SIAP LIVE.`);
+  log(`EARLY Signal Agent GMGN deterministik + PAPER dipaksa: bukan LLM tiap siklus; alert >=${cfg.gate.minScore}, paper hanya >=${cfg.paper.minScore} plus konfirmasi hidup dan sell-probe, tanpa live/wallet/signing/swap transaction. Skor [Kita], bukan skor proprietary pihak lain. BELUM SIAP LIVE.`);
   log(`paper [Kita]: modal ${cfg.paper.capitalSol} SOL, size ${cfg.paper.sizeSol} SOL, maks ${cfg.paper.maxPositions} posisi, TP +${cfg.paper.tpPct}% SL ${cfg.paper.slPct}% time-stop ${cfg.paper.timeStopHours}jam, biaya model ${cfg.paper.feePctPerSide}%/sisi di luar quote, entry quote+sell-probe Jupiter`);
-  log(`discovery [Kita]: trenches limit ${cfg.discovery.trenchesLimit} + rank ${cfg.discovery.rankQueries.map(q => q.interval).join('/')} limit ${cfg.discovery.rankLimit}, info maks ${cfg.discovery.infoChecksPerCycle}/siklus, pacing GMGN ${cfg.discovery.gmgnPacingMs}ms, siklus ${cfg.discovery.cycleSec}dtk; versi state ${STATE_VERSION} (definisi paper-3 22 Des 2026 gate keras bundler>${cfg.gate.maxBundlerPct}%/dev>${cfg.gate.maxDevPct}%/bot>${cfg.gate.maxBotDegenPct}% absen=tolak, sampel paper-2 dibuang, bersih dari nol)`);
+  log(`discovery [Kita]: trenches limit ${cfg.discovery.trenchesLimit} + rank ${cfg.discovery.rankQueries.map(q => q.interval).join('/')} limit ${cfg.discovery.rankLimit}, prioritas volume naik/token muda bukan volume absolut, info maks ${cfg.discovery.infoChecksPerCycle}/siklus, pacing GMGN ${cfg.discovery.gmgnPacingMs}ms, siklus ${cfg.discovery.cycleSec}dtk; versi state ${STATE_VERSION} (agent deterministik 22 Des 2026 gate keras bundler>${cfg.gate.maxBundlerPct}%/dev>${cfg.gate.maxDevPct}%/bot>${cfg.gate.maxBotDegenPct}% absen=tolak, sampel paper-3 dibuang, bersih dari nol)`);
   { const ps = paperStats(state, cfg); log(`state ${statePath(cfg)}: siklus ${state.counters.cycles} · dievaluasi unik ${state.counters.evaluatedUnique} (evaluasi ${state.counters.evaluated}) · alert ${state.counters.alerts} · paper equity ${ps.equitySol.toFixed(4)} SOL · posisi ${ps.openCount} · tertutup ${ps.closedCount}`); }
   log(`GMGN ${status.enabled ? 'aktif (key ada, terbukti sesudah request pertama berhasil)' : 'mati (' + status.reason + ')'}`);
   const jupStatus = jupiterStatus();
@@ -363,15 +417,23 @@ async function main() {
     const jupReasons = jupiterGateReasons(jup, cfg);
     const score = scoreCandidate(cand, metrics, jup);
     const risk = riskAnalysis(cand, metrics, score, cfg);
+    const decision = agentDecision({ score, metrics, cfg,
+      gateReasons: [...reasons, ...jupReasons] });
     const demoAlert = { at: now, mint: cand.mint, symbol: cand.symbol, name: cand.name,
-      score, conviction: convictionLabel(score.total), metrics: { priceUsd: jup.priceUsd, marketCapUsd: jup.marketCapUsd } };
+      score, agent: decision, conviction: convictionLabel(score.total),
+      metrics: { priceUsd: jup.priceUsd, marketCapUsd: jup.marketCapUsd,
+        volume5mUsd: metrics.volume5mUsd, swaps5m: metrics.swaps5m,
+        buyVolume5mUsd: metrics.buyVolume5mUsd,
+        sellVolume5mUsd: metrics.sellVolume5mUsd,
+        liquidityUsd: metrics.liquidityUsd } };
     const opened = openPaperPosition(state, demoAlert,
       { outAmount: '1000000000' }, { outAmount: '49000000' }, cfg, now);
     const marked = opened.opened
       ? markPaperPosition(state, opened.position, { outAmount: '68000000' }, cfg, now + 600_000) : null;
-    log(`demo: EARLY Signal skor=${score.total}/100 PAPER risk=${risk.level} organic=${jup.organicScore} paper=${marked?.closed ? marked.order.closeReason + ' ' + marked.order.returnPct.toFixed(1) + '%' : 'gagal'} tolak=${[...reasons, ...jupReasons].join(',') || '-'}`);
+    log(`demo: EARLY Signal skor=${score.total}/100 agent=${decision.action} band=${decision.band} PAPER risk=${risk.level} organic=${jup.organicScore} paper=${marked?.closed ? marked.order.closeReason + ' ' + marked.order.returnPct.toFixed(1) + '%' : 'gagal'} tolak=${[...reasons, ...jupReasons].join(',') || '-'}`);
     if (!marked?.closed || marked.order.closeReason !== 'tp') { logErr('demo paper GAGAL'); process.exit(1); }
-    if (reasons.length || jupReasons.length || score.total < cfg.gate.minScore) {
+    if (reasons.length || jupReasons.length || score.total < cfg.gate.minScore
+      || !decision.paperEligible) {
       logErr('demo GAGAL'); process.exit(1);
     }
     log('demo lolos');

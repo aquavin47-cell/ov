@@ -1,10 +1,10 @@
 # Early Signal Alpha Feed + Paper
 
-Bot early token Solana gaya format Degen Hunter dengan paper
-entry, atas perintah user 22 Des 2026. State baru
-`early-signal-paper-3`, sampel bersih dari nol; sampel paper-2
-(14 tertutup, WR 21,4%, expectancy -10,3%/trade) dibuang dan
-tidak dicampur, hanya cooldown GMGN dipertahankan. **PAPER dipaksa, BELUM SIAP LIVE**: tanpa live,
+Bot early token Solana gaya format Degen Hunter dengan agent
+GMGN deterministik (aturan tetap, bukan LLM tiap siklus) dan
+paper entry, atas perintah user 22 Des 2026. State baru
+`early-signal-paper-4`, sampel bersih dari nol; sampel paper-3
+dibuang dan tidak dicampur, hanya cooldown GMGN dipertahankan. **PAPER dipaksa, BELUM SIAP LIVE**: tanpa live,
 wallet, signing, atau swap transaction. Bukan rekomendasi beli.
 Skor dan semua ambang **[Kita]**, bukan skor proprietary atau
 label smart money Degen Hunter.
@@ -13,7 +13,10 @@ label smart money Degen Hunter.
 
 - Discovery tiap 2 menit: GMGN trenches (new/near/completed,
   limit 60/section) + rank 5m/1h volume (limit 100/query),
-  dedupe per mint, prioritas shortlist volume absolut.
+  dedupe per mint. Prioritas shortlist agent **[Kita]**:
+  pace volume 5m terhadap 1h (45), umur muda (25), turnover
+  volume/MC (15), likuiditas (10), overlap sumber (5) —
+  bukan volume absolut terbesar.
 - Info+security maks 4 kandidat/siklus, rotasi identitas,
   cache 5 menit/mint.
 - Early band **[Kita]**: umur 2 menit–24 jam, MC $5K–$500K,
@@ -35,13 +38,21 @@ label smart money Degen Hunter.
   `stats1h.numOrganicBuyers` kondisional: absen tampil tidak
   terukur, terpisah dari `numTraders`/`numNetBuyers`.
 - Skor **[Kita]** 100 = momentum 30 + likuiditas 20 +
-  holder/smart 20 + safety 30. Alert skor ≥45, cooldown
-  6 jam/mint. Label: Watch 45–59, Moderate 60–74,
-  High Conviction ≥75.
+  holder/smart 20 + safety 30, dihitung sesudah gate sampah
+  keras. Alert skor ≥45, cooldown 6 jam/mint. Label: Watch
+  45–59, Moderate 60–74, High Conviction ≥75.
+- Keputusan agent deterministik tercatat per kandidat yang
+  dievaluasi: `skip` (gate/skor rendah/cooldown, tanpa skor
+  untuk gate), `alert` (45–59 atau ≥60 tanpa konfirmasi
+  hidup), `paper` (≥60 plus konfirmasi hidup), selalu dengan
+  alasan dan band skor.
 
 ## Definisi paper [Kita]
 
-- Alert lolos jadi sinyal/antrean paper prioritas skor
+- Paper hanya skor **≥60** plus konfirmasi hidup **[Kita]**
+  (buy+sell volume 5m >0, vol5m ≥$500, swaps5m ≥10,
+  likuiditas ≥$5K) dan sell-probe Jupiter. Skor 45–59 alert
+  saja, tidak antre. Sinyal paper antre prioritas skor
   tertinggi lalu tertua. Kena cap/cash/quote gagal tetap antre
   maks 20, kedaluwarsa 30 menit, maks 5 percobaan entry,
   retry ≥120 detik, maks 2 percobaan entry/siklus. Modal
@@ -62,17 +73,23 @@ label smart money Degen Hunter.
   dari jumlah evaluasi berulang.
 - Hasil alert tetap diukur terpisah dari PnL paper: MC Jupiter
   saat alert, TP +30% / SL −20% dalam 24 jam, kotor.
+- Hasil dipisah per band skor 45–59 / 60–74 / ≥75: alert
+  TP/SL/selesai/berjalan + expectancy kotor, dan paper
+  terbuka/antre/tertutup + WR/expectancy/PnL. Denominator
+  alert/order tersimpan (maks 300).
 
 ## Mini App
 
 Port **8795**, rapi dengan tiga sub menu:
 
 - **Utama**: balance/equity paper, PnL total dan hari ini,
-  trade hari ini, posisi terbuka ringkas, status bot,
-  keterangan siap salin, reset ketik RESET.
-- **Alert**: kartu EARLY Signal lengkap + tombol Salin CA.
-- **Orders**: posisi terbuka dan order tertutup detail +
-  tombol Salin CA.
+  trade hari ini, posisi terbuka ringkas, hasil per band
+  skor, status bot, keterangan siap salin, reset ketik RESET.
+- **Alert**: keputusan agent terakhir (skip/alert/paper +
+  alasan), kartu EARLY Signal lengkap dengan keputusan/band
+  agent + tombol Salin CA.
+- **Orders**: posisi terbuka, antrean, dan order tertutup
+  detail dengan band/alasan agent + tombol Salin CA.
 
 Salin CA/keterangan memakai fallback textarea +
 `execCommand('copy')` untuk HTTP publik, refresh dijeda saat
@@ -99,4 +116,4 @@ pm2 stop narasi && cd ~/obicle-paper && git pull && npm test && pm2 restart nara
 
 `.env` lama berisi `GMGN_API_KEY`; `JUPITER_API_KEY` untuk
 quote paper dan Tokens v2. Sampel mulai bersih dari nol
-(state `early-signal-paper-3`).
+(state `early-signal-paper-4`).

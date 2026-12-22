@@ -1,10 +1,13 @@
 // State Early Signal Alpha Feed + PAPER entry [User 22 Des 2026].
 // PAPER dipaksa: quote Jupiter saja, tanpa live/wallet/signing/
-// swap transaction. State early-signal-paper-3: gate sampah keras
-// bundler>20%/dev>5%/bot_degen>50% (absen=tolak) di atas paket
-// paper-2. Sampel paper-2 dibuang dan tidak dicampur, hanya
-// cooldown GMGN dipertahankan.
-export const STATE_VERSION = 'early-signal-paper-3';
+// swap transaction. State early-signal-paper-4: agent GMGN
+// deterministik (bukan LLM) di atas gate sampah keras paper-3
+// bundler>20%/dev>5%/bot_degen>50% (absen=tolak). Discovery
+// volume naik/token muda, alert >=45, paper hanya >=60 plus
+// konfirmasi hidup dan sell-probe. Sampel paper-3 dibuang dan
+// tidak dicampur, hanya cooldown GMGN dipertahankan.
+import { scoreBand } from './agent.js';
+export const STATE_VERSION = 'early-signal-paper-4';
 export function freshState(cfg) {
   return {
     version: STATE_VERSION,
@@ -18,9 +21,13 @@ export function freshState(cfg) {
       capSkipped: 0, rejects: {}, paperOpened: 0, paperClosed: 0,
       paperSkippedCap: 0, paperSkippedOpen: 0, paperEntryFailed: 0,
       paperExitQuoteFailed: 0, paperQueued: 0, paperQueueExpired: 0,
-      paperQueueDropped: 0,
+      paperQueueDropped: 0, agentSkips: 0, agentAlerts: 0,
+      agentPaperSignals: 0, paperSkippedScore: 0,
+      paperSkippedConfirmation: 0,
     },
     alerts: [],
+    // Keputusan agent terakhir (skip/alert/paper + alasan).
+    decisions: [],
     // Denominator unik sepanjang sampel, bukan per siklus.
     seenMints: [], evaluatedMints: [],
     paper: { capitalSol: cfg.paper.capitalSol, cashSol: cfg.paper.capitalSol,
@@ -65,6 +72,10 @@ export function normalizeState(raw, cfg) {
         lastMcapUsd: null, lastAt: null, maxPct: null, minPct: null,
         finalPct: null, checks: 0, resolvedAt: null };
     }
+  }
+  if (Array.isArray(raw.decisions)) {
+    s.decisions = raw.decisions.filter(d => d && d.mint && d.action)
+      .slice(-cfg.ops.maxStoredDecisions);
   }
   if (raw.paper && typeof raw.paper === 'object') {
     if (Number.isFinite(Number(raw.paper.cashSol))) s.paper.cashSol = Number(raw.paper.cashSol);
@@ -131,11 +142,92 @@ export function rememberMint(state, key, mint, cfg) {
   return true;
 }
 
+// Catat keputusan agent supaya Mini App bisa menunjukkan alasan
+// setiap skip/alert/paper, bukan hanya counter tolak agregat.
+export function recordDecision(state, decision, cfg) {
+  state.decisions.push(decision);
+  if (state.decisions.length > cfg.ops.maxStoredDecisions) {
+    state.decisions.splice(0,
+      state.decisions.length - cfg.ops.maxStoredDecisions);
+  }
+  if (decision.action === 'skip') state.counters.agentSkips += 1;
+  else if (decision.action === 'alert') state.counters.agentAlerts += 1;
+  else if (decision.action === 'paper') state.counters.agentPaperSignals += 1;
+  return decision;
+}
+
+// Hasil dipisah per band skor [Kita]: alert gross (TP/SL/24jam,
+// terpisah dari PnL) dan paper tertutup (WR/expectancy/PnL).
+// Denominator = alert/order tersimpan (maks 300), bukan seluruh
+// evaluasi; band 45-59 tidak pernah jadi paper definisi ini.
+export function bandStats(state, cfg) {
+  const bands = {};
+  for (const band of ['45-59', '60-74', '>=75']) {
+    bands[band] = { band, alerts: 0, alertBerjalan: 0, alertTp: 0,
+      alertSl: 0, alertSelesai: 0, alertTidakTerukur: 0,
+      alertResolved: 0, alertExpectancyGrossPct: null,
+      paperOpen: 0, paperQueued: 0, paperClosed: 0, paperWins: 0,
+      paperWinRatePct: null, paperExpectancyPct: null,
+      paperPnlSol: 0, _alertRets: [], _paperRets: [] };
+  }
+  for (const a of state.alerts) {
+    const b = bands[a.agent?.band || scoreBand(a.score?.total)];
+    if (!b) continue;
+    b.alerts += 1;
+    const o = a.outcome;
+    if (!o || o.status === 'tidak_terukur') b.alertTidakTerukur += 1;
+    else if (o.status === 'berjalan') b.alertBerjalan += 1;
+    else if (o.status === 'tp_dulu') { b.alertTp += 1; b._alertRets.push(cfg.ops.outcomeTpPct); }
+    else if (o.status === 'sl_dulu') { b.alertSl += 1; b._alertRets.push(cfg.ops.outcomeSlPct); }
+    else if (o.status === 'selesai_24h') {
+      b.alertSelesai += 1;
+      if (Number.isFinite(o.finalPct)) b._alertRets.push(o.finalPct);
+    }
+  }
+  for (const x of state.paper.positions) {
+    const b = bands[x.band || scoreBand(x.score)];
+    if (b) b.paperOpen += 1;
+  }
+  for (const x of state.paper.queue) {
+    const b = bands[x.alert?.agent?.band || scoreBand(x.alert?.score?.total)];
+    if (b) b.paperQueued += 1;
+  }
+  for (const o of state.paper.orders) {
+    const b = bands[o.band || scoreBand(o.score)];
+    if (!b) continue;
+    b.paperClosed += 1;
+    if (o.pnlSol > 0) b.paperWins += 1;
+    b.paperPnlSol += Number(o.pnlSol) || 0;
+    if (Number.isFinite(Number(o.returnPct))) b._paperRets.push(Number(o.returnPct));
+  }
+  for (const b of Object.values(bands)) {
+    b.alertResolved = b.alertTp + b.alertSl + b.alertSelesai;
+    if (b._alertRets.length) {
+      b.alertExpectancyGrossPct = b._alertRets.reduce((x, y) => x + y, 0) / b._alertRets.length;
+    }
+    if (b.paperClosed) b.paperWinRatePct = b.paperWins / b.paperClosed * 100;
+    if (b._paperRets.length) {
+      b.paperExpectancyPct = b._paperRets.reduce((x, y) => x + y, 0) / b._paperRets.length;
+    }
+    delete b._alertRets; delete b._paperRets;
+  }
+  return bands;
+}
+
 // Antrean paper prioritas skor [Kita]: alert kena cap/cash/quote
 // gagal tidak hilang oleh cooldown alert; dicoba lagi tiap siklus
 // urut skor tertinggi lalu alert tertua, kedaluwarsa
 // queueExpiryMin dan maks queueMaxAttempts percobaan entry.
 export function enqueuePaper(state, alert, cfg, now, reason) {
+  // Agent deterministik: hanya sinyal paperEligible yang antre.
+  // Alert 45-59 / tanpa konfirmasi hidup tidak masuk antrean.
+  const eligible = alert.agent ? alert.agent.paperEligible
+    : (alert.score?.total ?? 0) >= cfg.paper.minScore;
+  if (!eligible) {
+    alert.paper = { status: 'alert_saja',
+      reason: (alert.agent?.reasons || ['skor_paper_di_bawah_60']).join(',') };
+    return null;
+  }
   if (state.paper.positions.some(x => x.mint === alert.mint)) return null;
   const existing = state.paper.queue.find(x => x.alert.mint === alert.mint);
   if (existing) {
@@ -207,6 +299,9 @@ export function openPaperPosition(state, alert, entryQuote, probeQuote, cfg, now
   const pos = {
     id: `${alert.mint}-${now}`, mint: alert.mint, symbol: alert.symbol,
     name: alert.name || null, score: alert.score?.total ?? null,
+    band: alert.agent?.band || scoreBand(alert.score?.total),
+    agentReasons: alert.agent?.reasons || null,
+    discoveryPriority: alert.metrics?.discoveryPriority ?? null,
     conviction: alert.conviction || null, openedAt: now,
     sizeSol, entryFeeSol, totalCostSol,
     tokenAmountRaw: String(entryQuote.outAmount),

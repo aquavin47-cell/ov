@@ -1,8 +1,8 @@
 {
-  "_keterangan": "Early Signal Alpha Feed + PAPER entry definisi paper-3 [User 22 Des 2026]. PAPER dipaksa: tanpa live/wallet/signing/swap transaction. Skor/ambang [Kita], bukan skor proprietary Degen Hunter. Bukan rekomendasi beli.",
+  "_keterangan": "Early Signal Agent GMGN deterministik + PAPER definisi paper-4 [User 22 Des 2026]. Bukan LLM tiap siklus. PAPER dipaksa: tanpa live/wallet/signing/swap transaction. Skor/ambang [Kita], bukan skor proprietary Degen Hunter. Bukan rekomendasi beli.",
   "discovery": {
     "_budget": "[Kita] maks 3 discovery + 8 info/security = 11 request/siklus 2 menit, pacing 2,0 detik = 22 detik pacing, burst maks 30/menit, maks 330/jam rata-rata 5,5/menit. Selama cooldown 429 nol request.",
-    "_keterangan": "[Kita] tiap 2 menit: 1x trenches (new/near/completed) + rank 5m volume + rank 1h volume, dedupe per mint, prioritas shortlist volume absolut. Info+security maks 4 kandidat/siklus rotasi identitas, cache 5 menit/mint.",
+    "_keterangan": "[Kita] tiap 2 menit: 1x trenches (new/near/completed) + rank 5m volume + rank 1h volume, dedupe per mint. Prioritas shortlist agent: pace volume 5m terhadap 1h, umur muda, turnover volume/MC, likuiditas, overlap sumber; bukan volume absolut terbesar. Info+security maks 4 kandidat/siklus rotasi identitas, cache 5 menit/mint.",
     "cycleSec": 120,
     "gmgnPacingMs": 2000,
     "infoCacheMin": 5,
@@ -65,10 +65,11 @@
     "_outcome": "[Kita] Hasil alert tetap diukur terpisah dari PnL paper: MC Jupiter saat alert basis bila terindeks, TP +30%/SL -20% horizon 24 jam, kotor sebelum biaya. Paper memakai quote fill dan biaya model.",
     "outcomeHorizonHours": 24,
     "outcomeTpPct": 30,
-    "outcomeSlPct": -20
+    "outcomeSlPct": -20,
+    "maxStoredDecisions": 300
   },
   "paper": {
-    "_keterangan": "[Kita] Alert lolos skor>=45 jadi sinyal paper/antrean. Modal 1 SOL, size 0,05 SOL, maks 3 posisi, satu posisi/mint. Entry quote+sell-probe >=70% size. TP +30% SL -20% time-stop 24 jam return bersih, biaya model 1%/sisi. Quote exit gagal=posisi pending retry dan staleness ditampilkan.",
+    "_keterangan": "[Kita] Agent deterministik: alert skor>=45; paper hanya skor>=60 plus konfirmasi hidup (buy+sell 5m >0, vol5m>=500, swaps5m>=10, likuiditas>=5000) dan sell-probe Jupiter. Skor 45-59 alert saja. Modal 1 SOL, size 0,05 SOL, maks 3 posisi, satu posisi/mint. Entry quote+sell-probe >=70% size. TP +30% SL -20% time-stop 24 jam return bersih, biaya model 1%/sisi.",
     "capitalSol": 1,
     "sizeSol": 0.05,
     "maxPositions": 3,
@@ -84,6 +85,10 @@
     "queueMaxAttempts": 5,
     "queueRetrySec": 120,
     "maxEntryAttemptsPerCycle": 2,
-    "_antrean": "[Kita] Alert kena cap/cash/quote gagal masuk antrean prioritas skor tertinggi lalu tertua, maks 20, kedaluwarsa 30 menit, maks 5 percobaan entry, retry tiap >=120 detik, maks 2 percobaan entry/siklus."
+    "_antrean": "[Kita] Hanya sinyal paper skor>=60+konfirmasi hidup yang antre. Kena cap/cash/quote gagal tetap antre prioritas skor tertinggi lalu tertua, maks 20, kedaluwarsa 30 menit, maks 5 percobaan entry, retry tiap >=120 detik, maks 2 percobaan entry/siklus.",
+    "minScore": 60,
+    "confirmMinVolume5mUsd": 500,
+    "confirmMinSwaps5m": 10,
+    "confirmMinLiquidityUsd": 5000
   }
 }

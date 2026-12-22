@@ -185,7 +185,10 @@ async function gmgnRequestRetry(path, params, cfg, opts, kind, body = null) {
 }
 // Discovery [Kita]: trenches (new/near/completed, limit maks 60/section)
 // + rank interval volume. Baris dinormalisasi; volume interval rank
-// BUKAN volume jendela lain. Gerbang persis dari token info.
+// BUKAN volume jendela lain: rank5m mengisi volume5m, rank1h
+// volume1h, trenches volume_24h tetap volume24h. Field jendela
+// eksplisit di baris (volume_5m dst) dibaca apa adanya bila ada.
+// Gerbang persis dari token info.
 export function parseDiscoveryRow(row, source) {
   if (!row?.address) return null;
   const createdSec = firstNum(row.creation_timestamp, row.created_timestamp, row.open_timestamp);
@@ -197,6 +200,12 @@ export function parseDiscoveryRow(row, source) {
     liquidityUsd: firstNum(row.liquidity),
     holders: firstNum(row.holder_count),
     intervalVolumeUsd: firstNum(row.volume, row.volume_24h),
+    volume5mUsd: firstNum(row.volume_5m, source === 'rank5m' ? row.volume : null),
+    volume1hUsd: firstNum(row.volume_1h, source === 'rank1h' ? row.volume : null),
+    volume6hUsd: firstNum(row.volume_6h, source === 'rank6h' ? row.volume : null),
+    volume24hUsd: firstNum(row.volume_24h, source === 'rank24h' ? row.volume : null),
+    swaps5m: firstNum(row.swaps_5m),
+    swaps1h: firstNum(row.swaps_1h),
     isWashTrading: row.is_wash_trading === true || row.is_wash_trading === 1 || row.is_wash_trading === '1'
       ? true : (row.is_wash_trading === false || row.is_wash_trading === 0 || row.is_wash_trading === '0' ? false : null),
     rugRatio: firstNum(row.rug_ratio),
@@ -213,6 +222,48 @@ function mergeCandidate(map, cand) {
   }
   if (!prev.name && cand.name) prev.name = cand.name;
   prev.intervalVolumeUsd = Math.max(prev.intervalVolumeUsd || 0, cand.intervalVolumeUsd || 0) || null;
+  for (const k of ['volume5mUsd', 'volume1hUsd', 'volume6hUsd', 'volume24hUsd',
+    'swaps5m', 'swaps1h']) {
+    if (cand[k] != null) prev[k] = Math.max(prev[k] || 0, cand[k]);
+  }
+}
+// Prioritas discovery agent [Kita]: volume naik + token muda,
+// BUKAN volume absolut terbesar (itu mengejar wash/token yang
+// sudah jalan). Skor 0-100 = pace 45 + umur muda 25 + turnover
+// 15 + likuiditas 10 + overlap sumber 5. Pace = volume5m
+// disetahunkan-jam (x12) dibagi volume1h; tanpa dua jendela,
+// pace dari turnover volume/MC. Volume absolut hanya masuk
+// relatif terhadap MC, tidak pernah sebagai angka mentah.
+export function discoveryPriority(cand, now = Date.now()) {
+  const clamp01 = (v) => Math.min(1, Math.max(0, v));
+  const mc = cand.marketCapUsd > 0 ? cand.marketCapUsd : null;
+  const ageMin = cand.createdAt != null
+    ? Math.max(0, (now - cand.createdAt) / 60_000) : null;
+  const paceRatio = cand.volume5mUsd != null && cand.volume1hUsd > 0
+    ? (cand.volume5mUsd * 12) / cand.volume1hUsd : null;
+  const turnover5m = mc && cand.volume5mUsd != null
+    ? cand.volume5mUsd / mc : null;
+  const turnover1h = mc && cand.volume1hUsd != null
+    ? cand.volume1hUsd / mc : null;
+  const pace = paceRatio != null ? clamp01(paceRatio / 6)
+    : turnover5m != null ? clamp01(turnover5m)
+    : turnover1h != null ? clamp01(turnover1h / 3)
+    : mc && cand.volume24hUsd != null ? clamp01(cand.volume24hUsd / mc / 10)
+    : 0;
+  const youth = ageMin == null ? 0.3 : 60 / (60 + ageMin);
+  const turnover = turnover5m != null ? clamp01(turnover5m)
+    : turnover1h != null ? clamp01(turnover1h / 3) : 0;
+  const liquidity = clamp01((cand.liquidityUsd || 0) / 20_000);
+  const overlap = clamp01((cand.sources?.length || 1) / 3);
+  const score = 45 * pace + 25 * youth + 15 * turnover
+    + 10 * liquidity + 5 * overlap;
+  return {
+    score: Math.round(score * 10) / 10,
+    paceRatio: paceRatio == null ? null : Math.round(paceRatio * 100) / 100,
+    ageMin: ageMin == null ? null : Math.round(ageMin),
+    turnover5mPct: turnover5m == null ? null
+      : Math.round(turnover5m * 1000) / 10,
+  };
 }
 export async function fetchDiscovery(cfg, now = Date.now(), opts = {}) {
   const env = opts.env ?? process.env;
@@ -277,7 +328,8 @@ export async function fetchDiscovery(cfg, now = Date.now(), opts = {}) {
   meta.unique = byMint.size;
   // Prefilter kasar [Kita] sebelum bakar info/security: umur dan MC
   // discovery di dalam early band (dilebarkan sedikit untuk gerak
-  // harga), sisanya diputuskan token info. Prioritas volume absolut.
+  // harga), sisanya diputuskan token info. Urutan shortlist =
+  // prioritas agent volume naik/token muda, bukan volume absolut.
   const g = cfg.gate;
   const candidates = [...byMint.values()].filter(c => {
     if (c.createdAt != null) {
@@ -287,7 +339,15 @@ export async function fetchDiscovery(cfg, now = Date.now(), opts = {}) {
     if (c.marketCapUsd != null
       && (c.marketCapUsd < g.minMarketCapUsd * 0.7 || c.marketCapUsd > g.maxMarketCapUsd * 1.3)) return false;
     return true;
-  }).sort((a, b) => (b.intervalVolumeUsd || 0) - (a.intervalVolumeUsd || 0)
+  });
+  for (const c of candidates) {
+    const p = discoveryPriority(c, now);
+    c.discoveryPriority = p.score;
+    c.discoveryPaceRatio = p.paceRatio;
+    c.discoveryAgeMin = p.ageMin;
+    c.discoveryTurnover5mPct = p.turnover5mPct;
+  }
+  candidates.sort((a, b) => b.discoveryPriority - a.discoveryPriority
     || (b.liquidityUsd || 0) - (a.liquidityUsd || 0)
     || a.mint.localeCompare(b.mint));
   return { candidates, meta };
