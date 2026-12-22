@@ -1,5 +1,5 @@
-// GMGN OpenAPI read-only: market rank (discovery) + token_kline 15m
-// (candle play pullback).
+// GMGN OpenAPI read-only: trenches + market rank (discovery) +
+// token info/security (narasi/sampah/volume). Alert saja.
 // Bukan jalur live/trading: tidak ada swap/order/wallet.
 // Auth rute baca: X-APIKEY + timestamp + client_id. Dokumentasi GMGN:
 // query hanya butuh API key; private key hanya untuk trading/swap,
@@ -29,7 +29,7 @@ export function gmgnStatus(env = process.env, opts = {}) {
 }
 const BANNED_MIN_COOLDOWN_MS = 10 * 60_000; // [Kita] khusus banned tanpa reset resmi
 const state = { cooldownUntil: 0, authBackoffMs: 2 * 60_000, rateBackoffMs: 5_000, lastRequestAt: 0, cooldownReason: null };
-const stats = { rankRequests: 0, klineRequests: 0, rateLimited: 0, seen: 0, lastError: null };
+const stats = { discoveryRequests: 0, infoRequests: 0, securityRequests: 0, rateLimited: 0, seen: 0, lastError: null };
 export function gmgnStats(now = Date.now()) {
   return { ...stats, cooldownRemainingSec: Math.max(0, Math.ceil((state.cooldownUntil - now) / 1000)), cooldownUntil: state.cooldownUntil, cooldownReason: state.cooldownReason };
 }
@@ -80,13 +80,16 @@ function noteCooldown(err, now) {
   return true;
 }
 function noteSuccess() { state.authBackoffMs = 2 * 60_000; state.rateBackoffMs = 5_000; state.cooldownReason = null; }
-async function gmgnRequest(path, { params = {}, env = process.env, fetchImpl = globalThis.fetch, now = Date.now(), timeoutMs = 15_000, uuid = randomUUID } = {}) {
+async function gmgnRequest(path, { params = {}, body = null, env = process.env, fetchImpl = globalThis.fetch, now = Date.now(), timeoutMs = 15_000, uuid = randomUUID } = {}) {
   const url = new URL(`${BASE}${path}`);
   for (const [k, v] of Object.entries({ ...params, timestamp: Math.floor(now / 1000), client_id: uuid() })) {
     if (v != null) url.searchParams.set(k, String(v));
   }
   const res = await fetchImpl(url, {
-    headers: { 'X-APIKEY': String(env.GMGN_API_KEY).trim(), accept: 'application/json' },
+    method: body ? 'POST' : 'GET',
+    headers: { 'X-APIKEY': String(env.GMGN_API_KEY).trim(), accept: 'application/json',
+      ...(body ? { 'content-type': 'application/json' } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
     signal: AbortSignal.timeout(timeoutMs),
   });
   let payload = null; try { payload = await res.json(); } catch {}
@@ -147,7 +150,7 @@ async function pace(cfg, opts) {
 // sekali lagi. Banned dan 429 tanpa reset resmi tidak pernah
 // di-retry; cooldown dicatat pemanggil. Mengembalikan jumlah
 // request yang benar-benar dibuat.
-async function gmgnRequestRetry(path, params, cfg, opts, kind) {
+async function gmgnRequestRetry(path, params, cfg, opts, kind, body = null) {
   let requests = 0;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (Date.now() < state.cooldownUntil) {
@@ -161,7 +164,7 @@ async function gmgnRequestRetry(path, params, cfg, opts, kind) {
     stats[`${kind}Requests`] = (stats[`${kind}Requests`] || 0) + 1;
     try {
       const payload = await gmgnRequest(path, {
-        params, env: opts.env ?? process.env, now: Date.now(),
+        params, body, env: opts.env ?? process.env, now: Date.now(),
         fetchImpl: opts.fetchImpl || globalThis.fetch, uuid: opts.uuid,
         timeoutMs: cfg.ops.httpTimeoutMs,
       });
@@ -180,106 +183,85 @@ async function gmgnRequestRetry(path, params, cfg, opts, kind) {
   }
   throw new Error('tidak tercapai');
 }
-// Discovery rank union [Kita]: beberapa query interval/order_by
-// (limit 100 = maks dokumentasi resmi per query; rank 24h volume
-// saja hanya mengembalikan ~32 baris di VPS), dedupe per mint.
-// Prefilter server dilebarkan; gerbang persis dari kline. Rank hanya
-// shortlist, bukan keputusan entry. Volume baris interval <24h
-// BUKAN vol24: tidak pernah dipakai sebagai volume24hUsd, gerbang
-// vol24 tetap dihitung play dari kline 96 candle.
-export function parseRankRow(row, interval = '24h') {
+// Discovery [Kita]: trenches (new/near/completed, limit maks 60/section)
+// + rank interval volume. Baris dinormalisasi; volume interval rank
+// BUKAN volume jendela lain. Gerbang persis dari token info.
+export function parseDiscoveryRow(row, source) {
   if (!row?.address) return null;
-  const createdSec = firstNum(row.creation_timestamp, row.created_timestamp);
-  const priceUsd = firstNum(typeof row.price === 'object' ? row.price?.price : row.price);
-  const marketCapUsd = firstNum(row.market_cap, row.usd_market_cap);
+  const createdSec = firstNum(row.creation_timestamp, row.created_timestamp, row.open_timestamp);
   return {
     mint: row.address,
     symbol: row.symbol || row.address.slice(0, 4) + '…' + row.address.slice(-4),
-    marketCapUsd, priceUsd,
-    mcScale: marketCapUsd > 0 && priceUsd > 0 ? marketCapUsd / priceUsd : null,
+    name: typeof row.name === 'string' ? row.name : '',
+    marketCapUsd: firstNum(row.market_cap, row.usd_market_cap),
     liquidityUsd: firstNum(row.liquidity),
-    volume24hUsd: interval === '24h' ? firstNum(row.volume, row.volume_24h) : firstNum(row.volume_24h),
-    intervalVolumeUsd: firstNum(row.volume),
-    // Prioritas shortlist saja: volume interval dinormalisasi ke laju
-    // harian supaya volume 1h tidak dibandingkan mentah dengan 24h.
-    priorityVolumeUsd: (() => { const v = firstNum(row.volume);
-      const factor = { '1m': 1440, '5m': 288, '1h': 24, '6h': 4, '24h': 1 }[interval] || 1;
-      return v == null ? null : v * factor; })(),
-    sourceInterval: interval,
-    // creation_timestamp live dalam detik; terima milidetik juga supaya
-    // perubahan satuan tidak membuat semua token terlihat dari masa depan.
+    holders: firstNum(row.holder_count),
+    intervalVolumeUsd: firstNum(row.volume, row.volume_24h),
+    isWashTrading: row.is_wash_trading === true || row.is_wash_trading === 1 || row.is_wash_trading === '1'
+      ? true : (row.is_wash_trading === false || row.is_wash_trading === 0 || row.is_wash_trading === '0' ? false : null),
+    rugRatio: firstNum(row.rug_ratio),
     createdAt: createdSec ? (createdSec > 1e12 ? createdSec : createdSec * 1000) : null,
-    sources: [],
+    sources: [source],
   };
 }
-export function prefilter(c, now, cfg) {
-  const d = cfg.discovery;
-  if (c.createdAt == null || now - c.createdAt < cfg.play.minAgeHours * 3_600_000) return false;
-  if (c.marketCapUsd == null || c.marketCapUsd < d.prefilterMcMinUsd || c.marketCapUsd > d.prefilterMcMaxUsd) return false;
-  if (!(c.mcScale > 0)) return false; // tanpa skala MC/harga gerbang MC tidak terukur, jangan bakar kline
-  if (c.volume24hUsd != null && c.volume24hUsd < d.prefilterVolume24hMinUsd) return false;
-  return true;
-}
-export function rankQueries(cfg) {
-  const q = cfg.discovery.rankQueries;
-  if (Array.isArray(q) && q.length) return q;
-  return [{ interval: cfg.discovery.rankInterval || '24h', orderBy: 'volume', direction: 'desc' }];
-}
-// Gabung baris mint yang sama dari query berbeda: data query 24h
-// (vol24 sah) menang, field kosong diisi query lain, sumber dicatat.
-function mergeCandidate(map, cand, source) {
+function mergeCandidate(map, cand) {
   const prev = map.get(cand.mint);
-  if (!prev) { cand.sources = [source]; map.set(cand.mint, cand); return; }
-  prev.sources.push(source);
-  // Data query 24h menang atas interval lebih pendek (vol24 sah dan
-  // MC/harga paling segar untuk gerbang); sesama 24h ambil yang
-  // terakhir. Sebelumnya field pertama menang walau dari query 6h/1h.
-  const candIs24 = cand.sourceInterval === '24h';
-  const prevIs24 = prev.sourceInterval === '24h';
-  for (const k of ['marketCapUsd', 'priceUsd', 'mcScale', 'liquidityUsd', 'createdAt']) {
-    if (cand[k] != null && (prev[k] == null || candIs24 || !prevIs24)) prev[k] = cand[k];
+  if (!prev) { map.set(cand.mint, cand); return; }
+  for (const s of cand.sources) if (!prev.sources.includes(s)) prev.sources.push(s);
+  for (const k of ['marketCapUsd', 'liquidityUsd', 'holders', 'createdAt', 'isWashTrading', 'rugRatio']) {
+    if (prev[k] == null && cand[k] != null) prev[k] = cand[k];
   }
-  if (cand.volume24hUsd != null) {
-    prev.volume24hUsd = prev.volume24hUsd == null ? cand.volume24hUsd
-      : Math.max(prev.volume24hUsd, cand.volume24hUsd);
-  }
-  if (candIs24) prev.sourceInterval = '24h';
+  if (!prev.name && cand.name) prev.name = cand.name;
   prev.intervalVolumeUsd = Math.max(prev.intervalVolumeUsd || 0, cand.intervalVolumeUsd || 0) || null;
-  prev.priorityVolumeUsd = Math.max(prev.priorityVolumeUsd || 0, cand.priorityVolumeUsd || 0) || null;
 }
-export async function fetchRank(cfg, now = Date.now(), opts = {}) {
+export async function fetchDiscovery(cfg, now = Date.now(), opts = {}) {
   const env = opts.env ?? process.env;
   const status = gmgnStatus(env, opts);
-  const queries = rankQueries(cfg);
   const meta = { enabled: status.enabled, reason: status.reason, requests: 0, seen: 0, unique: 0,
-    queries: queries.length, queriesDone: 0, partial: false, skipped: null, cooldownSec: 0, cooldownUntil: 0, cooldownReason: null, error: null };
+    queries: 1 + cfg.discovery.rankQueries.length, queriesDone: 0, partial: false,
+    skipped: null, cooldownSec: 0, cooldownUntil: 0, cooldownReason: null, error: null };
   if (!status.enabled) return { candidates: [], meta };
   const byMint = new Map();
-  for (const q of queries) {
+  const jobs = [
+    { kind: 'trenches', path: '/v1/trenches', params: { chain: 'sol' },
+      body: { version: 'v2', limit: cfg.discovery.trenchesLimit } },
+    ...cfg.discovery.rankQueries.map(q => ({
+      kind: `rank${q.interval}`, path: '/v1/market/rank',
+      params: { chain: 'sol', interval: q.interval, limit: cfg.discovery.rankLimit,
+        order_by: q.orderBy || 'volume', direction: q.direction || 'desc' }, body: null })),
+  ];
+  for (const job of jobs) {
     if (Date.now() < state.cooldownUntil) {
       meta.cooldownSec = Math.ceil((state.cooldownUntil - Date.now()) / 1000);
       meta.cooldownUntil = state.cooldownUntil; meta.cooldownReason = state.cooldownReason;
       if (!byMint.size) { meta.skipped = 'backoff'; meta.error = stats.lastError; return { candidates: [], meta }; }
       meta.partial = true;
-      meta.error = meta.error || `rank union berhenti di cooldown ${meta.cooldownSec}dtk, memakai ${meta.queriesDone}/${queries.length} query`;
+      meta.error = meta.error || `discovery berhenti di cooldown ${meta.cooldownSec}dtk, memakai ${meta.queriesDone}/${jobs.length} query`;
       break;
     }
     try {
-      const { payload, requests } = await gmgnRequestRetry('/v1/market/rank', {
-        chain: 'sol', interval: q.interval, limit: cfg.discovery.rankLimit,
-        order_by: q.orderBy || 'volume', direction: q.direction || 'desc',
-        min_marketcap: cfg.discovery.prefilterMcMinUsd, max_marketcap: cfg.discovery.prefilterMcMaxUsd,
-      }, cfg, { ...opts, env }, 'rank');
+      const { payload, requests } = await gmgnRequestRetry(job.path, job.params, cfg,
+        { ...opts, env }, 'discovery', job.body);
       meta.requests += requests;
-      const rows = payload?.data?.rank ?? payload?.data?.data?.rank ?? payload?.data?.list;
-      if (!Array.isArray(rows)) throw new Error('format respons rank GMGN tidak dikenal (data.rank bukan array)');
+      const data = payload?.data ?? payload;
+      let rows = [];
+      if (job.kind === 'trenches') {
+        if (!data || typeof data !== 'object') throw new Error('format respons trenches GMGN tidak dikenal');
+        for (const [section, list] of Object.entries(data)) {
+          if (!Array.isArray(list)) continue;
+          for (const row of list) {
+            const cand = parseDiscoveryRow(row, `trenches/${section}`);
+            if (cand) { rows.push(cand); }
+          }
+        }
+      } else {
+        const list = data?.rank ?? data?.data?.rank ?? data?.list;
+        if (!Array.isArray(list)) throw new Error('format respons rank GMGN tidak dikenal (data.rank bukan array)');
+        rows = list.map(row => parseDiscoveryRow(row, job.kind)).filter(Boolean);
+      }
       meta.seen += rows.length; stats.seen += rows.length;
       meta.queriesDone += 1;
-      const source = `${q.interval}/${q.orderBy || 'volume'}`;
-      for (const row of rows) {
-        const cand = parseRankRow(row, q.interval);
-        if (cand) mergeCandidate(byMint, cand, source);
-      }
+      for (const cand of rows) mergeCandidate(byMint, cand);
     } catch (e) {
       meta.requests += e.requests || 0;
       noteCooldown(e, Date.now());
@@ -287,130 +269,52 @@ export async function fetchRank(cfg, now = Date.now(), opts = {}) {
       meta.cooldownSec = Math.max(0, Math.ceil((state.cooldownUntil - Date.now()) / 1000));
       meta.cooldownUntil = state.cooldownUntil; meta.cooldownReason = state.cooldownReason;
       if (!byMint.size) { meta.error = e.message; return { candidates: [], meta }; }
-      // Sebagian query sudah memberi kandidat: pakai yang ada, jangan
-      // buang discovery jendela ini hanya karena query terakhir 429.
       meta.partial = true;
-      meta.error = `rank union sebagian (${meta.queriesDone}/${queries.length} query): ${e.message}`;
+      meta.error = `discovery sebagian (${meta.queriesDone}/${jobs.length} query): ${e.message}`;
       break;
     }
   }
   meta.unique = byMint.size;
-  // Prioritas urutan saja (bukan gerbang): volume terbesar yang
-  // terukur, supaya cap shortlist/kline membuang yang paling sepi.
-  const priority = (c) => Math.max(c.volume24hUsd || 0, c.priorityVolumeUsd || 0);
-  const candidates = [...byMint.values()]
-    .filter(c => prefilter(c, now, cfg))
-    .sort((a, b) => priority(b) - priority(a))
-    .slice(0, cfg.discovery.shortlistMax);
+  // Prefilter kasar [Kita] sebelum bakar info/security: umur dan MC
+  // discovery di dalam band gerbang (dilebarkan sedikit untuk gerak
+  // harga), sisanya diputuskan token info. Prioritas volume/MC.
+  const g = cfg.gate;
+  const candidates = [...byMint.values()].filter(c => {
+    if (c.createdAt != null) {
+      const ageMin = (now - c.createdAt) / 60_000;
+      if (ageMin < g.minAgeMin || ageMin > g.maxAgeHours * 60) return false;
+    }
+    if (c.marketCapUsd != null
+      && (c.marketCapUsd < g.minMarketCapUsd * 0.7 || c.marketCapUsd > g.maxMarketCapUsd * 1.3)) return false;
+    return true;
+  }).sort((a, b) => ((b.intervalVolumeUsd || 0) / Math.max(1, b.marketCapUsd || 1))
+    - ((a.intervalVolumeUsd || 0) / Math.max(1, a.marketCapUsd || 1)));
   return { candidates, meta };
 }
-// Kline 15m GMGN (dokumentasi resmi): volume = nilai USD candle,
-// amount = jumlah token. Play/backtest memakai volume USD; memakai
-// amount mengacaukan volume USD dan gerbang vol24. from/to MILIDETIK (CLI resmi
-// menerima detik lalu mengonversi ke milidetik). Candle kosong mungkin tidak
-// dikembalikan: slot 15m yang hilang diisi o=h=l=c=close sebelumnya,
-// v=0 [Kita] supaya indeks 96 candle = 24 jam tetap persis seperti cache
-// backtest yang kontinu.
-export function parseKline(payload, cfg) {
-  const rows = payload?.data?.list || payload?.data?.data?.list || payload?.data || [];
-  if (!Array.isArray(rows)) return [];
-  const candleMs = cfg.play.candleMinutes * 60_000;
-  const bySlot = new Map();
-  for (const r of rows) {
-    const rawTime = Number(r.time);
-    const o = numOrNull(r.open), h = numOrNull(r.high), l = numOrNull(r.low), c = numOrNull(r.close);
-    const volumeUsd = numOrNull(r.volume);
-    const amountTokens = numOrNull(r.amount);
-    const v = volumeUsd != null ? volumeUsd
-      : (amountTokens != null && c > 0 ? amountTokens * c : null);
-    if (!Number.isFinite(rawTime) || rawTime <= 0 || o == null || h == null || l == null || c == null
-      || o <= 0 || h <= 0 || l <= 0 || c <= 0 || h < l || h < Math.max(o, c) || l > Math.min(o, c)) continue;
-    const tMs = rawTime > 1e12 ? rawTime : rawTime * 1000;
-    const slot = Math.floor(tMs / candleMs) * candleMs;
-    bySlot.set(slot, { t: slot, o, h, l, c, v: v == null || v < 0 ? 0 : v });
-  }
-  if (!bySlot.size) return [];
-  const slots = [...bySlot.keys()].sort((a, b) => a - b);
-  const out = [];
-  let prevClose = null;
-  // Batasi rentang isi slot: respons di luar jendela minta tidak boleh
-  // membuat loop raksasa. Target klineCandles (400) dipertahankan supaya
-  const keep = (cfg.discovery?.klineCandles || cfg.play.historyCandles + 24) + 80;
-  const from = Math.max(slots[0], slots[slots.length - 1] - (keep - 1) * candleMs);
-  for (const t of slots) { if (t < from) prevClose = bySlot.get(t).c; else break; }
-  for (let t = from; t <= slots[slots.length - 1]; t += candleMs) {
-    const hit = bySlot.get(t);
-    if (hit) { out.push(hit); prevClose = hit.c; }
-    else if (prevClose != null) out.push({ t, o: prevClose, h: prevClose, l: prevClose, c: prevClose, v: 0, filled: true });
-  }
-  return out;
-}
-// Hasil terstruktur supaya pemanggil tahu request benar-benar dibuat
-// atau dilewati cooldown (denominator kline tidak boleh menggelembung).
-export async function fetchKline(mint, cfg, now = Date.now(), opts = {}) {
+// Info + security satu mint. Berhenti di 429: error sistemik tidak
+// diulang per kandidat, cooldown dicatat dan pemanggil berhenti.
+export async function fetchInfoSecurity(mint, cfg, opts = {}) {
   const env = opts.env ?? process.env;
-  if (!gmgnStatus(env, opts).enabled) return { candles: null, requests: 0, skipped: 'gmgn_mati', error: null };
-  if (now < state.cooldownUntil) {
-    return { candles: null, requests: 0, skipped: 'backoff', error: null,
-      cooldownSec: Math.ceil((state.cooldownUntil - now) / 1000),
+  if (!gmgnStatus(env, opts).enabled) return { info: null, sec: null, requests: 0, skipped: 'gmgn_mati', error: null };
+  if (Date.now() < state.cooldownUntil) {
+    return { info: null, sec: null, requests: 0, skipped: 'backoff', error: null,
+      cooldownSec: Math.ceil((state.cooldownUntil - Date.now()) / 1000),
       cooldownUntil: state.cooldownUntil, cooldownReason: state.cooldownReason };
   }
-  // GMGN token_kline terbukti live 18 Des 2026 mengembalikan MAKS 100
-  // candle/request walau rentang panjang diminta. Play butuh 98 slot
-  // (96 riwayat + sinyal + entry), target 100 = 1 chunk/kandidat.
-  // Pagination chunk 100 slot tetap ada bila target dinaikkan di
-  // config; chunk terverifikasi live kontigu tanpa tumpang tindih.
-  const candleMs = cfg.play.candleMinutes * 60_000;
-  const chunkCandles = Math.min(100, cfg.discovery?.klineChunkCandles || 100);
-  let target = Math.max(1, Math.floor(opts.klineCandles || cfg.discovery?.klineCandles || 100));
-  const entrySlot = Math.floor(now / candleMs) * candleMs;
-  if (Number.isFinite(Number(opts.createdAt)) && Number(opts.createdAt) > 0) {
-    // Token lebih muda dari target: jangan bakar chunk sebelum lahir.
-    const ageSlots = Math.floor((entrySlot - Number(opts.createdAt)) / candleMs) + 1;
-    target = Math.max(1, Math.min(target, ageSlots));
-  }
-  const chunks = Math.ceil(target / chunkCandles);
-  const allRows = [];
   let requests = 0;
-  for (let j = 0; j < chunks; j++) {
-    if (j > 0 && Date.now() < state.cooldownUntil) {
-      return { candles: null, requests, skipped: 'backoff', error: null,
-        cooldownSec: Math.ceil((state.cooldownUntil - Date.now()) / 1000),
-        cooldownUntil: state.cooldownUntil, cooldownReason: state.cooldownReason };
-    }
-    const endSlot = entrySlot - j * chunkCandles * candleMs; // slot terakhir chunk ini
-    const from = endSlot - (chunkCandles - 1) * candleMs;
-    const to = j === 0 ? now : endSlot + candleMs - 1;
-    try {
-      const res = await gmgnRequestRetry('/v1/market/token_kline', {
-        chain: 'sol', address: mint, resolution: `${cfg.play.candleMinutes}m`,
-        from, to,
-      }, cfg, { ...opts, env }, 'kline');
-      requests += res.requests;
-      const rows = res.payload?.data?.list ?? res.payload?.data?.data?.list ?? res.payload?.data;
-      if (!Array.isArray(rows)) {
-        return { candles: null, requests, skipped: null,
-          error: 'format respons kline GMGN tidak dikenal (data.list bukan array)', status: null, cooldownSec: 0 };
-      }
-      allRows.push(...rows);
-      if (j === 0) {
-        // Candle entry belum ada = data GMGN terlambat; chunk lama tidak
-        // akan membuatnya muncul. Berhenti, pemanggil retry siklus
-        // berikutnya tanpa membakar kuota chunk sejarah.
-        const newest = parseKline({ data: { list: rows } }, cfg);
-        if (!newest.length || newest[newest.length - 1].t < entrySlot) {
-          return { candles: newest, requests, skipped: null, error: null, late: true };
-        }
-      }
-    } catch (e) {
-      requests += e.requests || 0;
-      noteCooldown(e, Date.now()); stats.lastError = e.message;
-      return { candles: null, requests, skipped: null, error: e.message,
-        status: e.status || null,
-        cooldownSec: Math.max(0, Math.ceil((state.cooldownUntil - Date.now()) / 1000)),
-        cooldownUntil: state.cooldownUntil, cooldownReason: state.cooldownReason };
-    }
+  try {
+    const a = await gmgnRequestRetry('/v1/token/info', { chain: 'sol', address: mint }, cfg, { ...opts, env }, 'info');
+    requests += a.requests;
+    const b = await gmgnRequestRetry('/v1/token/security', { chain: 'sol', address: mint }, cfg, { ...opts, env }, 'security');
+    requests += b.requests;
+    return { info: a.payload?.data ?? a.payload, sec: b.payload?.data ?? b.payload,
+      requests, skipped: null, error: null };
+  } catch (e) {
+    requests += e.requests || 0;
+    noteCooldown(e, Date.now()); stats.lastError = e.message;
+    return { info: null, sec: null, requests, skipped: null, error: e.message,
+      status: e.status || null,
+      cooldownSec: Math.max(0, Math.ceil((state.cooldownUntil - Date.now()) / 1000)),
+      cooldownUntil: state.cooldownUntil, cooldownReason: state.cooldownReason };
   }
-  return { candles: parseKline({ data: { list: allRows } }, cfg), requests, skipped: null, error: null };
 }
-

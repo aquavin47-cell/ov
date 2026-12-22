@@ -1,86 +1,138 @@
-// Fill paper dari quote Jupiter Swap API v2 /order TANPA taker
-// (transaction=null): tidak ada swap/signing/wallet. Key hanya env VPS.
-// Slippage dari config.trade.maxSlippageBps.
-export const SOL_MINT = 'So11111111111111111111111111111111111111112';
+// Jupiter Tokens API v2 resmi (developers.jup.ag/docs/tokens):
+// GET https://api.jup.ag/tokens/v2/search?query=<mint,mint,...>
+// maks 100 mint/request. Field: organicScore 0-100,
+// organicScoreLabel, isVerified, liquidity, holderCount, mcap,
+// audit {isSus? (hanya hadir bila terflag), mintAuthorityDisabled?,
+// freezeAuthorityDisabled?, topHoldersPercentage? (skala 0-100),
+// devBalancePercentage?, devMints?} — field audit kondisional,
+// absen = tidak terukur, bukan bersih.
+// Rate limit resmi: keyless 0,5 req/detik (30/menit), free key
+// 1 req/detik (60/menit) via header x-api-key, per organisasi.
+// Bot ini 1 request batch per siklus 5 menit. Alert saja: tidak
+// ada jalur trading/wallet/signing di file ini.
 const BASE = 'https://api.jup.ag';
-let cooldownUntil = 0;
-const decimalsCache = new Map();
-export function jupiterEnabled(env = process.env) { return Boolean(env.JUPITER_API_KEY?.trim()); }
-export function jupiterStatus(env = process.env, now = Date.now()) {
-  return { enabled: jupiterEnabled(env),
-    cooldownSec: Math.max(0, Math.ceil((cooldownUntil - now) / 1000)) };
+const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+
+export function jupiterStatus(env = process.env) {
+  return env.JUPITER_API_KEY && String(env.JUPITER_API_KEY).trim()
+    ? { enabled: true, keyPresent: true, reason: 'key_ada' }
+    : { enabled: true, keyPresent: false, reason: 'keyless_0,5rps' };
 }
-export function _resetJupiterForTest() { cooldownUntil = 0; decimalsCache.clear(); }
-async function getJson(url, apiKey, fetchImpl, timeoutMs) {
-  const res = await fetchImpl(url, { headers: { 'x-api-key': apiKey, accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
-  let body = null; try { body = await res.json(); } catch {}
-  if (!res.ok) {
-    const e = new Error(`HTTP ${res.status} Jupiter ${String(body?.errorMessage || body?.message || '').slice(0, 120)}`.trim());
-    e.status = res.status;
-    const ra = Number(res.headers?.get?.('retry-after'));
-    if (Number.isFinite(ra) && ra > 0) e.retryAfterMs = ra * 1000;
-    throw e;
+
+export function parseJupiterToken(row) {
+  if (!row?.id) return null;
+  const audit = row.audit || {};
+  return {
+    mint: row.id,
+    organicScore: num(row.organicScore),
+    organicScoreLabel: typeof row.organicScoreLabel === 'string' ? row.organicScoreLabel : null,
+    isVerified: typeof row.isVerified === 'boolean' ? row.isVerified : null,
+    liquidityUsd: num(row.liquidity),
+    holderCount: num(row.holderCount),
+    marketCapUsd: num(row.mcap),
+    isSus: audit.isSus === true ? true : null, // absen = tidak terflag, bukan bukti bersih
+    mintAuthorityDisabled: typeof audit.mintAuthorityDisabled === 'boolean' ? audit.mintAuthorityDisabled : null,
+    freezeAuthorityDisabled: typeof audit.freezeAuthorityDisabled === 'boolean' ? audit.freezeAuthorityDisabled : null,
+    topHoldersPct: num(audit.topHoldersPercentage),
+    devBalancePct: num(audit.devBalancePercentage),
+    devMints: num(audit.devMints),
+    organicVolumeShare1hPct: (() => {
+      const st = row.stats1h || {};
+      const total = (num(st.buyVolume) || 0) + (num(st.sellVolume) || 0);
+      const organic = (num(st.buyOrganicVolume) || 0) + (num(st.sellOrganicVolume) || 0);
+      return total > 0 && (st.buyOrganicVolume != null || st.sellOrganicVolume != null)
+        ? (organic / total) * 100 : null;
+    })(),
+    buyOrganicVolume1hUsd: num(row.stats1h?.buyOrganicVolume),
+    sellOrganicVolume1hUsd: num(row.stats1h?.sellOrganicVolume),
+    numTraders1h: num(row.stats1h?.numTraders),
+    numOrganicBuyers1h: num(row.stats1h?.numOrganicBuyers),
+  };
+}
+
+// Gerbang sampah Jupiter [Kita]. jup=null (tidak terindeks) = tolak
+// tercatat. Field kondisional absen = tidak terukur, dilabeli di
+// alert, tidak menolak sendiri (gerbang renounced tetap dari GMGN).
+export function jupiterGateReasons(jup, cfg) {
+  const g = cfg.gate;
+  if (!jup) return ['jupiter_tidak_terindeks'];
+  const r = [];
+  if (jup.organicScore == null) r.push('jupiter_organic_tidak_terukur');
+  else if (jup.organicScore < g.minOrganicScore) r.push('jupiter_organic_rendah');
+  if (jup.isSus === true) r.push('jupiter_is_sus');
+  if (jup.mintAuthorityDisabled === false) r.push('jupiter_mint_authority_aktif');
+  if (jup.freezeAuthorityDisabled === false) r.push('jupiter_freeze_authority_aktif');
+  if (jup.topHoldersPct != null && jup.topHoldersPct > g.maxJupiterTopHoldersPct) r.push('jupiter_top_holders_besar');
+  if (jup.devBalancePct != null && jup.devBalancePct > g.maxJupiterDevPct) r.push('jupiter_dev_besar');
+  if (jup.liquidityUsd != null && jup.liquidityUsd < g.minJupiterLiquidityUsd) r.push('jupiter_likuiditas_rendah');
+  if (jup.organicVolumeShare1hPct != null
+    && jup.organicVolumeShare1hPct < g.minJupiterOrganicVolumeSharePct) r.push('jupiter_organic_volume_rendah');
+  if (jup.numOrganicBuyers1h != null
+    && jup.numOrganicBuyers1h < g.minJupiterOrganicBuyers1h) r.push('jupiter_organic_buyers_sedikit');
+  return r;
+}
+
+const state = { cooldownUntil: 0, requests: 0, rateLimited: 0, lastError: null };
+export function jupiterStats(now = Date.now()) {
+  return { requests: state.requests, rateLimited: state.rateLimited,
+    cooldownRemainingSec: Math.max(0, Math.ceil((state.cooldownUntil - now) / 1000)),
+    lastError: state.lastError };
+}
+export function _resetJupiterForTest() {
+  state.cooldownUntil = 0; state.requests = 0; state.rateLimited = 0; state.lastError = null;
+}
+
+// Satu request batch untuk semua mint siklus ini (maks 100).
+// Gagal/429 = error dikembalikan, pemanggil tidak alert siklus itu
+// (filter sampah tidak dibuka diam-diam). 429: hormati
+// x-ratelimit-reset bila ada, selain itu cooldown 60 detik [Kita].
+export async function fetchJupiterTokens(mints, cfg, opts = {}) {
+  const env = opts.env ?? process.env;
+  const unique = [...new Set(mints)].slice(0, 100);
+  if (!unique.length) return { byMint: new Map(), requests: 0, error: null, skipped: null };
+  if (Date.now() < state.cooldownUntil) {
+    return { byMint: new Map(), requests: 0, skipped: 'backoff',
+      error: `Jupiter cooldown ${Math.ceil((state.cooldownUntil - Date.now()) / 1000)}dtk` };
   }
-  // Order bisa HTTP 200 tapi membawa errorCode (route gagal dsb).
-  if (body?.errorCode || body?.errorMessage) {
-    const e = new Error(`Jupiter ${body.errorCode || 'error'}: ${String(body.errorMessage || '').slice(0, 120)}`);
-    e.status = null; throw e;
+  const url = `${BASE}/tokens/v2/search?query=${unique.join(',')}`;
+  const headers = { accept: 'application/json' };
+  if (env.JUPITER_API_KEY && String(env.JUPITER_API_KEY).trim()) {
+    headers['x-api-key'] = String(env.JUPITER_API_KEY).trim();
   }
-  return body;
-}
-async function decimalsOf(mint, apiKey, fetchImpl, timeoutMs) {
-  if (decimalsCache.has(mint)) return decimalsCache.get(mint);
-  const body = await getJson(`${BASE}/price/v3?ids=${encodeURIComponent(mint)}`, apiKey, fetchImpl, timeoutMs);
-  const d = body?.[mint]?.decimals ?? body?.data?.[mint]?.decimals;
-  if (!Number.isInteger(d) || d < 0 || d > 18) throw new Error('desimal mint tidak terukur');
-  decimalsCache.set(mint, d); return d;
-}
-export async function jupiterQuote({ mint, side, sizeSol, tokenAmountRaw = null, decimals: decimalsHint = null, cfg, env = process.env, fetchImpl = globalThis.fetch, now = Date.now() } = {}) {
-  const base = { side, at: now, source: 'jupiter_quote' };
-  if (!jupiterEnabled(env)) return { ...base, ok: false, skipped: 'tanpa_key' };
-  if (now < cooldownUntil) return { ...base, ok: false, skipped: 'cooldown', error: 'cooldown sesudah 401/429' };
-  const apiKey = String(env.JUPITER_API_KEY).trim();
-  const timeoutMs = cfg?.ops?.httpTimeoutMs || 10000;
+  state.requests += 1;
+  let res;
   try {
-    const decimals = Number.isInteger(decimalsHint) ? decimalsHint : await decimalsOf(mint, apiKey, fetchImpl, timeoutMs);
-    const amountRaw = side === 'entry' ? String(Math.round(sizeSol * 1e9)) : String(tokenAmountRaw);
-    if (!/^\d+$/.test(amountRaw) || BigInt(amountRaw) <= 0n) throw new Error('amount quote tidak valid');
-    const params = new URLSearchParams({
-      inputMint: side === 'entry' ? SOL_MINT : mint,
-      outputMint: side === 'entry' ? mint : SOL_MINT,
-      amount: amountRaw, slippageBps: String(cfg.trade.maxSlippageBps),
+    res = await (opts.fetchImpl || globalThis.fetch)(url, {
+      headers, signal: AbortSignal.timeout(cfg.ops.httpTimeoutMs),
     });
-    const q = await getJson(`${BASE}/swap/v2/order?${params}`, apiKey, fetchImpl, timeoutMs);
-    const outRaw = q?.outAmount;
-    if (!outRaw || !/^\d+$/.test(String(outRaw)) || BigInt(outRaw) <= 0n) throw new Error('outAmount quote kosong');
-    let tokenAmount, proceedsSol = null, impliedSolPerToken;
-    if (side === 'entry') { tokenAmount = Number(outRaw) / 10 ** decimals; impliedSolPerToken = sizeSol / tokenAmount; }
-    else { tokenAmount = Number(amountRaw) / 10 ** decimals; proceedsSol = Number(outRaw) / 1e9; impliedSolPerToken = proceedsSol / tokenAmount; }
-    // priceImpact = percentage points (-0,1 = -0,1%); priceImpactPct
-    // lama/deprecated = rasio desimal, hanya fallback x100.
-    // Number(null) === 0: null wajib jadi NaN supaya fallback legacy
-    // tidak tertutup angka 0 karangan.
-    const pi = q.priceImpact == null || q.priceImpact === '' ? NaN : Number(q.priceImpact);
-    const piLegacy = q.priceImpactPct == null || q.priceImpactPct === '' ? NaN : Number(q.priceImpactPct);
-    return { ...base, ok: true, router: q.router ?? null,
-      priceImpactPct: Number.isFinite(pi) ? pi : (Number.isFinite(piLegacy) ? piLegacy * 100 : null),
-      decimals, tokenAmount, tokenAmountRaw: side === 'entry' ? String(outRaw) : amountRaw,
-      proceedsSol, impliedSolPerToken };
   } catch (e) {
-    if ([401, 403, 429].includes(e.status)) {
-      cooldownUntil = now + Math.max(10 * 60_000, e.retryAfterMs || 0);
-    }
-    return { ...base, ok: false, status: e.status ?? null, error: String(e.message || e).slice(0, 160) };
+    state.lastError = `Jupiter request gagal: ${e.message}`;
+    return { byMint: new Map(), requests: 1, error: state.lastError, skipped: null };
   }
-}
-// Probe bisa-dijual sebelum entry: quote beli lalu quote jual kembali
-// jumlah token yang sama. Gagal jual = skip (honeypot/tidak likuid).
-export async function entryWithSellProbe({ mint, decimals = null, cfg, env, fetchImpl, now = Date.now() } = {}) {
-  const entry = await jupiterQuote({ mint, side: 'entry', sizeSol: cfg.trade.sizeSolPerTrade, decimals, cfg, env, fetchImpl, now });
-  if (!entry.ok) return { ok: false, stage: 'entry_quote', entry };
-  if (!cfg.trade.requireSellProbe) return { ok: true, entry, probe: null, roundtripLossPct: null };
-  const probe = await jupiterQuote({ mint, side: 'exit', tokenAmountRaw: entry.tokenAmountRaw, decimals: entry.decimals, cfg, env, fetchImpl, now });
-  if (!probe.ok) return { ok: false, stage: 'sell_probe', entry, probe };
-  const roundtripLossPct = (1 - probe.proceedsSol / cfg.trade.sizeSolPerTrade) * 100;
-  return { ok: true, entry, probe, roundtripLossPct };
+  let payload = null;
+  try { payload = await res.json(); } catch {}
+  if (!res.ok) {
+    if (res.status === 429) {
+      state.rateLimited += 1;
+      const resetRaw = res.headers?.get?.('x-ratelimit-reset');
+      const resetNum = Number(resetRaw);
+      const resetMs = Number.isFinite(resetNum) && resetNum > 0
+        ? (resetNum > 1e12 ? resetNum : resetNum > 1e9 ? resetNum * 1000 : Date.now() + resetNum * 1000)
+        : Date.now() + 60_000;
+      state.cooldownUntil = Math.max(state.cooldownUntil, resetMs);
+    }
+    state.lastError = `HTTP ${res.status} Jupiter tokens/v2/search ${String(payload?.message || '').slice(0, 120)}`.trim();
+    return { byMint: new Map(), requests: 1, error: state.lastError, skipped: null, status: res.status };
+  }
+  if (!Array.isArray(payload)) {
+    state.lastError = 'format respons Jupiter tokens/v2/search tidak dikenal (bukan array)';
+    return { byMint: new Map(), requests: 1, error: state.lastError, skipped: null };
+  }
+  const byMint = new Map();
+  for (const row of payload) {
+    const parsed = parseJupiterToken(row);
+    if (parsed) byMint.set(parsed.mint, parsed);
+  }
+  state.lastError = null;
+  return { byMint, requests: 1, error: null, skipped: null };
 }

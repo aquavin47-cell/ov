@@ -1,130 +1,205 @@
-// Play pullback volume moderat — definisi persis backtest 17 Des 2026
-// (play_baru_pullback_volmoderat_expanding.py, varian relvol saja;
-// expanding 2 jam label shadow, bukan gerbang).
-// Candle 15m terurut [{t,o,h,l,c,v}] t=ms awal candle, v=volume USD.
-// Sinyal = candle tertutup terakhir; entry = open candle berikutnya.
-export function median(vals) {
-  if (!vals.length) return null;
-  const s = [...vals].sort((a, b) => a - b);
-  const m = Math.floor(s.length / 2);
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+// Klasifikasi narasi + gerbang volume hidup + skor [Kita].
+// Aturan narasi [User 22 Des 2026]: hanya berita, tweet viral, tech
+// benar-benar berguna, hewan viral; di luar itu skip.
+// Bot hanya membaca metadata GMGN (nama/deskripsi/link sosial).
+// Bot TIDAK bisa membuktikan viral/kegunaan: setiap alert membawa
+// label "belum terverifikasi". Tanpa bukti link yang cocok dengan
+// kelas narasinya = unknown = skip, tidak dikarang.
+const ANIMAL = /\b(cat|kitten|dog|puppy|shiba|doge|frog|pepe|monkey|ape|bear|bull|penguin|panda|otter|capybara|hamster|bunny|rabbit|fox|wolf|tiger|lion|elephant|whale|shark|octopus|duck|chicken|goat|horse|koala|raccoon|owl|turtle|snake|lizard|gecko|axolotl|kucing|anjing|monyet|beruang|bebek|ayam|kambing|kuda|kelinci|harimau|singa|gajah|paus|hiu|penyu|ular|burung)\b/i;
+const TECH = /\b(api|sdk|compiler|robot|robotics|miner|mining|protocol|open[ -]?source|devnet|mainnet|wallet|hardware|software|tools?|platform|infrastructure|infra|agents?|ai|ml|model|data|indexer|oracle|bridge|dex|perps|options|vault|yield|staking|node|validator|rpc|cli|library|framework|engine|app|application|service|network|chain|rollup|zk|privacy|encryption|compute|gpu|storage|messaging|payments?|browser|extension|dashboard|analytics|terminal|bot)\b/i;
+const NEWS = /\b(news|breaking|headline|press|announce[sd]?|announcement|election|president|trump|biden|fed|federal reserve|sec|etf|congress|senate|government|minister|policy|tariff|war|ceasefire|summit|berita|pemilu|presiden|pemerintah|menteri|kebijakan)\b/i;
+const NEWS_DOMAIN = /(reuters\.com|apnews\.com|bloomberg\.com|bbc\.(com|co\.uk)|cnn\.com|nytimes\.com|wsj\.com|ft\.com|theguardian\.com|aljazeera\.com|coindesk\.com|cointelegraph\.com|decrypt\.co|theblock\.co|kompas\.com|detik\.com|tempo\.co)/i;
+
+const clean = (v) => (typeof v === 'string' ? v.trim() : '');
+export function socialLinks(info) {
+  const link = info?.link || {};
+  const tw = clean(link.twitter_username);
+  return {
+    twitter: tw ? (tw.startsWith('http') ? tw : `https://x.com/${tw.replace(/^@/, '')}`) : '',
+    twitterRaw: tw,
+    website: clean(link.website),
+    telegram: clean(link.telegram),
+    github: clean(link.github),
+    instagram: clean(link.instagram),
+    tiktok: clean(link.tiktok),
+    youtube: clean(link.youtube),
+    description: clean(link.description),
+    verifyStatus: link.verify_status ?? null,
+  };
 }
-// Port persis find_support backtest: swing low l[j]<=min(l[j-2..j+2]),
-// kandidat j di [i-48, i-1), level dikelompokkan tol 3%, sentuhan
-// terpisah >=2 candle, >=2 sentuhan, pantulan max high sejak sentuhan
-// pertama s.d. sebelum sinyal >= level*1,08. Terbaik = sentuhan terbanyak.
-export function findSupport(candles, i, cfg) {
-  const p = cfg.play;
-  const l = candles.map(x => x.l), h = candles.map(x => x.h);
-  const swing = [];
-  for (let j = 2; j < candles.length - 2; j++) {
-    if (l[j] <= Math.min(l[j - 2], l[j - 1], l[j], l[j + 1], l[j + 2])) swing.push(j);
+
+// Mengembalikan {kelas, bukti, label} atau null (unknown = skip).
+// Nama token saja tidak pernah cukup: wajib link bukti yang cocok.
+export function classifyNarrative(cand, info) {
+  const s = socialLinks(info);
+  const text = `${cand?.name || ''} ${cand?.symbol || ''} ${s.description}`;
+  const hasSocial = !!(s.twitter || s.instagram || s.tiktok || s.youtube);
+  if (/\/status\/\d+/.test(s.twitterRaw) || /\/status\/\d+/.test(s.twitter)) {
+    return { kelas: 'tweet viral', bukti: s.twitter, label: 'tweet terhubung, viral belum terverifikasi' };
   }
-  const cand = swing.filter(j => j >= i - p.supportWindowCandles && j < i - 1);
-  let best = null;
-  for (const j0 of cand) {
-    const lvl = l[j0];
-    if (!(lvl > 0)) continue;
-    const touches = [];
-    for (const j of cand) {
-      if (Math.abs(l[j] / lvl - 1) <= p.supportTolerancePct / 100
-        && (!touches.length || j - touches[touches.length - 1] >= p.supportTouchGapCandles)) touches.push(j);
-    }
-    if (touches.length >= p.supportMinTouches
-      && Math.max(...h.slice(touches[0], i)) >= lvl * (1 + p.supportBouncePct / 100)) {
-      if (!best || touches.length > best.touches) best = { level: lvl, touches: touches.length };
-    }
+  if (ANIMAL.test(text) && hasSocial) {
+    return { kelas: 'hewan viral', bukti: s.instagram || s.tiktok || s.youtube || s.twitter,
+      label: 'hewan + sumber sosial terhubung, viral belum terverifikasi' };
   }
-  return best;
+  if (TECH.test(text) && (s.github || s.website)) {
+    return { kelas: 'tech berguna', bukti: s.github || s.website,
+      label: s.github ? 'tech + repo terhubung, kegunaan belum terverifikasi manual'
+        : 'tech + website terhubung, kegunaan belum terverifikasi manual' };
+  }
+  if (NEWS.test(text) && NEWS_DOMAIN.test(s.website)) {
+    return { kelas: 'berita', bukti: s.website, label: 'domain berita terhubung, isi belum terverifikasi' };
+  }
+  if (NEWS.test(text) && s.website) {
+    return { kelas: 'berita', bukti: s.website, label: 'klaim berita dari website token, belum terverifikasi' };
+  }
+  return null;
 }
-// meta: {createdAt ms|null, mcScale (MC per harga), now ms}
-// mcScale dari rank GMGN: market_cap / price saat rank diambil, sama
-// seperti backtest scale=fdv/harga terakhir (supply dianggap konstan).
-export function evaluateSignal(candles, meta, cfg) {
-  const p = cfg.play, now = meta.now;
-  const candleMs = p.candleMinutes * 60_000;
-  const reasons = [];
-  const metrics = {};
-  // Indeks candle sinyal: tertutup terakhir (t+15m <= now).
-  let i = -1;
-  for (let j = candles.length - 1; j >= 0; j--) {
-    if (candles[j].t + candleMs <= now) { i = j; break; }
-  }
-  if (i < 0) return { ok: false, reasons: ['candle_sinyal_tidak_ada'], metrics, signalIndex: i };
-  const sig = candles[i], entryCandle = candles[i + 1] || null;
-  metrics.signalCandleAt = sig.t;
-  metrics.entryDelayMin = (now - (sig.t + candleMs)) / 60_000;
-  // Data basi: candle entry sendiri sudah tertutup. Ini bukan sinyal
-  // slot berjalan dan tidak boleh masuk denominator sebagai
-  // entry_terlambat; pemanggil mencobanya lagi saat data menyusul.
-  if (metrics.entryDelayMin >= p.candleMinutes) {
-    return { ok: false, reasons: ['candle_sinyal_tidak_ada'], metrics, signalIndex: i };
-  }
-  if (i < p.historyCandles) reasons.push('candle_kurang_24jam');
-  const ageHours = meta.createdAt == null ? null : (sig.t - meta.createdAt) / 3_600_000;
-  metrics.ageHours = ageHours;
-  if (ageHours == null) reasons.push('umur_tidak_terukur');
-  else if (ageHours < p.minAgeHours) reasons.push('umur_<24jam');
-  const mcSignal = meta.mcScale > 0 ? sig.c * meta.mcScale : null;
-  metrics.mcSignalUsd = mcSignal;
-  if (mcSignal == null) reasons.push('mc_tidak_terukur');
-  else if (mcSignal < p.minMarketCapUsd || mcSignal > p.maxMarketCapUsd) reasons.push('mc_di_luar_100_500k');
-  if (i >= p.historyCandles) {
-    const prev = candles.slice(i - p.historyCandles, i);
-    const high24 = Math.max(...prev.map(x => x.h));
-    const depthPct = high24 > 0 ? (1 - sig.c / high24) * 100 : null;
-    metrics.high24 = high24; metrics.pullbackPct = depthPct;
-    if (depthPct == null) reasons.push('pullback_tidak_terukur');
-    else if (depthPct < p.minPullbackPct || depthPct > p.maxPullbackPct) reasons.push('pullback_di_luar_25_60%');
-    const vol24 = candles.slice(i - p.historyCandles + 1, i + 1).reduce((a, x) => a + (x.v || 0), 0);
-    metrics.volume24hUsd = vol24;
-    if (vol24 < p.minVolume24hUsd) reasons.push('vol24_<$25k');
-    const sup = findSupport(candles, i, cfg);
-    metrics.support = sup;
-    if (!sup) reasons.push('support_tidak_ada');
-    else {
-      const green = sig.c > sig.o;
-      const atSupport = sig.l <= sup.level * (1 + p.triggerLowTolerancePct / 100)
-        && sig.c >= sup.level * (1 + p.triggerCloseMinPct / 100)
-        && sig.c <= sup.level * (1 + p.triggerCloseMaxPct / 100);
-      metrics.triggerGreen = green; metrics.triggerAtSupport = atSupport;
-      if (!green) reasons.push('trigger_tidak_hijau');
-      if (!atSupport) reasons.push('trigger_tidak_di_support');
-    }
-    const med = median(prev.map(x => x.v || 0));
-    const relvol = med > 0 ? (sig.v || 0) / med : null;
-    metrics.medianVolume = med; metrics.relvol = relvol;
-    if (relvol == null) reasons.push('relvol_tidak_terukur');
-    else if (relvol < p.relvolMin) reasons.push('relvol_<0,5_sepi');
-    else if (relvol > p.relvolMax) reasons.push('relvol_>2,0_spike');
-    // Shadow expanding 2 jam: 8 candle s.d. sinyal vs 8 sebelumnya.
-    const vol2h = candles.slice(i - 7, i + 1).reduce((a, x) => a + (x.v || 0), 0);
-    const vol2hPrev = candles.slice(i - 15, i - 7).reduce((a, x) => a + (x.v || 0), 0);
-    metrics.expanding2hRatio = vol2hPrev > 0 ? vol2h / vol2hPrev : null;
-    metrics.expanding2h = metrics.expanding2hRatio == null ? null
-      : metrics.expanding2hRatio >= cfg.shadow.expanding2hMinRatio;
-  }
-  if (!entryCandle || entryCandle.t !== sig.t + candleMs) reasons.push('candle_entry_tidak_ada');
+
+const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+const pctRate = (v) => { const n = num(v); return n == null ? null : (n <= 1 ? n * 100 : n); };
+
+// Normalisasi token info + security GMGN (format nyata: price.*
+// volume/swaps per jendela USD, stat.* rate 0-1, link.* sosial).
+export function parseInfoSecurity(info, sec) {
+  const price = info?.price || {}, stat = info?.stat || {}, tags = info?.wallet_tags_stat || {}, dev = info?.dev || {};
+  return {
+    marketCapUsd: num(info?.market_cap) ?? num(price.market_cap),
+    liquidityUsd: num(info?.liquidity),
+    holders: num(info?.holder_count) ?? num(stat.holder_count),
+    createdAt: (() => { const t = num(info?.creation_timestamp); return t ? (t > 1e12 ? t : t * 1000) : null; })(),
+    volume5mUsd: num(price.volume_5m), volume1hUsd: num(price.volume_1h),
+    volume6hUsd: num(price.volume_6h), volume24hUsd: num(price.volume_24h),
+    swaps5m: num(price.swaps_5m), swaps1h: num(price.swaps_1h),
+    buyVolume5mUsd: num(price.buy_volume_5m), sellVolume5mUsd: num(price.sell_volume_5m),
+    devPct: pctRate(stat.dev_team_hold_rate) ?? pctRate(stat.creator_hold_rate),
+    bundlerPct: pctRate(stat.top_bundler_trader_percentage) ?? pctRate(stat.bundler_hold_rate),
+    top10Pct: pctRate(stat.top_10_holder_rate) ?? pctRate(sec?.top_10_holder_rate),
+    sniperPct: pctRate(stat.top70_sniper_hold_rate) ?? pctRate(stat.sniper_hold_rate),
+    insiderPct: pctRate(stat.insider_hold_rate) ?? pctRate(stat.top_insider_hold_rate)
+      ?? pctRate(stat.suspected_insider_hold_rate),
+    honeypot: sec?.honeypot ?? sec?.is_honeypot ?? null,
+    canNotSell: sec?.can_not_sell ?? null,
+    blacklist: sec?.blacklist ?? sec?.is_blacklist ?? null,
+    // Cluster/wash/bot GMGN (field nyata respons info; tidak ada
+    // field cluster resmi — proxy jumlah wallet di bawah).
+    botDegenCount: num(stat.bot_degen_count),
+    botDegenPct: Math.max(pctRate(stat.bot_degen_rate) ?? 0, pctRate(stat.top_bot_degen_percentage) ?? 0) || null,
+    entrapmentPct: pctRate(stat.top_entrapment_trader_percentage),
+    ratTraderPct: pctRate(stat.top_rat_trader_percentage),
+    freshWalletPct: pctRate(stat.fresh_wallet_rate),
+    creatorCreatedCount: num(stat.creator_created_count),
+    creatorOpenCount: num(dev.creator_open_count),
+    twitterCreateTokenCount: num(dev.twitter_create_token_count),
+    bundlerWallets: num(tags.bundler_wallets),
+    ratTraderWallets: num(tags.rat_trader_wallets),
+    creatorWallets: num(tags.creator_wallets),
+    sniperWallets: num(tags.sniper_wallets),
+    freshWallets: num(tags.fresh_wallets),
+    smartWallets: num(tags.smart_wallets),
+    renownedWallets: num(tags.renowned_wallets),
+    clusterProxyWallets: [tags.bundler_wallets, tags.rat_trader_wallets, tags.creator_wallets]
+      .every(v => num(v) != null)
+      ? num(tags.bundler_wallets) + num(tags.rat_trader_wallets) + num(tags.creator_wallets) : null,
+    renouncedMint: sec?.renounced_mint ?? null,
+    renouncedFreeze: sec?.renounced_freeze_account ?? null,
+  };
+}
+
+const truthy = (v) => v === 1 || v === true || v === '1';
+const falsy = (v) => v === 0 || v === false || v === '0';
+
+// Gerbang keras [Kita]. Daftar alasan tolak; kosong = lolos.
+// Field kritis tidak terukur = tolak tercatat, bukan dianggap bersih.
+export function gateReasons(cand, m, narasi, cfg, now = Date.now()) {
+  const g = cfg.gate, r = [];
+  const createdAt = m.createdAt ?? cand.createdAt;
+  if (createdAt == null) r.push('umur_tidak_terukur');
   else {
-    metrics.entryOpen = entryCandle.o;
-    const mcEntry = meta.mcScale > 0 ? entryCandle.o * meta.mcScale : null;
-    metrics.mcEntryUsd = mcEntry;
-    if (mcEntry == null) reasons.push('mc_entry_tidak_terukur');
-    else if (mcEntry < p.minMarketCapUsd || mcEntry > p.maxMarketCapUsd) reasons.push('mc_entry_di_luar_100_500k');
-    if (metrics.entryDelayMin > cfg.discovery.maxEntryDelayMin) reasons.push('entry_terlambat');
+    const ageMin = (now - createdAt) / 60_000;
+    if (ageMin < g.minAgeMin) r.push('terlalu_baru');
+    if (ageMin > g.maxAgeHours * 60) r.push('terlalu_tua');
   }
-  return { ok: reasons.length === 0, reasons, metrics, signalIndex: i };
+  const mc = m.marketCapUsd ?? cand.marketCapUsd;
+  if (mc == null) r.push('mc_tidak_terukur');
+  else if (mc < g.minMarketCapUsd) r.push('mc_di_bawah_min');
+  else if (mc > g.maxMarketCapUsd) r.push('mc_di_atas_maks');
+  const liq = m.liquidityUsd ?? cand.liquidityUsd;
+  if (liq == null) r.push('likuiditas_tidak_terukur');
+  else if (liq < g.minLiquidityUsd) r.push('likuiditas_rendah');
+  const holders = m.holders ?? cand.holders;
+  if (holders == null) r.push('holder_tidak_terukur');
+  else if (holders < g.minHolders) r.push('holder_sedikit');
+  if (m.volume5mUsd == null || m.swaps5m == null || m.volume1hUsd == null || m.swaps1h == null) {
+    r.push('volume_tidak_terukur');
+  } else {
+    if (m.volume5mUsd < g.minVolume5mUsd) r.push('vol5m_mati');
+    if (m.swaps5m < g.minSwaps5m) r.push('swaps5m_sepi');
+    if (m.volume1hUsd < g.minVolume1hUsd) r.push('vol1h_mati');
+    if (m.swaps1h < g.minSwaps1h) r.push('swaps1h_sepi');
+    if (!(m.buyVolume5mUsd > 0) || !(m.sellVolume5mUsd > 0)) r.push('vol5m_satu_arah');
+  }
+  if (m.devPct == null) r.push('dev_tidak_terukur');
+  else if (m.devPct > g.maxDevPct) r.push('dev_besar');
+  if (m.bundlerPct == null) r.push('bundler_tidak_terukur');
+  else if (m.bundlerPct > g.maxBundlerPct) r.push('bundler_besar');
+  if (m.top10Pct == null) r.push('top10_tidak_terukur');
+  else if (m.top10Pct > g.maxTop10Pct) r.push('top10_besar');
+  if (m.sniperPct != null && m.sniperPct > g.maxSniperPct) r.push('sniper_besar');
+  if (m.insiderPct != null && m.insiderPct > g.maxInsiderPct) r.push('insider_besar');
+  if (truthy(m.honeypot)) r.push('honeypot');
+  if (truthy(m.canNotSell)) r.push('can_not_sell');
+  if (truthy(m.blacklist)) r.push('blacklist');
+  if (m.renouncedMint == null || m.renouncedFreeze == null) r.push('security_tidak_terukur');
+  else {
+    if (falsy(m.renouncedMint)) r.push('mint_belum_renounced');
+    if (falsy(m.renouncedFreeze)) r.push('freeze_belum_renounced');
+  }
+  // Cluster/wash/dev-wash/bot [Kita]; field absen = unmeasured,
+  // tampil di alert, tidak menolak sendiri kecuali wash eksplisit.
+  if (cand.isWashTrading === true) r.push('gmgn_wash_trading');
+  if (m.botDegenPct != null && m.botDegenPct > g.maxBotDegenPct) r.push('gmgn_bot_degen_besar');
+  if (m.entrapmentPct != null && m.entrapmentPct > g.maxEntrapmentPct) r.push('gmgn_entrapment_besar');
+  if (m.ratTraderPct != null && m.ratTraderPct > g.maxRatTraderPct) r.push('gmgn_rat_trader_besar');
+  if (m.freshWalletPct != null && m.freshWalletPct > g.maxFreshWalletPct) r.push('gmgn_fresh_wallet_besar');
+  if (m.creatorCreatedCount != null && m.creatorCreatedCount > g.maxCreatorCreatedCount) r.push('gmgn_dev_serial');
+  if (!narasi) r.push('narasi_unknown');
+  return r;
 }
-// Sinyal basis backtest = semua gerbang lolos kecuali relvol boleh
-// gagal/tidak terukur. Cooldown 24 jam terpicu di titik ini, sebelum
-// relvol menyaring; gagal relvol tidak dievaluasi lagi hari itu.
-export function isBaseSignal(reasons) {
-  return reasons.every(r => r.startsWith('relvol_'));
-}
-export function signalReason(metrics, cfg) {
-  const f = (n, d = 0) => n == null ? '–' : Number(n).toFixed(d);
-  return `pullback ${f(metrics.pullbackPct, 1)}% dari high24 · support disentuh ${metrics.support?.touches ?? '–'}x`
-    + ` · relvol ${f(metrics.relvol, 2)}x median · vol24 $${f(metrics.volume24hUsd)}`
-    + ` · MC sinyal $${f(metrics.mcSignalUsd)} · umur ${f(metrics.ageHours, 1)} jam`
-    + ` · expanding2j ${metrics.expanding2h == null ? 'tidak terukur' : metrics.expanding2h ? 'ya' : 'tidak'} (shadow)`;
+
+// Skor [Kita] 100: narasi 30 + trending 25 + sampah 25 + likuiditas 20.
+export function scoreCandidate(cand, m, narasi, info, jup = null) {
+  const mc = m.marketCapUsd ?? cand.marketCapUsd ?? 0;
+  const liq = m.liquidityUsd ?? cand.liquidityUsd ?? 0;
+  let narasiScore = 0;
+  if (narasi) {
+    narasiScore = narasi.kelas === 'tweet viral' ? 24
+      : narasi.kelas === 'hewan viral' ? 22
+      : narasi.kelas === 'tech berguna' ? (narasi.bukti.includes('github') ? 26 : 20)
+      : 18;
+    const s = socialLinks(info);
+    const links = [s.twitter, s.website, s.telegram, s.github, s.instagram, s.tiktok, s.youtube]
+      .filter(Boolean).length;
+    if (links >= 2) narasiScore = Math.min(30, narasiScore + 2);
+    if (s.description.length >= 40) narasiScore = Math.min(30, narasiScore + 2);
+  }
+  const volRatio = mc > 0 ? (m.volume1hUsd || 0) / mc : 0;
+  const trending = Math.min(25, Math.min(15, volRatio * 30) + Math.min(10, (m.swaps1h || 0) / 30));
+  let sampah = 25;
+  sampah -= Math.min(8, (m.bundlerPct || 0) * 0.4);
+  sampah -= Math.min(6, Math.max(0, (m.top10Pct || 0) - 15) * 0.3);
+  sampah -= Math.min(5, (m.devPct || 0));
+  if (m.sniperPct == null) sampah -= 2;
+  if (m.insiderPct == null) sampah -= 2;
+  // Organic score Jupiter masuk komponen sampah: 50 netral,
+  // 100 = +5, 0 = -5 [Kita]. Tidak terukur = 0, bukan bonus.
+  if (jup?.organicScore != null) sampah += (jup.organicScore - 50) / 10;
+  if (m.botDegenPct != null) sampah -= Math.min(5, m.botDegenPct / 10);
+  if (m.entrapmentPct != null) sampah -= Math.min(5, m.entrapmentPct / 8);
+  sampah = Math.min(25, Math.max(0, sampah));
+  const likuiditas = Math.min(20, liq / 2500);
+  const parts = {
+    narasi: Math.round(narasiScore), trending: Math.round(trending),
+    sampah: Math.round(sampah), likuiditas: Math.round(likuiditas),
+  };
+  return { total: parts.narasi + parts.trending + parts.sampah + parts.likuiditas, parts };
 }

@@ -1,4 +1,5 @@
-// Modul bot lama dihapus atas perintah user.
-// Repo ini sekarang berisi bot Pullback Volume Moderat Paper; file ini stub kosong
-// karena snapshot-push tidak bisa menghapus file. Tidak diimpor di mana pun.
+// Modul bot lama dihapus atas perintah user 22 Des 2026.
+// Repo ini sekarang berisi Alert Narasi (alert saja, tanpa entry);
+// file ini stub kosong karena snapshot-push tidak bisa menghapus file.
+// Tidak diimpor di mana pun.
 export {};

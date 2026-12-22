@@ -1,200 +1,74 @@
-// Mesin paper pullback volume moderat. Exit [Backtest] TP +30% /
-// SL -15% / time-stop 24 jam, jual semua. Multiple dari quote jual
-// Jupiter (proceeds executable), bukan high/low candle. PnL dipotong
-// biaya round-trip 1% [Backtest].
-export function dayKey(ts = Date.now()) {
-  return new Date(ts).toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
-}
-export function freshState(cfg, now = Date.now()) {
+// State alert narasi. Alert saja: tidak ada posisi, saldo, entry.
+// State baru narasi-alert-1 menggantikan volmoderat atas perintah
+// user 22 Des 2026; state lama dibuang otomatis, sampel alert bersih.
+export const STATE_VERSION = 'narasi-alert-1';
+export function freshState(cfg) {
   return {
-    version: 'pullback-volmoderat-4', balanceSol: cfg.paper.capitalSol,
-    paperCapitalSol: cfg.paper.capitalSol, realizedPnlSol: 0,
-    pnlTodaySol: 0, tradesToday: 0, dayKey: dayKey(now),
-    open: [], closed: [], signals: [],
-    evaluatedKeys: {}, cooldownUntil: {},
+    version: STATE_VERSION,
+    startedAt: Date.now(),
     counters: {
-      cycles: 0, rankSeen: 0, shortlisted: 0, klineChecked: 0, klineFailed: 0, klineSkipped: 0,
-      evaluated: 0, baseSignals: 0, triggerPassed: 0, opened: 0, capBlocked: 0, rejects: {},
+      cycles: 0, discoverySeen: 0, uniqueSeen: 0, shortlisted: 0,
+      infoChecked: 0, infoFailed: 0, infoSkippedCooldown: 0, infoCached: 0,
+      evaluated: 0, gatePassed: 0, alerts: 0, alertCooldownSkipped: 0,
+      jupiterChecked: 0, jupiterFailed: 0, jupiterNotFound: 0,
+      capSkipped: 0, rejects: {},
     },
+    alerts: [],
+    alertedAt: {}, // mint -> ts alert terakhir (cooldown per mint)
     feed: {
-      gmgnEnabled: false, gmgnReason: null, jupiterEnabled: false, rankRequests: 0, klineRequests: 0,
-      jupiterOk: 0, jupiterFailed: 0, lastError: null, lastErrorAt: null,
-      lastNotice: null, lastNoticeAt: null, lastSuccessAt: null, lastCycleAt: null,
-      status: null, nextEvalAt: null, intoCandleMin: null, lastEvalSlot: null,
-      gmgnCooldownUntil: null, gmgnCooldownReason: null,
+      status: 'menunggu siklus pertama', gmgnEnabled: false, gmgnReason: null,
+      discoveryRequests: 0, infoRequests: 0, securityRequests: 0,
+      jupiterRequests: 0, jupiterKeyPresent: false, jupiterCooldownSec: 0,
+      rateLimited: 0, cooldownSec: 0, cooldownReason: null,
+      lastCycleAt: null, lastError: null, lastNotice: null,
     },
-    lastResetAt: null,
+    gmgnCooldownUntil: 0, gmgnCooldownReason: null,
   };
 }
-// Versi state beda = sampel definisi lama dibuang, mulai bersih dari nol.
 export function normalizeState(raw, cfg) {
+  if (!raw || raw.version !== STATE_VERSION) return freshState(cfg);
   const s = freshState(cfg);
-  if (!raw || raw.version !== s.version) return s;
-  const arr = (v) => Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : [];
-  const obj = (v) => v && typeof v === 'object' && !Array.isArray(v) ? v : {};
-  const num = (v, d) => Number.isFinite(Number(v)) ? Number(v) : d;
-  const counters = { ...s.counters, ...obj(raw.counters), rejects: { ...obj(raw.counters?.rejects) } };
-  for (const k of Object.keys(counters)) if (k !== 'rejects') counters[k] = num(counters[k], 0);
-  for (const k of Object.keys(counters.rejects)) counters.rejects[k] = num(counters.rejects[k], 0);
-  // State korup tidak boleh membuat Mini App/poll posisi crash atau
-  // posisi macet selamanya: posisi wajib punya mint, waktu buka,
-  // size, dan tokenAmountRaw angka; sinyal wajib reasons array dan
-  // metrics objek; cooldown/evaluated hanya angka masa depan/wajar.
-  const nowMs = Date.now();
-  const open = arr(raw.open).filter(x => x.mint && Number.isFinite(Number(x.openedAt))
-    && Number(x.sizeSol) > 0 && /^\d+$/.test(String(x.entryQuote?.tokenAmountRaw || ''))
-    && BigInt(String(x.entryQuote.tokenAmountRaw)) > 0n)
-    .map(x => ({ ...x, openedAt: Number(x.openedAt), sizeSol: Number(x.sizeSol),
-      symbol: String(x.symbol || x.mint), entry: obj(x.entry),
-      peakMultiple: num(x.peakMultiple, 1), lastMultiple: num(x.lastMultiple, 1),
-      exitPending: x.exitPending && typeof x.exitPending === 'object' ? x.exitPending : null }));
-  for (const x of open) if (!x.entry.metrics || typeof x.entry.metrics !== 'object') x.entry.metrics = {};
-  const signals = arr(raw.signals).map(x => ({ ...x,
-    symbol: String(x.symbol || x.mint || '-'), mint: String(x.mint || '-'),
-    reasons: Array.isArray(x.reasons) ? x.reasons.map(String) : [],
-    metrics: obj(x.metrics), opened: Boolean(x.opened) }));
-  const cooldownUntil = {};
-  for (const [k, v] of Object.entries(obj(raw.cooldownUntil))) {
-    if (Number.isFinite(Number(v)) && Number(v) > nowMs) cooldownUntil[k] = Number(v);
+  s.startedAt = Number(raw.startedAt) || s.startedAt;
+  for (const k of Object.keys(s.counters)) {
+    if (k === 'rejects') {
+      if (raw.counters?.rejects && typeof raw.counters.rejects === 'object') {
+        for (const [rk, rv] of Object.entries(raw.counters.rejects)) {
+          if (Number.isFinite(Number(rv))) s.counters.rejects[rk] = Number(rv);
+        }
+      }
+    } else if (Number.isFinite(Number(raw.counters?.[k]))) s.counters[k] = Number(raw.counters[k]);
   }
-  const evaluatedKeys = {};
-  for (const [k, v] of Object.entries(obj(raw.evaluatedKeys))) {
-    if (Number.isFinite(Number(v))) evaluatedKeys[k] = Number(v);
+  if (Array.isArray(raw.alerts)) s.alerts = raw.alerts.filter(a => a && a.mint).slice(-cfg.ops.maxStoredAlerts);
+  if (raw.alertedAt && typeof raw.alertedAt === 'object') {
+    for (const [mint, ts] of Object.entries(raw.alertedAt)) {
+      if (Number.isFinite(Number(ts))) s.alertedAt[mint] = Number(ts);
+    }
   }
-  return {
-    ...s, ...raw,
-    balanceSol: num(raw.balanceSol, s.balanceSol),
-    paperCapitalSol: num(raw.paperCapitalSol, s.paperCapitalSol),
-    realizedPnlSol: num(raw.realizedPnlSol, 0),
-    pnlTodaySol: num(raw.pnlTodaySol, 0), tradesToday: num(raw.tradesToday, 0),
-    open,
-    closed: arr(raw.closed).filter(x => Number.isFinite(x.netPct) && Number.isFinite(x.pnlSol))
-      .map(x => ({ ...x, symbol: String(x.symbol || x.mint || '-'),
-        exitReason: String(x.exitReason || 'tidak_diketahui'),
-        costsSol: num(x.costsSol, 0), holdSec: num(x.holdSec, 0),
-        peakMultiple: num(x.peakMultiple, 1) })),
-    signals,
-    counters,
-    feed: (() => { const feed = { ...s.feed, ...obj(raw.feed) };
-      for (const k of ['rankRequests','klineRequests','jupiterOk','jupiterFailed']) feed[k] = feed[k] == null ? 0 : num(feed[k], 0);
-      for (const k of ['lastErrorAt','lastNoticeAt','lastSuccessAt','lastCycleAt','nextEvalAt','lastEvalSlot','gmgnCooldownUntil']) feed[k] = feed[k] == null ? null : num(feed[k], null);
-      feed.intoCandleMin = feed.intoCandleMin == null ? null : num(feed.intoCandleMin, null);
-      for (const k of ['gmgnReason','lastError','lastNotice','status','gmgnCooldownReason']) feed[k] = typeof feed[k] === 'string' && feed[k] ? feed[k] : null;
-      feed.gmgnEnabled = Boolean(feed.gmgnEnabled); feed.jupiterEnabled = Boolean(feed.jupiterEnabled);
-      return feed; })(),
-    evaluatedKeys, cooldownUntil,
-  };
+  if (raw.feed && typeof raw.feed === 'object') Object.assign(s.feed, raw.feed);
+  s.gmgnCooldownUntil = Number(raw.gmgnCooldownUntil) || 0;
+  s.gmgnCooldownReason = typeof raw.gmgnCooldownReason === 'string' ? raw.gmgnCooldownReason : null;
+  return s;
 }
-export function rollDay(state, ts = Date.now()) {
-  const k = dayKey(ts);
-  if (state.dayKey !== k) { state.dayKey = k; state.pnlTodaySol = 0; state.tradesToday = 0; }
+export function resetState(state, cfg) {
+  const fresh = freshState(cfg);
+  // Cooldown GMGN dipertahankan: reset data tidak boleh membuat bot
+  // request di tengah ban.
+  fresh.gmgnCooldownUntil = state.gmgnCooldownUntil || 0;
+  fresh.gmgnCooldownReason = state.gmgnCooldownReason || null;
+  Object.assign(state, fresh);
+  return state;
 }
 export function countReject(state, reasons) {
   for (const r of reasons) state.counters.rejects[r] = (state.counters.rejects[r] || 0) + 1;
 }
-let seq = 0;
-export function openPosition(state, { candidate, metrics, entryQuote, roundtripLossPct = null, now = Date.now() }, cfg) {
-  if (cfg.trade.onePositionPerMint && state.open.some(p => p.mint === candidate.mint)) return null;
-  if (state.open.length >= cfg.trade.maxOpenPositions) return null;
-  const reserved = state.open.reduce((a, x) => a + (x.sizeSol || 0), 0);
-  if (state.balanceSol - reserved < cfg.trade.sizeSolPerTrade) return null;
-  const pos = {
-    id: `${now}-${++seq}`, mint: candidate.mint, symbol: candidate.symbol,
-    openedAt: now, sizeSol: cfg.trade.sizeSolPerTrade,
-    entry: { ...candidate, metrics },
-    entryQuote: {
-      tokenAmount: entryQuote.tokenAmount, tokenAmountRaw: entryQuote.tokenAmountRaw,
-      impliedSolPerToken: entryQuote.impliedSolPerToken, router: entryQuote.router,
-      priceImpactPct: entryQuote.priceImpactPct ?? null, decimals: entryQuote.decimals ?? null,
-    },
-    roundtripLossPct, peakMultiple: 1, lastMultiple: 1, exitPending: null,
-  };
-  state.open.push(pos);
-  state.counters.opened += 1;
-  return pos;
-}
-// Prioritas SL dulu seperti simulasi backtest dalam satu candle.
-export function exitDecision(pos, multiple, now = Date.now(), cfg) {
-  pos.peakMultiple = Math.max(pos.peakMultiple, multiple);
-  pos.lastMultiple = multiple;
-  if (multiple <= 1 + cfg.exit.stopLossPct / 100) return 'stop_loss';
-  if (multiple >= 1 + cfg.exit.takeProfitPct / 100) return 'take_profit';
-  if ((now - pos.openedAt) / 3_600_000 >= cfg.exit.timeStopHours) return 'time_stop';
-  return null;
-}
-export function finalizePosition(state, pos, proceedsSol, reason, now = Date.now(), cfg, exitQuote = null) {
-  const i = state.open.indexOf(pos);
-  if (i < 0) return null;
-  state.open.splice(i, 1);
-  const costsSol = pos.sizeSol * cfg.paper.residualCostPct / 100;
-  const netSol = proceedsSol - pos.sizeSol - costsSol;
-  const rec = {
-    id: pos.id, mint: pos.mint, symbol: pos.symbol, openedAt: pos.openedAt, closedAt: now,
-    sizeSol: pos.sizeSol, entry: pos.entry, exitReason: reason,
-    netPct: netSol / pos.sizeSol * 100, pnlSol: netSol, proceedsSol, costsSol,
-    peakMultiple: pos.peakMultiple, holdSec: Math.round((now - pos.openedAt) / 1000),
-    roundtripLossPct: pos.roundtripLossPct,
-    expanding2h: pos.entry?.metrics?.expanding2h ?? null,
-    slippage: {
-      entryPriceImpactPct: pos.entryQuote.priceImpactPct ?? null,
-      exitPriceImpactPct: exitQuote?.priceImpactPct ?? null,
-      roundtripLossPct: pos.roundtripLossPct,
-    },
-  };
-  state.closed.push(rec);
-  if (state.closed.length > cfg.ops.maxStoredClosed) state.closed = state.closed.slice(-cfg.ops.maxStoredClosed);
-  state.balanceSol += netSol;
-  state.realizedPnlSol += netSol;
-  rollDay(state, now);
-  state.pnlTodaySol += netSol; state.tradesToday += 1;
-  return rec;
-}
-const avgOf = (vals) => {
-  const v = vals.filter(x => x != null && Number.isFinite(x));
-  return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
-};
-function bucketStats(rows) {
-  const pcts = rows.map(r => r.netPct).sort((a, b) => a - b);
-  const wins = rows.filter(r => r.netPct > 0).length;
-  return {
-    closed: rows.length, wins,
-    wr: rows.length ? wins / rows.length * 100 : null,
-    expectancyPct: avgOf(pcts),
-    medianPct: rows.length ? (pcts.length % 2 ? pcts[(pcts.length - 1) / 2] : (pcts[pcts.length / 2 - 1] + pcts[pcts.length / 2]) / 2) : null,
-    pnlSol: rows.reduce((a, r) => a + r.pnlSol, 0),
-  };
-}
-export function stats(state) {
-  const rows = state.closed;
-  const base = bucketStats(rows);
-  const pcts = rows.map(r => r.netPct).sort((a, b) => a - b);
-  const lossRows = rows.filter(r => r.netPct <= 0);
-  const winRows = rows.filter(r => r.netPct > 0);
-  return {
-    ...base, losses: lossRows.length,
-    withoutTop3Pct: rows.length > 3 ? pcts.slice(0, rows.length - 3).reduce((a, b) => a + b, 0) / (rows.length - 3) : null,
-    realizedProfitSol: winRows.reduce((a, r) => a + r.pnlSol, 0),
-    realizedLossSol: lossRows.reduce((a, r) => a + r.pnlSol, 0),
-    largestLoss: lossRows.length ? (() => { const r = lossRows.reduce((a, b) => (b.pnlSol < a.pnlSol ? b : a)); return { symbol: r.symbol, mint: r.mint, pnlSol: r.pnlSol, netPct: r.netPct }; })() : null,
-    largestWin: winRows.length ? (() => { const r = winRows.reduce((a, b) => (b.pnlSol > a.pnlSol ? b : a)); return { symbol: r.symbol, mint: r.mint, pnlSol: r.pnlSol, netPct: r.netPct }; })() : null,
-    totalCostsSol: rows.reduce((a, r) => a + (r.costsSol || 0), 0),
-    avgCostSol: avgOf(rows.map(r => r.costsSol)),
-    slippage: {
-      avgEntryPriceImpactPct: avgOf(rows.map(r => r.slippage?.entryPriceImpactPct)),
-      avgExitPriceImpactPct: avgOf(rows.map(r => r.slippage?.exitPriceImpactPct)),
-      avgRoundtripLossPct: avgOf(rows.map(r => r.slippage?.roundtripLossPct)),
-    },
-    exitReasons: rows.reduce((a, r) => { a[r.exitReason] = (a[r.exitReason] || 0) + 1; return a; }, {}),
-    // Shadow expanding 2 jam: dibaca terpisah, bukan gerbang.
-    shadowExpanding: {
-      ya: bucketStats(rows.filter(r => r.expanding2h === true)),
-      tidak: bucketStats(rows.filter(r => r.expanding2h === false)),
-      tidakTerukur: bucketStats(rows.filter(r => r.expanding2h == null)),
-    },
-  };
-}
-export function resetState(cfg, now = Date.now()) {
-  const s = freshState(cfg, now);
-  s.lastResetAt = now;
-  return s;
+export function pruneAlerted(state, cfg, now = Date.now()) {
+  const cutoff = now - cfg.gate.alertCooldownHoursPerMint * 3_600_000;
+  for (const [mint, ts] of Object.entries(state.alertedAt)) {
+    if (ts < cutoff) delete state.alertedAt[mint];
+  }
+  const keys = Object.keys(state.alertedAt);
+  if (keys.length > cfg.ops.maxEvaluatedKeys) {
+    keys.sort((a, b) => state.alertedAt[a] - state.alertedAt[b]);
+    for (const mint of keys.slice(0, keys.length - cfg.ops.maxEvaluatedKeys)) delete state.alertedAt[mint];
+  }
 }
