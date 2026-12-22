@@ -8,12 +8,15 @@
 // Rate limit GMGN (dokumentasi resmi gmgn-skills): leaky bucket
 // plan-based Free 5/5 (rate 5 unit/detik), Plus 20/20, Pro 50/50;
 // token_kline bobot 2, market/rank bobot 1-3 (dokumen versi beda).
-// Pacing 1 detik/request = maks 2-3 unit/detik, di bawah rate Free. 429 membawa header X-RateLimit-Reset (Unix
-// detik) dan/atau reset_at di body: cooldown WAJIB mengikuti reset
-// itu (biasanya <1 detik untuk RATE_LIMIT_EXCEEDED, ~5 menit untuk
-// RATE_LIMIT_BANNED), bukan backoff menit karangan — request selama
-// cooldown memperpanjang ban, tapi cooldown kelamaan membuang
-// jendela entry 5 menit. 401/403 auth/plan: backoff 2..30 menit.
+// Pacing config 2 detik/request = maks 30 request/menit, bobot
+// terburuk rank 3/kline 2 setara <=1,5 unit/detik. 429 membawa
+// header X-RateLimit-Reset dan/atau reset_at di body: cooldown WAJIB
+// mengikuti reset resmi itu dan tidak ada request selama cooldown.
+// RATE_LIMIT_BANNED tanpa reset resmi = minimum 10 menit [Kita]:
+// backoff 1 detik lalu retry di tengah ban terbukti membuat 429
+// berulang 22 Des 2026 dan bisa memperpanjang ban. RATE_LIMIT_EXCEEDED
+// tanpa reset resmi tidak di-retry; cooldown berlipat 5..60 detik.
+// 401/403 auth/plan: backoff 2..30 menit.
 import { randomUUID } from 'node:crypto';
 
 const BASE = 'https://openapi.gmgn.ai';
@@ -24,23 +27,37 @@ export function gmgnStatus(env = process.env, opts = {}) {
   if (!env.GMGN_API_KEY || !String(env.GMGN_API_KEY).trim()) return { enabled: false, reason: 'tanpa_api_key' };
   return { enabled: true, reason: 'aktif' };
 }
-const state = { cooldownUntil: 0, authBackoffMs: 2 * 60_000, rateBackoffMs: 1_000, lastRequestAt: 0 };
+const BANNED_MIN_COOLDOWN_MS = 10 * 60_000; // [Kita] khusus banned tanpa reset resmi
+const state = { cooldownUntil: 0, authBackoffMs: 2 * 60_000, rateBackoffMs: 5_000, lastRequestAt: 0, cooldownReason: null };
 const stats = { rankRequests: 0, klineRequests: 0, rateLimited: 0, seen: 0, lastError: null };
 export function gmgnStats(now = Date.now()) {
-  return { ...stats, cooldownRemainingSec: Math.max(0, Math.ceil((state.cooldownUntil - now) / 1000)) };
+  return { ...stats, cooldownRemainingSec: Math.max(0, Math.ceil((state.cooldownUntil - now) / 1000)), cooldownUntil: state.cooldownUntil, cooldownReason: state.cooldownReason };
+}
+export function restoreGmgnCooldown(until, reason = null, now = Date.now()) {
+  const at = Number(until);
+  if (Number.isFinite(at) && at > now) {
+    state.cooldownUntil = Math.max(state.cooldownUntil, at);
+    state.cooldownReason = typeof reason === 'string' && reason ? reason : state.cooldownReason;
+  }
+  return state.cooldownUntil;
 }
 export function _resetGmgnForTest() {
-  state.cooldownUntil = 0; state.authBackoffMs = 2 * 60_000; state.rateBackoffMs = 1_000; state.lastRequestAt = 0;
+  state.cooldownUntil = 0; state.authBackoffMs = 2 * 60_000; state.rateBackoffMs = 5_000; state.lastRequestAt = 0; state.cooldownReason = null;
   for (const k of Object.keys(stats)) stats[k] = k === 'lastError' ? null : 0;
+}
+export function isRateBanned(err) {
+  return err?.status === 429 && /RATE_LIMIT_BANNED|temporarily banned|account is temporarily banned/i
+    .test(`${err.errorCode || ''} ${err.message || ''}`);
 }
 export function cooldownMsFor(err, now = Date.now()) {
   if (![401, 403, 429].includes(err?.status)) return 0;
   const resetMs = err.resetAtMs && err.resetAtMs > now ? err.resetAtMs - now : 0;
   if (err.status === 429) {
-    // Ikuti reset resmi persis (+buffer 250ms). Tanpa reset: backoff
-    // pendek berlipat 1..30 detik, bukan menit.
-    if (resetMs > 0) return resetMs + 250;
-    if (err.retryAfterMs > 0) return err.retryAfterMs + 250;
+    // Reset resmi menang, termasuk bila lebih panjang dari minimum
+    // banned. Buffer kecil supaya tidak request tepat di batas reset.
+    const officialMs = Math.max(resetMs, err.retryAfterMs || 0);
+    if (isRateBanned(err)) return officialMs > 0 ? officialMs + 250 : BANNED_MIN_COOLDOWN_MS;
+    if (officialMs > 0) return officialMs + 250;
     return state.rateBackoffMs;
   }
   return Math.min(30 * 60_000, Math.max(resetMs, err.retryAfterMs || 0, state.authBackoffMs));
@@ -49,17 +66,20 @@ function noteCooldown(err, now) {
   const cooldown = cooldownMsFor(err, now);
   if (!cooldown) return false;
   state.cooldownUntil = Math.max(state.cooldownUntil, now + cooldown);
+  state.cooldownReason = err.status === 429
+    ? (isRateBanned(err) ? 'RATE_LIMIT_BANNED' : 'RATE_LIMIT_EXCEEDED')
+    : `HTTP_${err.status}`;
   if (err.status === 429) {
     stats.rateLimited += 1;
     if (!(err.resetAtMs > now) && !(err.retryAfterMs > 0)) {
-      state.rateBackoffMs = Math.min(30_000, state.rateBackoffMs * 2);
+      state.rateBackoffMs = Math.min(60_000, state.rateBackoffMs * 2);
     }
   } else {
     state.authBackoffMs = Math.min(30 * 60_000, Math.max(state.authBackoffMs * 2, cooldown));
   }
   return true;
 }
-function noteSuccess() { state.authBackoffMs = 2 * 60_000; state.rateBackoffMs = 1_000; }
+function noteSuccess() { state.authBackoffMs = 2 * 60_000; state.rateBackoffMs = 5_000; state.cooldownReason = null; }
 async function gmgnRequest(path, { params = {}, env = process.env, fetchImpl = globalThis.fetch, now = Date.now(), timeoutMs = 15_000, uuid = randomUUID } = {}) {
   const url = new URL(`${BASE}${path}`);
   for (const [k, v] of Object.entries({ ...params, timestamp: Math.floor(now / 1000), client_id: uuid() })) {
@@ -73,23 +93,36 @@ async function gmgnRequest(path, { params = {}, env = process.env, fetchImpl = g
   const code = payload?.code;
   if (!res.ok || (code != null && code !== 0 && code !== '0')) {
     const status = res.ok ? Number(code) || res.status : res.status;
-    const errCode = String(payload?.error || payload?.error_code || '');
-    const err = new Error(`HTTP ${status} GMGN ${path} ${errCode} ${String(payload?.message || '').slice(0, 120)}`.trim());
+    const rawErr = payload?.error ?? payload?.error_code ?? payload?.data?.error ?? payload?.data?.error_code ?? '';
+    const errCode = typeof rawErr === 'string' ? rawErr
+      : String(rawErr?.code || rawErr?.error_code || rawErr?.message || '');
+    const message = String(payload?.message || payload?.data?.message
+      || (typeof rawErr === 'object' ? rawErr?.message : '') || '');
+    const err = new Error(`HTTP ${status} GMGN ${path} ${errCode} ${message.slice(0, 160)}`.trim());
     err.status = status;
     err.errorCode = errCode || null;
     // Reset resmi: header X-RateLimit-Reset (Unix detik) dan/atau
     // reset_at di body (Unix detik). Keduanya dibaca; yang paling
     // akhir menang supaya tidak request sebelum ban benar-benar lepas.
     const resetCandidates = [];
-    const headerReset = Number(res.headers?.get?.('x-ratelimit-reset'));
-    if (Number.isFinite(headerReset) && headerReset > 0) {
-      resetCandidates.push(headerReset > 1e12 ? headerReset : headerReset * 1000);
-    }
-    for (const v of [payload?.reset_at, payload?.data?.reset_at, payload?.error?.reset_at]) {
-      const resetAt = Number(v);
-      if (Number.isFinite(resetAt) && resetAt > 0) {
-        resetCandidates.push(resetAt > 1e12 ? resetAt : resetAt * 1000);
+    const parseReset = (v) => {
+      if (v == null || v === '') return;
+      const n = Number(v);
+      if (Number.isFinite(n) && n > 0) {
+        // Epoch detik/milidetik. Nilai kecil bukan epoch (mis. sisa
+        // detik) tidak ditebak sebagai reset resmi.
+        if (n > 1e12) resetCandidates.push(n);
+        else if (n > 1e9) resetCandidates.push(n * 1000);
+        return;
       }
+      const at = Date.parse(String(v));
+      if (Number.isFinite(at) && at > 0) resetCandidates.push(at);
+    };
+    parseReset(res.headers?.get?.('x-ratelimit-reset'));
+    for (const v of [payload?.reset_at, payload?.resetAt, payload?.reset_time, payload?.retry_at,
+      payload?.data?.reset_at, payload?.data?.resetAt, payload?.data?.reset_time, payload?.data?.retry_at,
+      payload?.error?.reset_at, payload?.error?.resetAt, payload?.error?.reset_time, payload?.error?.retry_at]) {
+      parseReset(v);
     }
     if (resetCandidates.length) err.resetAtMs = Math.max(...resetCandidates);
     const retryAfterRaw = res.headers?.get?.('retry-after');
@@ -109,13 +142,20 @@ async function pace(cfg, opts) {
   if (wait > 0) await (opts.sleep || (ms => new Promise(r => setTimeout(r, ms))))(wait);
   state.lastRequestAt = Date.now();
 }
-// Satu retry untuk 429 ber-reset pendek (<=6 detik, pola gmgn-cli
-// resmi): tunggu sampai reset, lalu coba sekali lagi. Reset panjang
-// (ban) tidak di-retry; cooldown dicatat pemanggil. Mengembalikan
-// jumlah request yang benar-benar dibuat.
+// Satu retry hanya untuk 429 non-banned ber-reset RESMI pendek
+// (<=6 detik, pola gmgn-cli resmi): tunggu sampai reset, lalu coba
+// sekali lagi. Banned dan 429 tanpa reset resmi tidak pernah
+// di-retry; cooldown dicatat pemanggil. Mengembalikan jumlah
+// request yang benar-benar dibuat.
 async function gmgnRequestRetry(path, params, cfg, opts, kind) {
   let requests = 0;
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (Date.now() < state.cooldownUntil) {
+      const err = new Error(`GMGN cooldown ${state.cooldownReason || 'rate limit'} sampai ${new Date(state.cooldownUntil).toISOString()}`);
+      err.status = 429; err.errorCode = state.cooldownReason; err.requests = requests;
+      err.resetAtMs = state.cooldownUntil;
+      throw err;
+    }
     await pace(cfg, opts);
     requests += 1;
     stats[`${kind}Requests`] = (stats[`${kind}Requests`] || 0) + 1;
@@ -129,9 +169,11 @@ async function gmgnRequestRetry(path, params, cfg, opts, kind) {
       return { payload, requests };
     } catch (e) {
       e.requests = requests;
-      if (e.status !== 429 || attempt === 1) throw e;
-      const waitMs = cooldownMsFor(e, Date.now());
-      if (waitMs > 6_000) throw e;
+      if (e.status !== 429 || attempt === 1 || isRateBanned(e)) throw e;
+      const officialMs = Math.max(e.resetAtMs && e.resetAtMs > Date.now() ? e.resetAtMs - Date.now() : 0,
+        e.retryAfterMs || 0);
+      if (!(officialMs > 0) || officialMs > 6_000) throw e;
+      const waitMs = officialMs + 250;
       stats.rateLimited += 1;
       await (opts.sleep || (ms => new Promise(r => setTimeout(r, ms))))(waitMs);
     }
@@ -210,12 +252,13 @@ export async function fetchRank(cfg, now = Date.now(), opts = {}) {
   const status = gmgnStatus(env, opts);
   const queries = rankQueries(cfg);
   const meta = { enabled: status.enabled, reason: status.reason, requests: 0, seen: 0, unique: 0,
-    queries: queries.length, queriesDone: 0, partial: false, skipped: null, cooldownSec: 0, error: null };
+    queries: queries.length, queriesDone: 0, partial: false, skipped: null, cooldownSec: 0, cooldownUntil: 0, cooldownReason: null, error: null };
   if (!status.enabled) return { candidates: [], meta };
   const byMint = new Map();
   for (const q of queries) {
     if (Date.now() < state.cooldownUntil) {
       meta.cooldownSec = Math.ceil((state.cooldownUntil - Date.now()) / 1000);
+      meta.cooldownUntil = state.cooldownUntil; meta.cooldownReason = state.cooldownReason;
       if (!byMint.size) { meta.skipped = 'backoff'; meta.error = stats.lastError; return { candidates: [], meta }; }
       meta.partial = true;
       meta.error = meta.error || `rank union berhenti di cooldown ${meta.cooldownSec}dtk, memakai ${meta.queriesDone}/${queries.length} query`;
@@ -242,6 +285,7 @@ export async function fetchRank(cfg, now = Date.now(), opts = {}) {
       noteCooldown(e, Date.now());
       stats.lastError = e.message;
       meta.cooldownSec = Math.max(0, Math.ceil((state.cooldownUntil - Date.now()) / 1000));
+      meta.cooldownUntil = state.cooldownUntil; meta.cooldownReason = state.cooldownReason;
       if (!byMint.size) { meta.error = e.message; return { candidates: [], meta }; }
       // Sebagian query sudah memberi kandidat: pakai yang ada, jangan
       // buang discovery jendela ini hanya karena query terakhir 429.
@@ -308,7 +352,8 @@ export async function fetchKline(mint, cfg, now = Date.now(), opts = {}) {
   if (!gmgnStatus(env, opts).enabled) return { candles: null, requests: 0, skipped: 'gmgn_mati', error: null };
   if (now < state.cooldownUntil) {
     return { candles: null, requests: 0, skipped: 'backoff', error: null,
-      cooldownSec: Math.ceil((state.cooldownUntil - now) / 1000) };
+      cooldownSec: Math.ceil((state.cooldownUntil - now) / 1000),
+      cooldownUntil: state.cooldownUntil, cooldownReason: state.cooldownReason };
   }
   // GMGN token_kline terbukti live 18 Des 2026 mengembalikan MAKS 100
   // candle/request walau rentang panjang diminta. Play butuh 98 slot
@@ -330,7 +375,8 @@ export async function fetchKline(mint, cfg, now = Date.now(), opts = {}) {
   for (let j = 0; j < chunks; j++) {
     if (j > 0 && Date.now() < state.cooldownUntil) {
       return { candles: null, requests, skipped: 'backoff', error: null,
-        cooldownSec: Math.ceil((state.cooldownUntil - Date.now()) / 1000) };
+        cooldownSec: Math.ceil((state.cooldownUntil - Date.now()) / 1000),
+        cooldownUntil: state.cooldownUntil, cooldownReason: state.cooldownReason };
     }
     const endSlot = entrySlot - j * chunkCandles * candleMs; // slot terakhir chunk ini
     const from = endSlot - (chunkCandles - 1) * candleMs;
@@ -361,7 +407,8 @@ export async function fetchKline(mint, cfg, now = Date.now(), opts = {}) {
       noteCooldown(e, Date.now()); stats.lastError = e.message;
       return { candles: null, requests, skipped: null, error: e.message,
         status: e.status || null,
-        cooldownSec: Math.max(0, Math.ceil((state.cooldownUntil - Date.now()) / 1000)) };
+        cooldownSec: Math.max(0, Math.ceil((state.cooldownUntil - Date.now()) / 1000)),
+        cooldownUntil: state.cooldownUntil, cooldownReason: state.cooldownReason };
     }
   }
   return { candles: parseKline({ data: { list: allRows } }, cfg), requests, skipped: null, error: null };

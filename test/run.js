@@ -30,11 +30,11 @@ ok('config semua angka play persis backtest', () => {
   assert.equal(cfg.trade.maxOpenPositions, 3);
   assert.equal(cfg.ops.miniappPort, 8795);
   // Discovery dilebarkan [Kita], definisi play di atas tidak berubah.
-  assert.equal(cfg.discovery.shortlistMax, 120);
-  assert.equal(cfg.discovery.klineChecksPerCycle, 120);
+  assert.equal(cfg.discovery.shortlistMax, 100);
+  assert.equal(cfg.discovery.klineChecksPerCycle, 100);
   assert.equal(cfg.discovery.rankLimit, 100);
   assert.equal(cfg.discovery.rankQueries.length, 6);
-  assert.equal(cfg.discovery.gmgnPacingMs, 1200);
+  assert.equal(cfg.discovery.gmgnPacingMs, 2000);
   assert.equal(cfg.discovery.klineCandles, 100);
   assert.equal(cfg.discovery.klineChunkCandles, 100);
   assert.ok(cfg.discovery.klineCandles >= cfg.play.historyCandles + 2);
@@ -216,7 +216,7 @@ resetRuntime();
   // 19:09-19:11 WIB: di luar jendela, kline sengaja 0 tapi status jelas
   for (let m = 0; m < 3; m++) await runCycle(state, cfg, deps(slot - 6 * 60_000 + m * 60_000));
   assert.equal(state.counters.klineChecked, 0);
-  assert.equal(state.counters.shortlisted, 25);
+  assert.equal(state.counters.shortlisted, 0, 'rank tidak jalan di luar jendela entry');
   assert.ok(state.feed.status.includes('menunggu candle berikutnya'), state.feed.status);
   assert.equal(state.feed.nextEvalAt, slot);
   // 19:15:30 WIB: jendela entry, semua 25 shortlist dicek+dievaluasi
@@ -248,7 +248,7 @@ resetRuntime();
   // jendela keduanya dicoba lagi dan dievaluasi.
   assert.equal(state.counters.klineChecked, 0);
   assert.equal(state.counters.klineFailed, 0);
-  assert.equal(state.counters.klineSkipped, 1);
+  assert.equal(state.counters.klineSkipped, 2, 'dua kandidat batch dilewati cooldown');
   assert.equal(state.counters.evaluated, 0);
   await runCycle(state, cfg, deps(slot + 90_000));
   assert.equal(state.counters.evaluated, 2);
@@ -268,9 +268,10 @@ resetRuntime();
     entryWithSellProbe: entryFail });
   assert.equal(calls, 1);
   assert.equal(state.counters.klineFailed, 0);
-  assert.equal(state.counters.klineSkipped, 1);
+  assert.equal(state.counters.klineSkipped, 29, 'semua kandidat batch dilewati cooldown');
   assert.equal(state.counters.evaluated, 0);
   assert.ok(state.feed.lastError.includes('429'), state.feed.lastError);
+  assert.ok(state.feed.lastNotice.includes('request dijeda'), state.feed.lastNotice);
   n++; console.log('PASS backoff: batch berhenti, bukan gagal 28, error akar utuh');
 }
 {
@@ -403,6 +404,83 @@ resetRuntime();
   _resetGmgnForTest();
   n++; console.log('PASS 429 ban: cooldown ikut reset_at resmi, tanpa request selama ban');
 }
+
+{
+  // Format nyata screenshot 22 Des: RATE_LIMIT_BANNED tanpa reset_at.
+  // Minimum cooldown 10 menit [Kita], TIDAK retry di tengah ban, dan
+  // rank/kline berikutnya nol request selama cooldown.
+  _resetGmgnForTest();
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls++;
+    return { ok: false, status: 429, headers: { get: () => null },
+      json: async () => ({ code: 429, error: 'RATE_LIMIT_BANNED',
+        message: 'account is temporarily banned due to repeated rate limit violations' }) };
+  };
+  const opts = { env: testEnv, fetchImpl, noPacing: true, sleep: async () => {} };
+  const res = await fetchRank(cfg, Date.now(), opts);
+  assert.equal(calls, 1, 'banned tanpa reset tidak boleh retry');
+  assert.equal(res.meta.requests, 1);
+  assert.equal(res.meta.cooldownReason, 'RATE_LIMIT_BANNED');
+  assert.ok(res.meta.cooldownSec >= 590 && res.meta.cooldownSec <= 601, String(res.meta.cooldownSec));
+  const res2 = await fetchRank(cfg, Date.now(), opts);
+  const res3 = await fetchKline('MintX', cfg, Date.now(), opts);
+  assert.equal(calls, 1, 'nol request rank/kline selama banned cooldown');
+  assert.equal(res2.meta.skipped, 'backoff');
+  assert.equal(res3.skipped, 'backoff');
+  assert.equal(res3.requests, 0);
+  _resetGmgnForTest();
+  n++; console.log('PASS banned tanpa reset_at: cooldown 10 menit, tanpa retry/request selama ban');
+}
+{
+  // RATE_LIMIT_EXCEEDED tanpa reset resmi juga tidak di-retry dengan
+  // backoff karangan; cooldown awal 5 detik.
+  _resetGmgnForTest();
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls++;
+    return { ok: false, status: 429, headers: { get: () => null },
+      json: async () => ({ code: 429, error: 'RATE_LIMIT_EXCEEDED', message: 'slow down' }) };
+  };
+  const res = await fetchKline('MintX', cfg, Date.now(),
+    { env: testEnv, fetchImpl, noPacing: true, sleep: async () => {} });
+  assert.equal(calls, 1);
+  assert.ok(res.cooldownSec >= 4 && res.cooldownSec <= 6, String(res.cooldownSec));
+  _resetGmgnForTest();
+  n++; console.log('PASS exceeded tanpa reset resmi: tanpa retry karangan');
+}
+{
+  // Reset resmi bentuk nested ISO dihormati persis, bukan minimum banned.
+  _resetGmgnForTest();
+  let calls = 0;
+  const resetIso = new Date(Date.now() + 300_000).toISOString();
+  const fetchImpl = async () => {
+    calls++;
+    return { ok: false, status: 429, headers: { get: () => null },
+      json: async () => ({ code: 429, error: { code: 'RATE_LIMIT_BANNED', reset_at: resetIso } }) };
+  };
+  const res = await fetchKline('MintX', cfg, Date.now(),
+    { env: testEnv, fetchImpl, noPacing: true, sleep: async () => {} });
+  assert.equal(calls, 1);
+  assert.ok(res.cooldownSec >= 290 && res.cooldownSec <= 301, String(res.cooldownSec));
+  _resetGmgnForTest();
+  n++; console.log('PASS banned reset_at nested ISO: cooldown ikut reset resmi');
+}
+resetRuntime();
+{
+  // Rank hanya di jendela entry: siklus luar jendela nol request rank
+  // (startup 10.57 di luar jendela tidak membakar GMGN lagi).
+  const state = freshState(cfg);
+  let rankCalls = 0;
+  await runCycle(state, cfg, { now: slot + 6 * 60_000, env: testEnv,
+    fetchRank: async () => { rankCalls++; return rankOk(mkCands(1))(); },
+    fetchKline: async () => { throw new Error('kline tidak boleh dipanggil luar jendela'); },
+    entryWithSellProbe: entryFail });
+  assert.equal(rankCalls, 0);
+  assert.equal(state.counters.cycles, 1);
+  n++; console.log('PASS rank hanya jendela entry: luar jendela nol request GMGN');
+}
+
 resetRuntime();
 ok('state korup dinormalisasi, median genap benar', () => {
   const s = normalizeState({ version: 'pullback-volmoderat-4', balanceSol: 'x', open: 'bukan-array',
@@ -496,19 +574,19 @@ resetRuntime();
 }
 resetRuntime();
 {
-  // Shortlist 120 semua dicek dalam satu siklus jendela entry
-  // (cap lama 30 sudah tidak mengikat).
+  // Shortlist 100 semua dicek dalam satu siklus jendela entry
+  // (cap operasional [Kita] sesudah 429 berulang 22 Des).
   const state = freshState(cfg);
   let klineCalls = 0;
   await runCycle(state, cfg, { now: slot + 30_000, env: testEnv,
-    fetchRank: rankOk(mkCands(120)),
+    fetchRank: rankOk(mkCands(100)),
     fetchKline: async () => { klineCalls++; return { candles: mkCandles(), requests: 1 }; },
     entryWithSellProbe: entryFail });
-  assert.equal(klineCalls, 120);
-  assert.equal(state.counters.klineChecked, 120);
-  assert.equal(state.counters.evaluated, 120);
-  assert.equal(state.counters.shortlisted, 120);
-  n++; console.log('PASS shortlist 120: semua dicek satu siklus, cap 30 tidak mengikat');
+  assert.equal(klineCalls, 100);
+  assert.equal(state.counters.klineChecked, 100);
+  assert.equal(state.counters.evaluated, 100);
+  assert.equal(state.counters.shortlisted, 100);
+  n++; console.log('PASS shortlist 100: semua dicek satu siklus, budget pacing 212 detik');
 }
 
 
@@ -676,7 +754,7 @@ ok('config tidak masuk akal ditolak', () => {
   assert.throws(() => validateConfig(bad2), /cycleSec/);
   const bad3 = JSON.parse(JSON.stringify(cfg)); bad3.discovery.rankLimit = 101;
   assert.throws(() => validateConfig(bad3), /rankLimit/);
-  const bad4 = JSON.parse(JSON.stringify(cfg)); bad4.discovery.shortlistMax = 121;
+  const bad4 = JSON.parse(JSON.stringify(cfg)); bad4.discovery.shortlistMax = 101;
   assert.throws(() => validateConfig(bad4), /shortlistMax/);
   const bad5 = JSON.parse(JSON.stringify(cfg)); bad5.discovery.klineChecksPerCycle = 300; bad5.discovery.shortlistMax = 300;
   assert.throws(() => validateConfig(bad5), /budget pacing/);

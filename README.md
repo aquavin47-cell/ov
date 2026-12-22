@@ -40,13 +40,13 @@ Kandidat paper, **bukan edge terbukti**. Baca 50 closed pertama
   marketcap-asc, limit 100/query (maks dokumentasi resmi; rank 24h
   volume saja hanya mengembalikan ~32 baris di VPS), dedupe per
   mint, prefilter MC $80–650K + umur ≥24 jam [Kita, dilebarkan],
-  shortlist maks **120**. Volume baris interval <24h bukan vol24
+  shortlist maks **100**. Volume baris interval <24h bukan vol24
   dan tidak dipakai sebagai vol24; gerbang vol24 tetap dari kline.
   Query terakhir kena 429/cooldown: kandidat yang sudah terkumpul
   tetap dipakai (union sebagian = catatan netral, bukan error merah).
 - Kline 15m GMGN dicek hanya dalam jendela entry (5 menit pertama
   candle berjalan, maks delay [Kita]): semua shortlist dicek dalam
-  jendela itu (maks 120/siklus, satu siklus), yang sudah dievaluasi untuk slot
+  jendela itu (maks 100/siklus, satu siklus), yang sudah dievaluasi untuk slot
   sinyal yang sama tidak dicek ulang, yang gagal kline/data terlambat
   dicoba lagi siklus berikutnya dalam jendela. Di luar jendela bot
   menunggu candle berikutnya dan statusnya tampil di Mini App/log —
@@ -69,18 +69,22 @@ Kandidat paper, **bukan edge terbukti**. Baca 50 closed pertama
 
 Kuota GMGN (dokumentasi resmi): leaky bucket Free 5/5 (rate
 5 unit/detik), token_kline bobot 2, market/rank bobot 1–3.
-Pacing 1 detik/request [Kita] = maks 2–3 unit/detik, di bawah rate
-bucket. Budget nominal per candle 15 menit: 6 rank + 120 kline
-≈126 detik pacing, di dalam jendela entry 5 menit dengan headroom
-latency/retry; per jam maks 24 rank + 480 kline. Siklus 30 detik
-supaya siklus pertama masuk jendela entry lebih awal dan retry
-kline gagal/data terlambat lebih cepat; di luar jendela tidak ada
-request GMGN berkala. 429 ber-reset pendek ditunggu sampai
-X-RateLimit-Reset lalu retry sekali; ban panjang dihormati sampai
-reset_at, batch berhenti dan kandidat dicoba lagi siklus
-berikutnya dalam jendela — dilewati cooldown dicatat terpisah dari
-gagal kline. Jupiter quote posisi maks 6/menit + entry/probe
-sesekali.
+Pacing 2 detik/request [Kita] = maks 30 request/menit saat batch
+aktif, bobot terburuk <=1,5 unit/detik. Budget nominal per candle
+15 menit: 6 rank + 100 kline = 106 request x 2 detik = 212 detik
+pacing, di dalam jendela entry 5 menit; per jam maks 24 rank +
+400 kline = 424 request bila semua jendela penuh (rata-rata
+7,1/menit, burst jendela maks 30/menit). Rank HANYA di jendela
+entry sekali per candle; di luar jendela nol request GMGN berkala,
+termasuk startup. 429 non-banned ber-reset resmi pendek (<=6 detik)
+ditunggu sampai X-RateLimit-Reset/reset_at lalu retry sekali.
+RATE_LIMIT_BANNED tidak pernah di-retry: reset resmi dihormati
+persis, tanpa reset resmi cooldown minimum 10 menit [Kita], dan
+cooldown persisten di state pullback-volmoderat-4 supaya restart
+tidak request sebelum reset yang sudah diketahui. Selama cooldown
+nol request rank/kline; kandidat yang dilewati dicatat terpisah
+dari gagal kline dan tampil sebagai catatan netral. Jupiter quote
+posisi maks 6/menit + entry/probe sesekali.
 Field kline GMGN: `volume` = USD, `amount` = jumlah token
 (dokumentasi resmi); play memakai volume USD.
 

@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync, mkdirSync, renameSync, existsSync } from '
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG, ROOT_DIR } from './config.js';
-import { gmgnStatus, gmgnStats, fetchRank, fetchKline } from './gmgn.js';
+import { gmgnStatus, gmgnStats, fetchRank, fetchKline, restoreGmgnCooldown } from './gmgn.js';
 import { jupiterEnabled, jupiterStatus, jupiterQuote, entryWithSellProbe } from './jupiter.js';
 import { evaluateSignal, isBaseSignal, signalReason } from './play.js';
 import {
@@ -75,6 +75,11 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
   state.counters.cycles += 1;
   state.feed.lastCycleAt = now;
   const status = gmgnStatus(deps.env ?? process.env, deps);
+  // Cooldown/ban GMGN persisten di state v4 yang sama: restart/deploy
+  // tidak boleh request lagi sebelum reset/cooldown yang sudah diketahui.
+  if (!deps.fetchRank && !deps.fetchKline) {
+    restoreGmgnCooldown(state.feed.gmgnCooldownUntil, state.feed.gmgnCooldownReason, now);
+  }
   state.feed.gmgnEnabled = status.enabled;
   state.feed.gmgnReason = status.reason;
   // Jendela entry: 5 menit pertama candle berjalan [Kita]. Di luar
@@ -109,21 +114,33 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
     state.feed.status = state.feed.lastError;
     return state;
   }
-  // Rank: pertama kali, atau segar di awal jendela entry (shortlist
-  // untuk candle ini), atau shortlist kosong dan sudah basi. Rank
-  // gagal tidak memajukan lastRankAt: dicoba lagi siklus berikutnya
-  // (cooldown GMGN menahan request saat 401/403/429).
-  const rankNeeded = lastRankAt === 0
-    || (inWindow && lastRankAt < slotStart)
-    || (!shortlist.length && now - lastRankAt >= cfg.discovery.rankPollSec * 1000);
+  // Rank HANYA di jendela entry, sekali per candle 15 menit (maks
+  // 6 query/15 menit = 24/jam). Startup di luar jendela tidak boleh
+  // membakar rank/kena ban sebelum evaluasi dimulai (22 Des 10.57).
+  // Rank gagal total tidak memajukan lastRankAt: dicoba lagi siklus
+  // berikutnya DALAM jendela yang sama, tetapi cooldown GMGN menahan
+  // semua request selama ban/reset.
+  const rankNeeded = inWindow && lastRankAt < slotStart;
   if (rankNeeded) {
     const { candidates, meta } = await fetchRankFn(cfg, now, deps);
+    if (meta.cooldownUntil > nowFn()) {
+      state.feed.gmgnCooldownUntil = meta.cooldownUntil;
+      state.feed.gmgnCooldownReason = meta.cooldownReason || null;
+    }
     state.feed.rankRequests += meta.requests || 0;
     state.counters.rankSeen += meta.seen || 0;
     if (meta.skipped && !candidates.length) {
-      setFeedError(state, meta.error || `rank GMGN dilewati: ${meta.skipped}${meta.cooldownSec ? ` (cooldown ${meta.cooldownSec}dtk)` : ''}`, nowFn());
+      // Cooldown/ban yang ditangani = catatan netral, bukan error
+      // merah. Request memang sengaja dijeda sampai reset/cooldown.
+      setFeedNotice(state, `GMGN cooldown ${meta.cooldownReason || meta.skipped} ${meta.cooldownSec || 0}dtk: request dijeda, bukan error bot`, nowFn());
+      log(`rank GMGN dijeda cooldown ${meta.cooldownSec || 0}dtk (${meta.cooldownReason || meta.skipped})`);
     }
-    else if (meta.error && !candidates.length && !meta.queriesDone) { setFeedError(state, meta.error, nowFn()); logErr(`rank GMGN: ${meta.error}`); }
+    else if (meta.error && !candidates.length && !meta.queriesDone) {
+      if (meta.cooldownSec > 0) {
+        setFeedNotice(state, `GMGN cooldown ${meta.cooldownReason || '429'} ${meta.cooldownSec}dtk: request dijeda, bukan error bot`, nowFn());
+        log(`rank GMGN cooldown: ${meta.error}`);
+      } else { setFeedError(state, meta.error, nowFn()); logErr(`rank GMGN: ${meta.error}`); }
+    }
     else {
       // Union sebagian (query terakhir 429/cooldown) tetap dipakai:
       // kandidat yang sudah terkumpul lebih baik daripada shortlist
@@ -159,7 +176,8 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
   let checkedNow = 0, evaluatedNow = 0, attempted = 0;
   const errorAtCycleStart = state.feed.lastError;
   const noticeAtCycleStart = state.feed.lastNotice;
-  for (const cand of batch) {
+  for (let batchIdx = 0; batchIdx < batch.length; batchIdx++) {
+    const cand = batch[batchIdx];
     if (deps.shouldAbort?.()) { log('siklus dibatalkan (reset): sisa batch tidak dievaluasi'); break; }
     attempted += 1;
     const prevRotationAfterMint = rotationAfterMint;
@@ -172,6 +190,10 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
     }
     const raw = await fetchKlineFn(cand.mint, cfg, curNow, { ...deps, createdAt: cand.createdAt });
     const res = Array.isArray(raw) ? { candles: raw, requests: 1, error: null } : (raw || { candles: null, requests: 0, error: 'kline tidak ada hasil' });
+    if (res.cooldownUntil > nowFn()) {
+      state.feed.gmgnCooldownUntil = res.cooldownUntil;
+      state.feed.gmgnCooldownReason = res.cooldownReason || null;
+    }
     state.feed.klineRequests += res.requests || 0;
     if (res.requests) { state.counters.klineChecked += 1; checkedNow += 1; }
     if (!res.candles || !res.candles.length) {
@@ -181,12 +203,18 @@ export async function runCycle(state, cfg = CONFIG, deps = {}) {
         // Berhenti batch: sisa kandidat pasti dilewati juga; mereka
         // dicoba lagi siklus berikutnya dalam jendela entry.
         attempted -= 1; rotationAfterMint = prevRotationAfterMint;
-        state.counters.klineSkipped = (state.counters.klineSkipped || 0) + 1;
-        log(`kline dilewati ${res.skipped}${res.cooldownSec ? ` cooldown ${res.cooldownSec}dtk` : ''}: batch berhenti, ${batch.length - checkedNow} kandidat belum tercek slot ini`);
+        const skippedNow = batch.length - batchIdx;
+        state.counters.klineSkipped = (state.counters.klineSkipped || 0) + skippedNow;
+        setFeedNotice(state, `GMGN cooldown ${res.cooldownReason || res.skipped} ${res.cooldownSec || 0}dtk: ${skippedNow} kandidat dilewati slot ini, request dijeda; bukan error bot`, nowFn());
+        log(`kline dilewati ${res.skipped}${res.cooldownSec ? ` cooldown ${res.cooldownSec}dtk` : ''}: batch berhenti, ${skippedNow} kandidat belum tercek slot ini`);
         break;
       }
       state.counters.klineFailed = (state.counters.klineFailed || 0) + 1;
-      setFeedError(state, `kline kosong/gagal ${cand.symbol}${res.error ? `: ${res.error}` : ''}${res.cooldownSec ? ` (cooldown ${res.cooldownSec}dtk)` : ''}`, nowFn());
+      if (res.status === 429 && res.cooldownSec > 0) {
+        setFeedNotice(state, `GMGN cooldown ${res.cooldownReason || '429'} ${res.cooldownSec}dtk: request dijeda, bukan error bot`, nowFn());
+      } else {
+        setFeedError(state, `kline kosong/gagal ${cand.symbol}${res.error ? `: ${res.error}` : ''}${res.cooldownSec ? ` (cooldown ${res.cooldownSec}dtk)` : ''}`, nowFn());
+      }
       if (systemic(res)) { log('kline gagal sistemik (auth/429/jaringan): batch berhenti, sisa dicoba siklus berikutnya'); break; }
       continue;
     }

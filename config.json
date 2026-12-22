@@ -1,20 +1,20 @@
 {
   "_keterangan": "SEMUA angka play ada di file ini. Provenance: [Backtest] definisi pullback volume moderat 17 Des 2026, [Kita] operasional. Expectancy definisi bot yang semantiknya cocok backtest (cooldown sejak sinyal basis) +0,54%/trade (n=131, train -2,09%, median -16%), BUKAN +6,28% backtest awal yang cooldown-nya beda. Kandidat paper, BELUM SIAP LIVE. Field tidak terukur = skip.",
   "discovery": {
-    "_gmgnPacingMs": "[Kita] jeda minimum antar request GMGN 1,2 detik sesudah ban 429 sementara 18-20 Des 2026 saat key dipakai bersama. Budget nominal terburuk per jendela entry: (6 rank + 120 kline x 1 chunk) x 1,2 detik = 151,2 detik, di dalam jendela 5 menit. Per jam maks 24 rank + 480 kline bila semua jendela penuh.",
+    "_gmgnPacingMs": "[Kita] jeda minimum antar request GMGN 2,0 detik sesudah 429 berulang 22 Des 2026 (key dipakai bersama; laju nominal saja tidak cukup). Maks 30 request/menit saat batch aktif. Budget terburuk per jendela entry: (6 rank + 100 kline x 1 chunk) x 2,0 detik = 212 detik, di dalam jendela 5 menit. Per jam maks 24 rank + 400 kline bila semua jendela penuh; rank hanya di jendela entry, tidak ada polling rank di luar jendela.",
     "_keterangan": "[Kita] discovery GMGN market rank union 6 query dedupe per mint; prefilter dilebarkan supaya kandidat tidak hilang karena MC bergerak antara rank dan candle sinyal, gerbang persisnya di play.* dari kline. Penggantian Obicle 22 Des 2026: state baru pullback-volmoderat-4, sampel bersih dari nol.",
     "_maxEntryDelayMin": "[Kita] entry hanya dalam 5 menit pertama candle entry (backtest entry di open candle itu); terlambat = skip tercatat denominator",
     "_rankQueries": "[Kita] rank 24h volume saja hanya mengembalikan ~32 baris di VPS (limit sudah 100, maks resmi), jadi union 6 query: 24h/6h/1h volume + 24h swaps/liquidity/marketcap-asc. Volume baris interval <24h BUKAN vol24 dan tidak dipakai sebagai vol24; gerbang vol24 tetap dari kline.",
-    "_shortlistMax": "[Kita] shortlist maks 120, semua dicek dalam satu jendela entry; budget pacing (6+120) x 1,2 detik = 151,2 detik.",
+    "_shortlistMax": "[Kita] shortlist maks 100, semua dicek dalam satu jendela entry; budget pacing (6+100) x 2,0 detik = 212 detik. Kandidat di atas cap tidak masuk denominator dan terlihat dari shortlist sekarang.",
     "cycleSec": 30,
-    "gmgnPacingMs": 1200,
-    "klineChecksPerCycle": 120,
+    "gmgnPacingMs": 2000,
+    "klineChecksPerCycle": 100,
     "maxEntryDelayMin": 5,
     "prefilterMcMaxUsd": 650000,
     "prefilterMcMinUsd": 80000,
     "prefilterVolume24hMinUsd": 15000,
     "rankLimit": 100,
-    "rankPollSec": 300,
+    "rankPollSec": 900,
     "rankQueries": [
       {
         "direction": "desc",
@@ -47,10 +47,11 @@
         "orderBy": "marketcap"
       }
     ],
-    "shortlistMax": 120,
+    "shortlistMax": 100,
     "klineCandles": 100,
     "klineChunkCandles": 100,
-    "_klineCandles": "[Kita] target 100 candle 15m per kandidat = maks GMGN token_kline per request (terbukti live 18 Des 2026), jadi 1 chunk/kandidat. Kebutuhan play 96 candle riwayat + candle sinyal + candle entry = 98 slot, muat dalam 100. volume=USD, amount=jumlah token."
+    "_klineCandles": "[Kita] target 100 candle 15m per kandidat = maks GMGN token_kline per request (terbukti live 18 Des 2026), jadi 1 chunk/kandidat. Kebutuhan play 96 candle riwayat + candle sinyal + candle entry = 98 slot, muat dalam 100. volume=USD, amount=jumlah token.",
+    "_rankPollSec": "[Kita] rank hanya disegarkan di jendela entry tiap candle 15 menit (maks 6 query/15 menit = 24/jam); nilai 900 hanya batas basi minimum, bukan polling di luar jendela."
   },
   "exit": {
     "_keterangan": "[Backtest] TP +30% / SL -15% / time-stop 24 jam, jual semua. Di bot multiple dari quote jual Jupiter (executable), bukan high/low candle; selisihnya dicatat.",

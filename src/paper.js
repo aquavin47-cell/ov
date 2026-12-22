@@ -21,6 +21,7 @@ export function freshState(cfg, now = Date.now()) {
       jupiterOk: 0, jupiterFailed: 0, lastError: null, lastErrorAt: null,
       lastNotice: null, lastNoticeAt: null, lastSuccessAt: null, lastCycleAt: null,
       status: null, nextEvalAt: null, intoCandleMin: null, lastEvalSlot: null,
+      gmgnCooldownUntil: null, gmgnCooldownReason: null,
     },
     lastResetAt: null,
   };
@@ -76,9 +77,9 @@ export function normalizeState(raw, cfg) {
     counters,
     feed: (() => { const feed = { ...s.feed, ...obj(raw.feed) };
       for (const k of ['rankRequests','klineRequests','jupiterOk','jupiterFailed']) feed[k] = feed[k] == null ? 0 : num(feed[k], 0);
-      for (const k of ['lastErrorAt','lastNoticeAt','lastSuccessAt','lastCycleAt','nextEvalAt','lastEvalSlot']) feed[k] = feed[k] == null ? null : num(feed[k], null);
+      for (const k of ['lastErrorAt','lastNoticeAt','lastSuccessAt','lastCycleAt','nextEvalAt','lastEvalSlot','gmgnCooldownUntil']) feed[k] = feed[k] == null ? null : num(feed[k], null);
       feed.intoCandleMin = feed.intoCandleMin == null ? null : num(feed.intoCandleMin, null);
-      for (const k of ['gmgnReason','lastError','lastNotice','status']) feed[k] = typeof feed[k] === 'string' && feed[k] ? feed[k] : null;
+      for (const k of ['gmgnReason','lastError','lastNotice','status','gmgnCooldownReason']) feed[k] = typeof feed[k] === 'string' && feed[k] ? feed[k] : null;
       feed.gmgnEnabled = Boolean(feed.gmgnEnabled); feed.jupiterEnabled = Boolean(feed.jupiterEnabled);
       return feed; })(),
     evaluatedKeys, cooldownUntil,
