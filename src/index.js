@@ -1,19 +1,18 @@
-// Alert Narasi — menggantikan volmoderat atas perintah user
-// 22 Des 2026. ALERT SAJA: tanpa entry, posisi, live, wallet,
-// signing, swap. Narasi [User]: berita, tweet viral, tech berguna,
-// hewan viral; di luar skip. Volume hidup + skor [Kita] di config.
+// Early Signal Alpha Feed — mengganti total bot narasi lama atas
+// perintah user 22 Des 2026. WATCH ONLY alert saja: tanpa entry,
+// posisi, live, wallet, signing, swap. Skor/ambang [Kita].
 import { readFileSync, writeFileSync, mkdirSync, renameSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { CONFIG, ROOT_DIR } from './config.js';
 import { gmgnStatus, gmgnStats, fetchDiscovery, fetchInfoSecurity, restoreGmgnCooldown } from './gmgn.js';
-import { classifyNarrative, parseInfoSecurity, gateReasons, scoreCandidate } from './play.js';
+import { parseInfoSecurity, gateReasons, scoreCandidate, buyPressurePct, riskAnalysis, thesisText, convictionLabel } from './play.js';
 import { jupiterStatus, jupiterStats, fetchJupiterTokens, jupiterGateReasons } from './jupiter.js';
 import { freshState, normalizeState, resetState, countReject, pruneAlerted, STATE_VERSION } from './paper.js';
 import { startMiniApp, alertLine } from './miniapp.js';
 import { newOutcome, openOutcomeMints, updateOutcome, closeStaleOutcomes } from './outcome.js';
 
-const log = (...a) => console.log(`[narasi] ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', hour12: false })} WIB`, ...a);
-const logErr = (...a) => console.error(`[narasi] ERROR ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', hour12: false })} WIB`, ...a);
+const log = (...a) => console.log(`[early] ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', hour12: false })} WIB`, ...a);
+const logErr = (...a) => console.error(`[early] ERROR ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', hour12: false })} WIB`, ...a);
 
 export function statePath(cfg = CONFIG) { return join(ROOT_DIR, cfg.ops.stateFile); }
 export function loadState(cfg = CONFIG) {
@@ -140,13 +139,13 @@ export async function runCycle(state, cfg = CONFIG, opts = {}) {
         c.infoChecked += 1;
       }
       const metrics = parseInfoSecurity(info, sec);
-      const narasi = classifyNarrative(cand, info);
       const jup = jupRes.byMint.get(cand.mint) || null;
-      const reasons = [...gateReasons(cand, metrics, narasi, cfg, now),
+      const reasons = [...gateReasons(cand, metrics, cfg, now),
         ...jupiterGateReasons(jup, cfg)];
       c.evaluated += 1;
       if (reasons.length) { countReject(state, reasons); continue; }
-      const score = scoreCandidate(cand, metrics, narasi, info, jup);
+      const score = scoreCandidate(cand, metrics, jup);
+      const risk = riskAnalysis(cand, metrics, score, cfg);
       if (score.total < cfg.gate.minScore) { countReject(state, ['skor_rendah']); continue; }
       c.gatePassed += 1;
       const lastAlert = state.alertedAt[cand.mint] || 0;
@@ -156,12 +155,15 @@ export async function runCycle(state, cfg = CONFIG, opts = {}) {
       }
       const alert = {
         at: now, mint: cand.mint, symbol: cand.symbol, name: cand.name,
-        sources: cand.sources, narasi, score, jupiter: jup,
+        sources: cand.sources, score, conviction: convictionLabel(score.total), risk, thesis: thesisText(score, risk, metrics), jupiter: jup,
         outcome: newOutcome(jup?.marketCapUsd, now),
         metrics: {
           marketCapUsd: metrics.marketCapUsd ?? cand.marketCapUsd,
           liquidityUsd: metrics.liquidityUsd ?? cand.liquidityUsd,
           holders: metrics.holders ?? cand.holders,
+          priceUsd: jup?.priceUsd ?? metrics.priceUsd,
+          smartWallets: metrics.smartWallets, renownedWallets: metrics.renownedWallets,
+          buyPressurePct: buyPressurePct(metrics), scanVolumeUsd: metrics.volume1hUsd,
           volume5mUsd: metrics.volume5mUsd, volume1hUsd: metrics.volume1hUsd,
           swaps5m: metrics.swaps5m, swaps1h: metrics.swaps1h,
           devPct: metrics.devPct, bundlerPct: metrics.bundlerPct, top10Pct: metrics.top10Pct,
@@ -211,40 +213,39 @@ async function main() {
   }
   const status = gmgnStatus();
   log(`startup pid=${process.pid} node=${process.version}`);
-  log(`ALERT SAJA tanpa entry/posisi/live/wallet/signing/swap. Narasi [User]: berita, tweet viral, tech berguna, hewan viral; di luar skip.`);
-  log(`discovery [Kita]: trenches limit ${cfg.discovery.trenchesLimit} + rank ${cfg.discovery.rankQueries.map(q => q.interval).join('/')} limit ${cfg.discovery.rankLimit}, info maks ${cfg.discovery.infoChecksPerCycle}/siklus, pacing GMGN ${cfg.discovery.gmgnPacingMs}ms, siklus ${cfg.discovery.cycleSec}dtk; versi state ${STATE_VERSION} (definisi alert-2 22 Des 2026, sampel alert bersih dari nol, scorecard tetap)`);
+  log(`EARLY Signal WATCH ONLY Alpha Feed, ALERT SAJA tanpa entry/posisi/live/wallet/signing/swap. Skor [Kita], bukan skor proprietary pihak lain.`);
+  log(`discovery [Kita]: trenches limit ${cfg.discovery.trenchesLimit} + rank ${cfg.discovery.rankQueries.map(q => q.interval).join('/')} limit ${cfg.discovery.rankLimit}, info maks ${cfg.discovery.infoChecksPerCycle}/siklus, pacing GMGN ${cfg.discovery.gmgnPacingMs}ms, siklus ${cfg.discovery.cycleSec}dtk; versi state ${STATE_VERSION} (definisi early-signal 22 Des 2026 mengganti total bot narasi, sampel bersih dari nol)`);
   log(`state ${statePath(cfg)}: siklus ${state.counters.cycles} · dievaluasi ${state.counters.evaluated} · alert ${state.counters.alerts}`);
   log(`GMGN ${status.enabled ? 'aktif (key ada, terbukti sesudah request pertama berhasil)' : 'mati (' + status.reason + ')'}`);
   const jupStatus = jupiterStatus();
-  log(`Jupiter Tokens v2 filter sampah: ${jupStatus.keyPresent ? 'key ada (terbukti sesudah request pertama berhasil), free 1 req/detik' : 'keyless 0,5 req/detik'}; bot 1 request batch/siklus, organic>=${cfg.gate.minOrganicScore}`);
+  log(`Jupiter Tokens v2: ${jupStatus.keyPresent ? 'key ada (terbukti sesudah request pertama berhasil), free 1 req/detik' : 'keyless 0,5 req/detik'}; bot 1 request batch/siklus, gerbang fatal isSus/authority aktif`);
   if (demo) {
-    // Demo offline: kandidat hewan + volume hidup harus jadi 1 alert,
-    // kandidat narasi unknown harus skip. Tanpa request GMGN.
+    // Demo offline: kandidat early low-cap volume hidup harus jadi
+    // kartu WATCH ONLY skor>=45. Tanpa request GMGN.
     const now = Date.now();
-    const cand = { mint: 'DemoCat1111111111111111111111111111111111', symbol: 'DECAT', name: 'Demo Cat',
-      marketCapUsd: 300_000, liquidityUsd: 40_000, holders: 900, createdAt: now - 3_600_000, sources: ['demo'] };
-    const info = { liquidity: 40_000, holder_count: 900, creation_timestamp: Math.floor((now - 3_600_000) / 1000),
-      price: { market_cap: 300_000, volume_5m: 4000, volume_1h: 60_000, swaps_5m: 80, swaps_1h: 900,
-        buy_volume_5m: 2200, sell_volume_5m: 1800 },
+    const cand = { mint: 'DemoCat1111111111111111111111111111111111', symbol: 'DEMO', name: 'Demo Early',
+      marketCapUsd: 7_575, liquidityUsd: 7_545, holders: 120, createdAt: now - 12 * 60_000, sources: ['demo'] };
+    const info = { liquidity: 7_545, holder_count: 120, creation_timestamp: Math.floor((now - 12 * 60_000) / 1000),
+      price: { market_cap: 7_575, price: 0.0000075753, volume_5m: 4000, volume_1h: 22_422, swaps_5m: 80, swaps_1h: 900,
+        buy_volume_5m: 2400, sell_volume_5m: 1600 },
       stat: { dev_team_hold_rate: 0, top_bundler_trader_percentage: 0.05, top_10_holder_rate: 0.2,
         top70_sniper_hold_rate: 0.03, bot_degen_count: 40, bot_degen_rate: 0.12,
         top_entrapment_trader_percentage: 0.08, top_rat_trader_percentage: 0,
         fresh_wallet_rate: 0.02, creator_created_count: 3 },
       wallet_tags_stat: { bundler_wallets: 25, rat_trader_wallets: 1, creator_wallets: 1,
-        sniper_wallets: 2, fresh_wallets: 100 },
-      link: { twitter_username: 'democat/status/123456789', instagram: 'democat',
-        description: 'kucing demo yang videonya menyebar di mana-mana' } };
+        sniper_wallets: 0, fresh_wallets: 100, smart_wallets: 0, renowned_wallets: 0 },
+      link: {} };
     const sec = { honeypot: 0, can_not_sell: 0, blacklist: 0, renounced_mint: 1, renounced_freeze_account: 1 };
     const metrics = parseInfoSecurity(info, sec);
-    const narasi = classifyNarrative(cand, info);
-    const reasons = gateReasons(cand, metrics, narasi, cfg, now);
+    const reasons = gateReasons(cand, metrics, cfg, now);
     const jup = { mint: cand.mint, organicScore: 62, organicScoreLabel: 'medium', isVerified: false,
-      liquidityUsd: 38_000, isSus: null, mintAuthorityDisabled: true, freezeAuthorityDisabled: true,
+      marketCapUsd: 7_575, priceUsd: 0.0000075753, liquidityUsd: 7_545, isSus: null, mintAuthorityDisabled: true, freezeAuthorityDisabled: true,
       topHoldersPct: 18, devBalancePct: 0 };
     const jupReasons = jupiterGateReasons(jup, cfg);
-    const score = scoreCandidate(cand, metrics, narasi, info, jup);
-    log(`demo: narasi=${narasi?.kelas} skor=${score.total} organic=${jup.organicScore} tolak=${[...reasons, ...jupReasons].join(',') || '-'}`);
-    if (!narasi || reasons.length || jupReasons.length || score.total < cfg.gate.minScore) {
+    const score = scoreCandidate(cand, metrics, jup);
+    const risk = riskAnalysis(cand, metrics, score, cfg);
+    log(`demo: EARLY Signal skor=${score.total}/100 WATCH ONLY risk=${risk.level} organic=${jup.organicScore} tolak=${[...reasons, ...jupReasons].join(',') || '-'}`);
+    if (reasons.length || jupReasons.length || score.total < cfg.gate.minScore) {
       logErr('demo GAGAL'); process.exit(1);
     }
     log('demo lolos');

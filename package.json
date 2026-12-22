@@ -1,1 +1,16 @@
-{"description":"Alert narasi token Solana — alert saja tanpa entry/posisi/live/wallet. Narasi user: berita, tweet viral, tech berguna, hewan viral; di luar skip.","engines":{"node":">=22"},"name":"narasi-alert","private":true,"scripts":{"demo":"node src/index.js --demo","smoke":"node src/index.js --smoke","start":"node src/index.js","test":"node test/run.js && node src/index.js --demo"},"type":"module","version":"0.1.0"}
+{
+  "description": "Early Signal Alpha Feed token Solana — WATCH ONLY alert saja tanpa entry/posisi/live/wallet. Skor [Kita], bukan skor proprietary pihak lain.",
+  "engines": {
+    "node": ">=22"
+  },
+  "name": "early-signal-alert",
+  "private": true,
+  "scripts": {
+    "demo": "node src/index.js --demo",
+    "smoke": "node src/index.js --smoke",
+    "start": "node src/index.js",
+    "test": "node test/run.js && node src/index.js --demo"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

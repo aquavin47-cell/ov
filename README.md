@@ -1,76 +1,62 @@
-# Alert Narasi
+# Early Signal Alpha Feed
 
-Bot alert narasi token Solana, menggantikan volmoderat atas perintah
-user 22 Des 2026 (state `narasi-alert-2`, sampel alert bersih dari nol,
-sampel definisi alert-1 berhenti saat alert masih 0). **ALERT SAJA**: tanpa entry, posisi,
-live, wallet, signing, atau swap. Bukan rekomendasi beli.
-Semua angka di `config.json`.
+Bot alert early token Solana gaya format Degen Hunter, mengganti
+total bot narasi lama atas perintah user 22 Des 2026. State baru
+`early-signal-1`, sampel bersih dari nol. **WATCH ONLY / ALERT
+SAJA**: tanpa entry, posisi, live, wallet, signing, atau swap.
+Bukan rekomendasi beli. Skor dan semua ambang **[Kita]**, bukan
+skor proprietary atau label smart money Degen Hunter.
 
-## Aturan
+## Definisi baru
 
-- Narasi **[User]**: hanya 4 jenis — berita, tweet viral, tech
-  benar-benar berguna, hewan viral. Di luar itu skip.
-- Klasifikasi dari metadata GMGN (nama/deskripsi/link sosial).
-  Nama token saja tidak cukup: wajib link bukti yang cocok
-  (tweet `/status/`, hewan + sosial, tech + github/website,
-  berita + website). Tanpa bukti = `narasi_unknown` = skip.
-- Bot **tidak bisa membuktikan viral/kegunaan**; setiap alert
-  berlabel "belum terverifikasi". Verifikasi sumber tetap manual.
-- Volume masih hidup **[Kita]**: vol5m ≥$500, swaps5m ≥10,
-  vol1h ≥$5.000, swaps1h ≥60, buy dan sell volume 5m dua-duanya >0.
-- Band **[Kita]**: umur 2 menit–72 jam, MC $5K–$2M,
-  likuiditas ≥$5K, holder ≥50.
-- Sampah **[Kita]**: dev ≤5%, bundler ≤20%, top10 ≤35%,
-  sniper ≤20% dan insider ≤5% bila terukur, honeypot/can_not_sell/
-  blacklist tolak, mint+freeze renounced. Field kritis tidak
-  terukur = skip tercatat, bukan dianggap bersih.
-- Skor **[Kita]** 100 = narasi 30 + trending 25 + sampah 25 +
-  likuiditas 20; alert bila skor ≥70, cooldown 6 jam/mint.
-- Filter sampah **Jupiter Tokens API v2 resmi**
-  (`GET api.jup.ag/tokens/v2/search?query=`, maks 100 mint/request,
-  1 request batch/siklus): organicScore ≥25 **[Kita]**,
-  `audit.isSus` tolak, mint/freeze authority aktif tolak,
-  `topHoldersPercentage` >40% tolak, `devBalancePercentage` >5%
-  tolak, likuiditas Jupiter <$3.000 tolak, tidak terindeks Jupiter
-  skip. Organic volume share + organic buyers 1h **[User
-  22 Des 2026]** hanya label di alert, tidak menolak;
-  organicScore tetap gerbang. `isVerified=false` bukan tolak
-  (token baru normal belum verified), hanya label. Field audit kondisional yang absen =
-  tidak terukur, bukan bersih. Request Jupiter gagal/429 = siklus
-  tanpa alert, filter tidak dibuka diam-diam. Rate resmi: keyless
-  0,5 req/detik, free key 1 req/detik (`x-api-key`, per organisasi).
-
-## Cara kerja
-
-- Discovery tiap 5 menit: GMGN trenches (new/near/completed,
-  limit 60/section) + rank 1h/6h volume (limit 100/query),
-  dedupe per mint, prefilter umur/MC kasar, prioritas shortlist
-  volume absolut **[User 22 Des 2026]**, bukan rasio volume/MC.
-- Info+security maks 12 kandidat/siklus, rotasi identitas supaya
-  ekor shortlist tidak kelaparan; cache 30 menit/mint.
-- Denominator funnel lengkap di Mini App/keterangan: discovery
-  terlihat, unik, shortlist, info dicek/gagal/cache/cooldown,
-  dievaluasi, gerbang lolos, alert, tertahan cooldown, terlewat cap,
-  alasan tolak terbanyak.
-- Mini App port **8795**: badge ALERT SAJA + TANPA ENTRY, daftar
-  alert, denominator, keterangan siap salin (fallback HTTP),
+- Discovery tiap 2 menit: GMGN trenches (new/near/completed,
+  limit 60/section) + rank 5m/1h volume (limit 100/query),
+  dedupe per mint, prioritas shortlist volume absolut.
+- Info+security maks 4 kandidat/siklus, rotasi identitas,
+  cache 5 menit/mint.
+- Early band **[Kita]**: umur 2 menit–24 jam, MC $5K–$500K,
+  likuiditas ≥$5K, holder ≥30.
+- Volume hidup **[Kita]**: vol5m ≥$250, swaps5m ≥5,
+  vol1h ≥$2.500, swaps1h ≥30, buy dan sell volume 5m >0.
+- Gerbang fatal: honeypot/can_not_sell/blacklist,
+  mint/freeze belum renounced atau security tidak terukur,
+  GMGN wash trading, Jupiter `isSus`, mint/freeze authority aktif.
+- Sampah non-fatal (bundler/dev/top10/bot/sniper/insider/
+  entrapment/fresh/dev serial/organic rendah/Jupiter tidak
+  terindeks) tidak menolak sendiri: penalti skor safety +
+  risk flag + thesis. Field absen = tidak terukur.
+- Skor **[Kita]** 100 = momentum 30 + likuiditas 20 +
+  holder/smart 20 + safety 30. Alert skor ≥45, cooldown
+  6 jam/mint. Label: Watch 45–59, Moderate 60–74,
+  High Conviction ≥75; semuanya tetap WATCH ONLY.
+- Kartu Mini App: EARLY Signal, skor /100, MCap, Price
+  (Jupiter `usdPrice`, fallback GMGN bila ada), Liquidity,
+  Detected WIB, Token age, Smart wallets (hitungan
+  `wallet_tags_stat` GMGN), Buy pressure (buy volume 5m),
+  Scan volume 1h, Risk/Snipers/Insider/Bundled, Thesis, CA.
+- Hasil alert diukur tanpa entry: MC Jupiter saat alert jadi
+  basis bila terindeks, dicek tiap siklus 2 menit dalam batch
+  Jupiter yang sama; TP +30% / SL −20% mana tersentuh dulu
+  dalam 24 jam, kotor sebelum biaya. Tidak terindeks =
+  hasil tidak terukur, bukan nol.
+- Mini App port **8795**: Alpha Feed kartu EARLY Signal,
+  denominator funnel, keterangan siap salin fallback HTTP,
   reset ketik RESET. Read-only, tanpa tombol live/entry.
 
-Kuota GMGN: maks 3 discovery + 24 info/security = **27 request/
-siklus 5 menit**, pacing 2,0 detik = 54 detik pacing, burst maks
-30/menit, maks 324/jam (rata-rata 5,4/menit). 429 non-banned
-ber-reset resmi pendek (≤6 detik) ditunggu sampai reset lalu retry
-sekali. `RATE_LIMIT_BANNED` tidak pernah di-retry: reset resmi
-dihormati persis, tanpa reset resmi cooldown minimum 10 menit
-**[Kita]**, cooldown persisten di state supaya restart/reset tidak
-request di tengah ban. Selama cooldown nol request.
+Kuota GMGN: maks 3 discovery + 8 info/security = **11 request/
+siklus 2 menit**, pacing 2,0 detik = 22 detik pacing, burst maks
+30/menit, maks 330/jam (rata-rata 5,5/menit). Jupiter 1 request
+batch/siklus = 30/jam. `RATE_LIMIT_BANNED` tidak pernah di-retry:
+reset resmi dihormati, tanpa reset cooldown minimum 10 menit,
+cooldown persisten, nol request selama cooldown.
 
 ## Deploy VPS
 
-Repo `aquavin47-cell/ov`, folder VPS tetap `~/obicle-paper`:
+Repo `aquavin47-cell/ov`, folder VPS tetap `~/obicle-paper`,
+proses pm2 tetap `narasi` sampai user mengganti nama:
 
 ```
-pm2 stop volmoderat
+pm2 stop narasi
 ```
 ```
 cd ~/obicle-paper && git pull
@@ -79,16 +65,18 @@ cd ~/obicle-paper && git pull
 cd ~/obicle-paper && npm test
 ```
 ```
-cd ~/obicle-paper && pm2 start src/index.js --name narasi
+pm2 restart narasi
 ```
 ```
 pm2 logs narasi --lines 30 --nostream
 ```
 ```
+curl -I http://127.0.0.1:8795/
+```
+```
 pm2 save
 ```
 
-`.env` lama berisi `GMGN_API_KEY`; `JUPITER_API_KEY` opsional
-(tanpa key jalan keyless, key lama di .env otomatis dipakai). Sampel alert mulai bersih dari nol (state baru
-`narasi-alert-2`); state definisi lama dibuang otomatis,
-hanya cooldown GMGN dipertahankan. Scorecard bacaan tetap.
+`.env` lama berisi `GMGN_API_KEY`; `JUPITER_API_KEY` opsional.
+Sampel mulai bersih dari nol (state `early-signal-1`); state bot
+narasi lama dibuang otomatis, hanya cooldown GMGN dipertahankan.

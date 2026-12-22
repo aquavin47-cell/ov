@@ -1,60 +1,7 @@
-// Klasifikasi narasi + gerbang volume hidup + skor [Kita].
-// Aturan narasi [User 22 Des 2026]: hanya berita, tweet viral, tech
-// benar-benar berguna, hewan viral; di luar itu skip.
-// Bot hanya membaca metadata GMGN (nama/deskripsi/link sosial).
-// Bot TIDAK bisa membuktikan viral/kegunaan: setiap alert membawa
-// label "belum terverifikasi". Tanpa bukti link yang cocok dengan
-// kelas narasinya = unknown = skip, tidak dikarang.
-const ANIMAL = /\b(cat|kitten|dog|puppy|shiba|doge|frog|pepe|monkey|ape|bear|bull|penguin|panda|otter|capybara|hamster|bunny|rabbit|fox|wolf|tiger|lion|elephant|whale|shark|octopus|duck|chicken|goat|horse|koala|raccoon|owl|turtle|snake|lizard|gecko|axolotl|kucing|anjing|monyet|beruang|bebek|ayam|kambing|kuda|kelinci|harimau|singa|gajah|paus|hiu|penyu|ular|burung)\b/i;
-const TECH = /\b(api|sdk|compiler|robot|robotics|miner|mining|protocol|open[ -]?source|devnet|mainnet|wallet|hardware|software|tools?|platform|infrastructure|infra|agents?|ai|ml|model|data|indexer|oracle|bridge|dex|perps|options|vault|yield|staking|node|validator|rpc|cli|library|framework|engine|app|application|service|network|chain|rollup|zk|privacy|encryption|compute|gpu|storage|messaging|payments?|browser|extension|dashboard|analytics|terminal|bot)\b/i;
-const NEWS = /\b(news|breaking|headline|press|announce[sd]?|announcement|election|president|trump|biden|fed|federal reserve|sec|etf|congress|senate|government|minister|policy|tariff|war|ceasefire|summit|berita|pemilu|presiden|pemerintah|menteri|kebijakan)\b/i;
-const NEWS_DOMAIN = /(reuters\.com|apnews\.com|bloomberg\.com|bbc\.(com|co\.uk)|cnn\.com|nytimes\.com|wsj\.com|ft\.com|theguardian\.com|aljazeera\.com|coindesk\.com|cointelegraph\.com|decrypt\.co|theblock\.co|kompas\.com|detik\.com|tempo\.co)/i;
-
-const clean = (v) => (typeof v === 'string' ? v.trim() : '');
-export function socialLinks(info) {
-  const link = info?.link || {};
-  const tw = clean(link.twitter_username);
-  return {
-    twitter: tw ? (tw.startsWith('http') ? tw : `https://x.com/${tw.replace(/^@/, '')}`) : '',
-    twitterRaw: tw,
-    website: clean(link.website),
-    telegram: clean(link.telegram),
-    github: clean(link.github),
-    instagram: clean(link.instagram),
-    tiktok: clean(link.tiktok),
-    youtube: clean(link.youtube),
-    description: clean(link.description),
-    verifyStatus: link.verify_status ?? null,
-  };
-}
-
-// Mengembalikan {kelas, bukti, label} atau null (unknown = skip).
-// Nama token saja tidak pernah cukup: wajib link bukti yang cocok.
-export function classifyNarrative(cand, info) {
-  const s = socialLinks(info);
-  const text = `${cand?.name || ''} ${cand?.symbol || ''} ${s.description}`;
-  const hasSocial = !!(s.twitter || s.instagram || s.tiktok || s.youtube);
-  if (/\/status\/\d+/.test(s.twitterRaw) || /\/status\/\d+/.test(s.twitter)) {
-    return { kelas: 'tweet viral', bukti: s.twitter, label: 'tweet terhubung, viral belum terverifikasi' };
-  }
-  if (ANIMAL.test(text) && hasSocial) {
-    return { kelas: 'hewan viral', bukti: s.instagram || s.tiktok || s.youtube || s.twitter,
-      label: 'hewan + sumber sosial terhubung, viral belum terverifikasi' };
-  }
-  if (TECH.test(text) && (s.github || s.website)) {
-    return { kelas: 'tech berguna', bukti: s.github || s.website,
-      label: s.github ? 'tech + repo terhubung, kegunaan belum terverifikasi manual'
-        : 'tech + website terhubung, kegunaan belum terverifikasi manual' };
-  }
-  if (NEWS.test(text) && NEWS_DOMAIN.test(s.website)) {
-    return { kelas: 'berita', bukti: s.website, label: 'domain berita terhubung, isi belum terverifikasi' };
-  }
-  if (NEWS.test(text) && s.website) {
-    return { kelas: 'berita', bukti: s.website, label: 'klaim berita dari website token, belum terverifikasi' };
-  }
-  return null;
-}
-
+// Early Signal Alpha Feed [Kita], format kartu terinspirasi contoh
+// Degen Hunter atas perintah user 22 Des 2026. Skor, ambang, label
+// risk, dan thesis buatan kita; bukan skor proprietary atau label
+// smart money pihak lain. WATCH ONLY, alert saja tanpa entry.
 const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 const pctRate = (v) => { const n = num(v); return n == null ? null : (n <= 1 ? n * 100 : n); };
 
@@ -64,6 +11,7 @@ export function parseInfoSecurity(info, sec) {
   const price = info?.price || {}, stat = info?.stat || {}, tags = info?.wallet_tags_stat || {}, dev = info?.dev || {};
   return {
     marketCapUsd: num(info?.market_cap) ?? num(price.market_cap),
+    priceUsd: num(price.price) ?? num(info?.price_usd),
     liquidityUsd: num(info?.liquidity),
     holders: num(info?.holder_count) ?? num(stat.holder_count),
     createdAt: (() => { const t = num(info?.creation_timestamp); return t ? (t > 1e12 ? t : t * 1000) : null; })(),
@@ -105,12 +53,14 @@ export function parseInfoSecurity(info, sec) {
   };
 }
 
+
 const truthy = (v) => v === 1 || v === true || v === '1';
 const falsy = (v) => v === 0 || v === false || v === '0';
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
-// Gerbang keras [Kita]. Daftar alasan tolak; kosong = lolos.
-// Field kritis tidak terukur = tolak tercatat, bukan dianggap bersih.
-export function gateReasons(cand, m, narasi, cfg, now = Date.now()) {
+// Gerbang fatal + early band [Kita]. Sampah non-fatal tidak menolak
+// sendiri: ia menurunkan skor safety dan tampil di risk/thesis.
+export function gateReasons(cand, m, cfg, now = Date.now()) {
   const g = cfg.gate, r = [];
   const createdAt = m.createdAt ?? cand.createdAt;
   if (createdAt == null) r.push('umur_tidak_terukur');
@@ -138,14 +88,6 @@ export function gateReasons(cand, m, narasi, cfg, now = Date.now()) {
     if (m.swaps1h < g.minSwaps1h) r.push('swaps1h_sepi');
     if (!(m.buyVolume5mUsd > 0) || !(m.sellVolume5mUsd > 0)) r.push('vol5m_satu_arah');
   }
-  if (m.devPct == null) r.push('dev_tidak_terukur');
-  else if (m.devPct > g.maxDevPct) r.push('dev_besar');
-  if (m.bundlerPct == null) r.push('bundler_tidak_terukur');
-  else if (m.bundlerPct > g.maxBundlerPct) r.push('bundler_besar');
-  if (m.top10Pct == null) r.push('top10_tidak_terukur');
-  else if (m.top10Pct > g.maxTop10Pct) r.push('top10_besar');
-  if (m.sniperPct != null && m.sniperPct > g.maxSniperPct) r.push('sniper_besar');
-  if (m.insiderPct != null && m.insiderPct > g.maxInsiderPct) r.push('insider_besar');
   if (truthy(m.honeypot)) r.push('honeypot');
   if (truthy(m.canNotSell)) r.push('can_not_sell');
   if (truthy(m.blacklist)) r.push('blacklist');
@@ -154,52 +96,81 @@ export function gateReasons(cand, m, narasi, cfg, now = Date.now()) {
     if (falsy(m.renouncedMint)) r.push('mint_belum_renounced');
     if (falsy(m.renouncedFreeze)) r.push('freeze_belum_renounced');
   }
-  // Cluster/wash/dev-wash/bot [Kita]; field absen = unmeasured,
-  // tampil di alert, tidak menolak sendiri kecuali wash eksplisit.
   if (cand.isWashTrading === true) r.push('gmgn_wash_trading');
-  if (m.botDegenPct != null && m.botDegenPct > g.maxBotDegenPct) r.push('gmgn_bot_degen_besar');
-  if (m.entrapmentPct != null && m.entrapmentPct > g.maxEntrapmentPct) r.push('gmgn_entrapment_besar');
-  if (m.ratTraderPct != null && m.ratTraderPct > g.maxRatTraderPct) r.push('gmgn_rat_trader_besar');
-  if (m.freshWalletPct != null && m.freshWalletPct > g.maxFreshWalletPct) r.push('gmgn_fresh_wallet_besar');
-  if (m.creatorCreatedCount != null && m.creatorCreatedCount > g.maxCreatorCreatedCount) r.push('gmgn_dev_serial');
-  if (!narasi) r.push('narasi_unknown');
   return r;
 }
 
-// Skor [Kita] 100: narasi 30 + trending 25 + sampah 25 + likuiditas 20.
-export function scoreCandidate(cand, m, narasi, info, jup = null) {
+export function buyPressurePct(m) {
+  const buy = m.buyVolume5mUsd, sell = m.sellVolume5mUsd;
+  return buy != null && sell != null && buy + sell > 0 ? (buy / (buy + sell)) * 100 : null;
+}
+
+// Skor [Kita] 100 = momentum30 + likuiditas20 + holder/smart20 +
+// safety30. Smart wallets adalah hitungan wallet_tags_stat GMGN,
+// bukan label smart money Degen Hunter.
+export function scoreCandidate(cand, m, jup = null) {
   const mc = m.marketCapUsd ?? cand.marketCapUsd ?? 0;
   const liq = m.liquidityUsd ?? cand.liquidityUsd ?? 0;
-  let narasiScore = 0;
-  if (narasi) {
-    narasiScore = narasi.kelas === 'tweet viral' ? 24
-      : narasi.kelas === 'hewan viral' ? 22
-      : narasi.kelas === 'tech berguna' ? (narasi.bukti.includes('github') ? 26 : 20)
-      : 18;
-    const s = socialLinks(info);
-    const links = [s.twitter, s.website, s.telegram, s.github, s.instagram, s.tiktok, s.youtube]
-      .filter(Boolean).length;
-    if (links >= 2) narasiScore = Math.min(30, narasiScore + 2);
-    if (s.description.length >= 40) narasiScore = Math.min(30, narasiScore + 2);
-  }
-  const volRatio = mc > 0 ? (m.volume1hUsd || 0) / mc : 0;
-  const trending = Math.min(25, Math.min(15, volRatio * 30) + Math.min(10, (m.swaps1h || 0) / 30));
-  let sampah = 25;
-  sampah -= Math.min(8, (m.bundlerPct || 0) * 0.4);
-  sampah -= Math.min(6, Math.max(0, (m.top10Pct || 0) - 15) * 0.3);
-  sampah -= Math.min(5, (m.devPct || 0));
-  if (m.sniperPct == null) sampah -= 2;
-  if (m.insiderPct == null) sampah -= 2;
-  // Organic score Jupiter masuk komponen sampah: 50 netral,
-  // 100 = +5, 0 = -5 [Kita]. Tidak terukur = 0, bukan bonus.
-  if (jup?.organicScore != null) sampah += (jup.organicScore - 50) / 10;
-  if (m.botDegenPct != null) sampah -= Math.min(5, m.botDegenPct / 10);
-  if (m.entrapmentPct != null) sampah -= Math.min(5, m.entrapmentPct / 8);
-  sampah = Math.min(25, Math.max(0, sampah));
-  const likuiditas = Math.min(20, liq / 2500);
+  const pressure = buyPressurePct(m);
+  const momentum = clamp((mc > 0 ? (m.volume1hUsd || 0) / mc : 0) * 20, 0, 15)
+    + clamp((m.swaps1h || 0) / 50, 0, 8)
+    + (pressure == null ? 0 : pressure >= 60 ? 7 : pressure >= 50 ? 5 : pressure >= 40 ? 3 : 0);
+  const likuiditas = clamp(liq / 2500, 0, 12)
+    + clamp((mc > 0 ? liq / mc : 0) * 16, 0, 8);
+  const smartCount = (m.smartWallets || 0) + (m.renownedWallets || 0);
+  const holderSmart = clamp((m.holders ?? cand.holders ?? 0) / 50, 0, 10)
+    + clamp(smartCount * 2, 0, 10);
+  let safety = 30;
+  safety -= clamp((m.bundlerPct || 0) * 0.25, 0, 8);
+  safety -= clamp(Math.max(0, (m.top10Pct || 0) - 15) * 0.2, 0, 5);
+  safety -= clamp((m.devPct || 0) * 0.5, 0, 5);
+  if (m.botDegenPct != null) safety -= clamp(m.botDegenPct / 10, 0, 5);
+  if (m.sniperPct == null) safety -= 2; else safety -= clamp(m.sniperPct / 10, 0, 4);
+  if (m.insiderPct == null) safety -= 2; else safety -= clamp(m.insiderPct / 2, 0, 5);
+  if (m.entrapmentPct != null && m.entrapmentPct > 40) safety -= 2;
+  if (m.freshWalletPct != null && m.freshWalletPct > 30) safety -= 2;
+  if (m.creatorCreatedCount != null && m.creatorCreatedCount > 100) safety -= 3;
+  if (!jup) safety -= 3;
+  else if (jup.organicScore != null) safety += clamp((jup.organicScore - 50) / 10, -5, 5);
+  else safety -= 2;
+  safety = clamp(safety, 0, 30);
   const parts = {
-    narasi: Math.round(narasiScore), trending: Math.round(trending),
-    sampah: Math.round(sampah), likuiditas: Math.round(likuiditas),
+    momentum: Math.round(momentum), likuiditas: Math.round(likuiditas),
+    holderSmart: Math.round(holderSmart), safety: Math.round(safety),
   };
-  return { total: parts.narasi + parts.trending + parts.sampah + parts.likuiditas, parts };
+  return { total: parts.momentum + parts.likuiditas + parts.holderSmart + parts.safety, parts };
+}
+
+export function riskAnalysis(cand, m, score, cfg) {
+  const g = cfg.gate, flags = [];
+  if (m.bundlerPct != null && m.bundlerPct > g.maxBundlerPct) flags.push(`bundler ${m.bundlerPct.toFixed(1)}%`);
+  if (m.devPct != null && m.devPct > g.maxDevPct) flags.push(`dev ${m.devPct.toFixed(1)}%`);
+  if (m.top10Pct != null && m.top10Pct > g.maxTop10Pct) flags.push(`top10 ${m.top10Pct.toFixed(1)}%`);
+  if (m.botDegenPct != null && m.botDegenPct > g.maxBotDegenPct) flags.push(`bot ${m.botDegenPct.toFixed(1)}%`);
+  if (m.sniperPct != null && m.sniperPct > g.maxSniperPct) flags.push(`sniper ${m.sniperPct.toFixed(1)}%`);
+  if (m.insiderPct != null && m.insiderPct > g.maxInsiderPct) flags.push(`insider ${m.insiderPct.toFixed(1)}%`);
+  if (m.creatorCreatedCount != null && m.creatorCreatedCount > 100) flags.push(`dev membuat ${m.creatorCreatedCount} token`);
+  if (cand.isWashTrading == null) flags.push('wash tidak terukur');
+  const level = score.parts.safety < 12 || flags.length >= 3 ? 'HIGH'
+    : score.parts.safety >= 22 && !flags.length ? 'LOW' : 'MEDIUM';
+  return {
+    level, flags,
+    snipers: m.sniperWallets ?? null,
+    sniperPct: m.sniperPct ?? null,
+    insider: m.insiderPct == null ? null : m.insiderPct >= 1,
+    insiderPct: m.insiderPct ?? null,
+    bundled: m.bundlerPct == null ? null : m.bundlerPct >= 10,
+  };
+}
+
+export function thesisText(score, risk, m) {
+  const pressure = buyPressurePct(m);
+  if (risk.flags.length) return `Risk flags detected: ${risk.flags.join(', ')}; momentum ${pressure != null && pressure >= 55 ? 'buy pressure mendukung' : 'belum terkonfirmasi'}.`;
+  if (score.total >= 75) return 'Momentum, likuiditas, dan safety relatif kuat; tetap WATCH ONLY.';
+  if (score.total >= 60) return 'Momentum terdeteksi dengan risk moderat; tunggu konfirmasi.';
+  return 'Early catch skor rendah; momentum belum terkonfirmasi.';
+}
+
+export function convictionLabel(score) {
+  return score >= 75 ? 'High Conviction' : score >= 60 ? 'Moderate' : 'Watch';
 }

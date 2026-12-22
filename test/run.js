@@ -1,10 +1,10 @@
 import assert from 'node:assert';
 import { readFileSync, readdirSync } from 'node:fs';
 import { CONFIG } from '../src/config.js';
-import { classifyNarrative, parseInfoSecurity, gateReasons, scoreCandidate } from '../src/play.js';
+import { parseInfoSecurity, gateReasons, scoreCandidate, buyPressurePct, riskAnalysis, thesisText, convictionLabel } from '../src/play.js';
 import { parseDiscoveryRow, fetchDiscovery, fetchInfoSecurity, gmgnStatus, _resetGmgnForTest, cooldownMsFor, isRateBanned } from '../src/gmgn.js';
 import { freshState, normalizeState, resetState } from '../src/paper.js';
-import { summaryText, publicState, MINIAPP_PAGE } from '../src/miniapp.js';
+import { summaryText, publicState, MINIAPP_PAGE, alertLine } from '../src/miniapp.js';
 import { rotate, isMainEntry } from '../src/index.js';
 import { parseJupiterToken, jupiterGateReasons, fetchJupiterTokens, _resetJupiterForTest } from '../src/jupiter.js';
 import { newOutcome, openOutcomeMints, updateOutcome, closeStaleOutcomes, outcomeStats } from '../src/outcome.js';
@@ -14,80 +14,75 @@ const t = (name, fn) => { fn(); pass += 1; console.log(`ok ${pass} - ${name}`); 
 const ta = async (name, fn) => { await fn(); pass += 1; console.log(`ok ${pass} - ${name}`); };
 
 const NOW = Date.now();
-const cand = { mint: 'Mint111', symbol: 'CAT', name: 'Cheese Cat', marketCapUsd: 600_000,
-  liquidityUsd: 65_000, holders: 3700, createdAt: NOW - 34 * 3_600_000, sources: ['rank6h'] };
+const cand = { mint: 'Mint111', symbol: 'COLONY', name: 'Colony', marketCapUsd: 7_575,
+  liquidityUsd: 7_545, holders: 120, createdAt: NOW - 12 * 60_000, sources: ['trenches/new_creation'] };
 const info = {
-  liquidity: '65000.5', holder_count: 3700,
-  creation_timestamp: Math.floor((NOW - 34 * 3_600_000) / 1000),
-  price: { market_cap: '600000', volume_5m: '8000', volume_1h: '120000', volume_6h: '591000',
-    swaps_5m: 150, swaps_1h: 2400, buy_volume_5m: '4500', sell_volume_5m: '3500' },
+  liquidity: '7545.2', holder_count: 120,
+  creation_timestamp: Math.floor((NOW - 12 * 60_000) / 1000),
+  price: { market_cap: '7575.3', price: '0.0000075753', volume_5m: '4000', volume_1h: '22422', volume_6h: '22422',
+    swaps_5m: 80, swaps_1h: 900, buy_volume_5m: '2400', sell_volume_5m: '1600' },
   stat: { dev_team_hold_rate: 0, top_bundler_trader_percentage: 0.154, top_10_holder_rate: 0.216,
-    top70_sniper_hold_rate: 0.04 },
-  link: { twitter_username: 'cheese_tiger_cat', instagram: 'cheese_tiger_cat', website: '',
-    description: 'kucing oranye yang fotonya menyebar ke mana-mana' },
+    top70_sniper_hold_rate: 0, insider_hold_rate: 0 },
+  wallet_tags_stat: { smart_wallets: 0, renowned_wallets: 0, sniper_wallets: 0,
+    bundler_wallets: 25, rat_trader_wallets: 1, creator_wallets: 1 },
+  link: {},
 };
 const sec = { honeypot: 0, can_not_sell: 0, blacklist: 0, renounced_mint: 1, renounced_freeze_account: 1,
   top_10_holder_rate: 0.216 };
 
-t('klasifikasi hewan + sosial, label belum terverifikasi', () => {
-  const n = classifyNarrative(cand, info);
-  assert.equal(n.kelas, 'hewan viral');
-  assert.match(n.label, /belum terverifikasi/);
-});
-t('tweet status terhubung = tweet viral belum terverifikasi', () => {
-  const n = classifyNarrative({ name: 'X', symbol: 'X' },
-    { link: { twitter_username: 'someone/status/1234567890', description: '' } });
-  assert.equal(n.kelas, 'tweet viral');
-  assert.equal(n.bukti, 'https://x.com/someone/status/1234567890');
-});
-t('tech + github lolos kelas, tech nama saja unknown', () => {
-  const ok = classifyNarrative({ name: 'Rattle Compiler', symbol: 'RATTLE' },
-    { link: { github: 'https://github.com/x/rattle', description: 'compiler to solana' } });
-  assert.equal(ok.kelas, 'tech berguna');
-  const no = classifyNarrative({ name: 'AI Robot Protocol', symbol: 'AIRP' },
-    { link: { description: 'ai robot protocol' } });
-  assert.equal(no, null);
-});
-t('hewan tanpa sosial unknown, berita domain berita', () => {
-  assert.equal(classifyNarrative({ name: 'Cat Coin', symbol: 'CAT' }, { link: {} }), null);
-  const n = classifyNarrative({ name: 'Trump Accounts', symbol: 'TA' },
-    { link: { website: 'https://www.reuters.com/world/us/trump-accounts', description: 'news' } });
-  assert.equal(n.kelas, 'berita');
+t('early score [Kita] + buy pressure + risk/thesis', () => {
+  const m = parseInfoSecurity(info, sec);
+  assert.equal(Math.round(buyPressurePct(m)), 60);
+  const score = scoreCandidate(cand, m, { organicScore: 62 });
+  assert.ok(score.total >= CONFIG.gate.minScore, `skor ${score.total}`);
+  assert.equal(score.total, score.parts.momentum + score.parts.likuiditas
+    + score.parts.holderSmart + score.parts.safety);
+  const risk = riskAnalysis(cand, m, score, CONFIG);
+  assert.equal(risk.snipers, 0);
+  assert.equal(risk.insider, false);
+  assert.equal(risk.bundled, true); // bundler 15,4% >=10 [Kita]
+  assert.match(thesisText(score, risk, m), /Momentum|Risk flags|Early catch/);
+  assert.equal(convictionLabel(54), 'Watch');
+  assert.equal(convictionLabel(65), 'Moderate');
+  assert.equal(convictionLabel(80), 'High Conviction');
 });
 t('parse info/security format nyata: rate 0-1 jadi persen', () => {
   const m = parseInfoSecurity(info, sec);
   assert.equal(m.bundlerPct, 15.4);
   assert.equal(m.top10Pct, 21.6);
-  assert.equal(m.volume1hUsd, 120000);
-  assert.equal(m.swaps5m, 150);
+  assert.equal(m.volume1hUsd, 22422);
+  assert.equal(m.swaps5m, 80);
+  assert.equal(m.priceUsd, 0.0000075753);
+  assert.equal(m.smartWallets, 0);
 });
-t('gerbang lolos kandidat sehat, skor >=70', () => {
+t('gerbang early lolos kandidat sehat, skor >=45', () => {
   const m = parseInfoSecurity(info, sec);
-  const n = classifyNarrative(cand, info);
-  assert.deepEqual(gateReasons(cand, m, n, CONFIG, NOW), []);
-  const s = scoreCandidate(cand, m, n, info);
+  assert.deepEqual(gateReasons(cand, m, CONFIG, NOW), []);
+  const s = scoreCandidate(cand, m, { organicScore: 62 });
   assert.ok(s.total >= CONFIG.gate.minScore, `skor ${s.total}`);
-  assert.equal(s.total, s.parts.narasi + s.parts.trending + s.parts.sampah + s.parts.likuiditas);
+  assert.equal(s.total, s.parts.momentum + s.parts.likuiditas + s.parts.holderSmart + s.parts.safety);
 });
 t('volume mati ditolak, bukan dilonggarkan', () => {
   const dead = structuredClone(info);
   dead.price.volume_5m = '10'; dead.price.swaps_5m = 1;
   const m = parseInfoSecurity(dead, sec);
-  const r = gateReasons(cand, m, classifyNarrative(cand, info), CONFIG, NOW);
+  const r = gateReasons(cand, m, CONFIG, NOW);
   assert.ok(r.includes('vol5m_mati') && r.includes('swaps5m_sepi'));
 });
-t('bundler besar dan narasi unknown ditolak', () => {
+t('bundler besar penalti skor/risk, bukan gerbang fatal', () => {
   const dirty = structuredClone(info);
   dirty.stat.top_bundler_trader_percentage = 0.392;
   const m = parseInfoSecurity(dirty, sec);
-  const r = gateReasons(cand, m, null, CONFIG, NOW);
-  assert.ok(r.includes('bundler_besar') && r.includes('narasi_unknown'));
+  assert.deepEqual(gateReasons(cand, m, CONFIG, NOW), []);
+  const cleanScore = scoreCandidate(cand, parseInfoSecurity(info, sec), { organicScore: 62 });
+  const dirtyScore = scoreCandidate(cand, m, { organicScore: 62 });
+  assert.ok(dirtyScore.total < cleanScore.total);
+  assert.ok(riskAnalysis(cand, m, dirtyScore, CONFIG).flags.some(x => x.includes('bundler')));
 });
 t('field kritis tidak terukur = tolak tercatat', () => {
   const m = parseInfoSecurity({ price: {}, stat: {}, link: {} }, {});
-  const r = gateReasons(cand, m, null, CONFIG, NOW);
-  for (const k of ['volume_tidak_terukur', 'dev_tidak_terukur', 'bundler_tidak_terukur',
-    'top10_tidak_terukur', 'security_tidak_terukur']) assert.ok(r.includes(k), k);
+  const r = gateReasons(cand, m, CONFIG, NOW);
+  for (const k of ['volume_tidak_terukur', 'security_tidak_terukur']) assert.ok(r.includes(k), k);
 });
 t('parse baris discovery trenches/rank', () => {
   const c = parseDiscoveryRow({ address: 'MintX', symbol: 'X', name: 'X Cat', market_cap: '50000',
@@ -97,10 +92,10 @@ t('parse baris discovery trenches/rank', () => {
   assert.equal(c.sources[0], 'trenches/new_creation');
   assert.equal(parseDiscoveryRow({}, 'x'), null);
 });
-t('state lama dibuang ke alert-2, reset pertahankan cooldown', () => {
-  const s = normalizeState({ version: 'narasi-alert-1', counters: { cycles: 99, alerts: 0 },
+t('state narasi lama dibuang ke early-signal-1, reset pertahankan cooldown', () => {
+  const s = normalizeState({ version: 'narasi-alert-2', counters: { cycles: 99, alerts: 0 },
     alerts: [], gmgnCooldownUntil: NOW + 600_000, gmgnCooldownReason: 'RATE_LIMIT_BANNED' }, CONFIG);
-  assert.equal(s.version, 'narasi-alert-2');
+  assert.equal(s.version, 'early-signal-1');
   assert.equal(s.counters.cycles, 0);
   assert.equal(s.alerts.length, 0);
   assert.ok(s.gmgnCooldownUntil > NOW); // sampel bersih, ban tidak dilanggar
@@ -122,11 +117,27 @@ t('cooldown banned tanpa reset minimum 10 menit', () => {
   const withReset = { ...err, resetAtMs: NOW + 1_800_000 };
   assert.equal(cooldownMsFor(withReset, NOW), 1_800_250);
 });
-t('miniapp badge alert saja + fallback salin HTTP', () => {
-  assert.match(MINIAPP_PAGE, /ALERT SAJA/);
+t('miniapp EARLY Signal WATCH ONLY + fallback salin HTTP', () => {
+  assert.match(MINIAPP_PAGE, /EARLY Signal/);
+  assert.match(MINIAPP_PAGE, /WATCH ONLY/);
+  assert.match(MINIAPP_PAGE, /Alpha Feed/);
   assert.match(MINIAPP_PAGE, /execCommand\('copy'\)/);
   const s = freshState(CONFIG);
-  assert.match(summaryText(s, CONFIG), /tanpa entry\/posisi/);
+  assert.match(summaryText(s, CONFIG), /WATCH ONLY ALERT SAJA tanpa entry\/posisi/);
+  const m = parseInfoSecurity(info, sec);
+  const score = scoreCandidate(cand, m, { organicScore: 62 });
+  const risk = riskAnalysis(cand, m, score, CONFIG);
+  const line = alertLine({ at: NOW, mint: cand.mint, symbol: cand.symbol, score,
+    conviction: convictionLabel(score.total), risk, thesis: thesisText(score, risk, m),
+    jupiter: { organicScore: 62, organicVolumeShare1hPct: null, numOrganicBuyers1h: null, numTraders1h: null },
+    outcome: newOutcome(7575, NOW),
+    metrics: { marketCapUsd: 7575, priceUsd: 0.0000075753, liquidityUsd: 7545, ageMin: 12,
+      smartWallets: 0, renownedWallets: 0, buyPressurePct: 60, scanVolumeUsd: 22422,
+      holders: 120, bundlerPct: 15.4, top10Pct: 21.6, devPct: 0, botDegenCount: null,
+      botDegenPct: null, isWashTrading: null, clusterProxyWallets: 27 } });
+  for (const k of ['EARLY Signal', 'WATCH ONLY', 'First Early Catch', 'MCap', 'Price',
+    'Liquidity', 'Detected', 'Token age', 'Smart wallets', 'Buy pressure', 'Scan volume',
+    'Risk Analysis', 'Snipers', 'Insider', 'Bundled', 'Thesis', 'CA']) assert.match(line, new RegExp(k), k);
   assert.equal(publicState(s, CONFIG).mode, 'ALERT');
 });
 t('tidak ada jalur entry/wallet/swap di src aktif', () => {
@@ -145,7 +156,7 @@ t('tidak ada jalur entry/wallet/swap di src aktif', () => {
 t('budget request config muat siklus', () => {
   const d = CONFIG.discovery;
   const req = 1 + d.rankQueries.length + d.infoChecksPerCycle * 2;
-  assert.equal(req, 27);
+  assert.equal(req, 11);
   assert.ok(req * d.gmgnPacingMs <= d.cycleSec * 1000);
   assert.equal(gmgnStatus({}).enabled, false);
 });
@@ -213,7 +224,7 @@ await ta('info+security sukses dua request', async () => {
   const r = await fetchInfoSecurity('MintA', CONFIG,
     { env: { GMGN_API_KEY: 'test' }, fetchImpl, noPacing: true });
   assert.equal(r.requests, 2);
-  assert.equal(r.info.holder_count, 3700);
+  assert.equal(r.info.holder_count, 120);
   assert.equal(r.sec.renounced_mint, 1);
 });
 
@@ -226,12 +237,12 @@ t('jupiter parse format resmi + gerbang sampah', () => {
   assert.equal(j.organicScore, 62.5);
   assert.equal(j.isSus, null); // absen = tidak terflag, bukan bersih
   assert.deepEqual(jupiterGateReasons(j, CONFIG), []); // isVerified false bukan tolak
-  assert.deepEqual(jupiterGateReasons(null, CONFIG), ['jupiter_tidak_terindeks']);
+  assert.deepEqual(jupiterGateReasons(null, CONFIG), []); // tidak terindeks label/penalti, bukan fatal
   const sus = parseJupiterToken({ id: 'MintB', organicScore: 10, liquidity: 1000,
     audit: { isSus: true, mintAuthorityDisabled: false, topHoldersPercentage: 55 } });
   const r = jupiterGateReasons(sus, CONFIG);
-  for (const k of ['jupiter_organic_rendah', 'jupiter_is_sus', 'jupiter_mint_authority_aktif',
-    'jupiter_top_holders_besar', 'jupiter_likuiditas_rendah']) assert.ok(r.includes(k), k);
+  for (const k of ['jupiter_is_sus', 'jupiter_mint_authority_aktif']) assert.ok(r.includes(k), k);
+  assert.ok(!r.includes('jupiter_organic_rendah'));
 });
 await ta('jupiter batch 1 request banyak mint, keyless tanpa header key', async () => {
   _resetJupiterForTest();
@@ -263,7 +274,7 @@ await ta('jupiter 429 cooldown, request berikutnya nol', async () => {
 });
 
 
-t('gmgn cluster/wash/bot/dev field nyata + gerbang', () => {
+t('gmgn cluster/wash/bot/dev field nyata + wash fatal, sisanya risk', () => {
   const dirty = structuredClone(info);
   dirty.stat = { ...dirty.stat, bot_degen_count: 900, bot_degen_rate: 0.72,
     top_entrapment_trader_percentage: 0.55, top_rat_trader_percentage: 0.02,
@@ -274,16 +285,16 @@ t('gmgn cluster/wash/bot/dev field nyata + gerbang', () => {
   assert.equal(m.botDegenCount, 900);
   assert.equal(m.botDegenPct, 72);
   assert.equal(m.clusterProxyWallets, 812);
-  const r = gateReasons({ ...cand, isWashTrading: true }, m, classifyNarrative(cand, info), CONFIG, NOW);
-  for (const k of ['gmgn_wash_trading', 'gmgn_bot_degen_besar', 'gmgn_entrapment_besar',
-    'gmgn_dev_serial']) assert.ok(r.includes(k), k);
+  const r = gateReasons({ ...cand, isWashTrading: true }, m, CONFIG, NOW);
+  assert.deepEqual(r, ['gmgn_wash_trading']);
+  const risk = riskAnalysis(cand, m, scoreCandidate(cand, m, null), CONFIG);
+  assert.ok(risk.flags.some(x => x.includes('bot')));
   // wash absen = unmeasured, tidak menolak sendiri
   const clean = parseInfoSecurity(info, sec);
-  assert.equal(clean.clusterProxyWallets, null);
-  assert.ok(!gateReasons(cand, clean, classifyNarrative(cand, info), CONFIG, NOW)
-    .includes('gmgn_wash_trading'));
+  assert.equal(clean.clusterProxyWallets, 27);
+  assert.ok(!gateReasons(cand, clean, CONFIG, NOW).includes('gmgn_wash_trading'));
 });
-t('jupiter organic share + buyers label saja, organicScore gerbang', () => {
+t('jupiter organic share + buyers label, organicScore penalti skor', () => {
   const j = parseJupiterToken({ id: 'MintC', organicScore: 40, liquidity: 20000, audit: {},
     stats1h: { buyVolume: 10000, sellVolume: 10000, buyOrganicVolume: 100,
       sellOrganicVolume: 100, numTraders: 500, numOrganicBuyers: 3 } });
@@ -293,7 +304,9 @@ t('jupiter organic share + buyers label saja, organicScore gerbang', () => {
   const lowScore = parseJupiterToken({ id: 'MintLow', organicScore: 24.9, liquidity: 20000, audit: {},
     stats1h: { buyVolume: 10000, sellVolume: 10000, buyOrganicVolume: 9000,
       sellOrganicVolume: 9000, numTraders: 500, numOrganicBuyers: 300 } });
-  assert.ok(jupiterGateReasons(lowScore, CONFIG).includes('jupiter_organic_rendah'));
+  assert.deepEqual(jupiterGateReasons(lowScore, CONFIG), []);
+  assert.ok(scoreCandidate(cand, parseInfoSecurity(info, sec), lowScore).total
+    < scoreCandidate(cand, parseInfoSecurity(info, sec), { organicScore: 90 }).total);
   const noStats = parseJupiterToken({ id: 'MintD', organicScore: 40, liquidity: 20000, audit: {} });
   assert.equal(noStats.organicVolumeShare1hPct, null); // unmeasured
   assert.deepEqual(jupiterGateReasons(noStats, CONFIG), []);
@@ -334,8 +347,9 @@ t('hasil alert: mint berjalan masuk batch, basi ditutup jujur', () => {
   assert.equal(closeStaleOutcomes([a], CONFIG, NOW + 25 * 3600000), 1);
   assert.equal(a.outcome.status, 'selesai_24h');
   assert.equal(a.outcome.staleClose, true);
-  const old = normalizeState({ version: 'narasi-alert-2', alerts: [{ mint: 'MintOld', at: NOW }] }, CONFIG);
-  assert.equal(old.alerts[0].outcome.status, 'tidak_terukur');
+  const old = normalizeState({ version: 'narasi-alert-2', alerts: [{ mint: 'MintOld', at: NOW }], gmgnCooldownUntil: NOW + 600000 }, CONFIG);
+  assert.equal(old.version, 'early-signal-1');
+  assert.equal(old.alerts.length, 0); // sampel lama dibuang total
 });
 
 console.log(`\n${pass} tes lolos`);

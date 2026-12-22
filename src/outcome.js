@@ -1,7 +1,7 @@
 // Pengukuran hasil alert [Kita]: alert saja tetap tanpa entry.
 // Basis = MC Jupiter saat alert; tindak lanjut MC Jupiter tiap
 // siklus dalam request batch yang sama. TP +30% / SL -20%
-// [User: TP/SL manual], horizon 24 jam, resolusi snapshot 5 menit
+// [User: TP/SL manual], horizon 24 jam, resolusi snapshot siklus
 // (sentuhan di antara snapshot tidak terlihat). Angka kotor
 // sebelum biaya/slippage — bukan PnL trade, bukan rekomendasi.
 export function newOutcome(jupiterMcapUsd, now) {

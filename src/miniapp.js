@@ -5,19 +5,39 @@ import { createServer } from 'node:http';
 import { outcomeStats } from './outcome.js';
 const fmt = (n, d = 0) => n == null || !Number.isFinite(Number(n)) ? '–'
   : Number(n).toLocaleString('id-ID', { maximumFractionDigits: d, minimumFractionDigits: d });
+const priceFmt = (n) => n == null || !Number.isFinite(Number(n)) ? 'tidak terukur'
+  : '$' + Number(n).toLocaleString('en-US', { maximumSignificantDigits: 6 });
+const ageText = (min) => min == null ? 'tidak terukur' : min < 60 ? `${min}m` : `${Math.floor(min / 60)}j ${min % 60}m`;
+const yesNo = (v) => v == null ? 'tidak terukur' : v ? 'Yes' : 'No';
 export function alertLine(a) {
-  return `${a.symbol} skor ${a.score.total} (${a.narasi.kelas}) MC $${fmt(a.metrics.marketCapUsd)} `
-    + `lik $${fmt(a.metrics.liquidityUsd)} vol1h $${fmt(a.metrics.volume1hUsd)} swaps1h ${fmt(a.metrics.swaps1h)} `
-    + `holder ${fmt(a.metrics.holders)} bundler ${fmt(a.metrics.bundlerPct, 1)}% top10 ${fmt(a.metrics.top10Pct, 1)}% `
-    + `dev ${fmt(a.metrics.devPct, 1)}% · Jupiter organic ${fmt(a.jupiter?.organicScore, 1)} (${a.jupiter?.organicScoreLabel || 'label tidak terukur'})`
-    + ` verified ${a.jupiter?.isVerified == null ? 'tidak terukur' : a.jupiter.isVerified ? 'ya' : 'tidak'}`
-    + ` organicVol1h ${a.jupiter?.organicVolumeShare1hPct == null ? 'tidak terukur' : fmt(a.jupiter.organicVolumeShare1hPct, 1) + '%'} organicBuyers1h ${fmt(a.jupiter?.numOrganicBuyers1h)}/${fmt(a.jupiter?.numTraders1h)} trader`
-    + ` · GMGN wash ${a.metrics.isWashTrading == null ? 'tidak terukur' : a.metrics.isWashTrading ? 'YA' : 'tidak'}`
-    + ` clusterProxy ${fmt(a.metrics.clusterProxyWallets)} wallet (bundler ${fmt(a.metrics.bundlerWallets)}+rat ${fmt(a.metrics.ratTraderWallets)}+creator ${fmt(a.metrics.creatorWallets)})`
-    + ` bot ${fmt(a.metrics.botDegenCount)} (${fmt(a.metrics.botDegenPct, 1)}%) entrapment ${fmt(a.metrics.entrapmentPct, 1)}%`
-    + ` rat ${fmt(a.metrics.ratTraderPct, 1)}% fresh ${fmt(a.metrics.freshWalletPct, 1)}% devBuat ${fmt(a.metrics.creatorCreatedCount)} token`
-    + ` · hasil ${outcomeText(a)}`
-    + ` · ${a.narasi.label} · bukti ${a.narasi.bukti} · CA ${a.mint}`;
+  const m = a.metrics, detected = new Date(a.at).toLocaleString('id-ID',
+    { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+  return [
+    `🟣 EARLY Signal · SOL`,
+    `$${a.symbol}  ${a.score.total}/100 [Kita]`,
+    `👀 WATCH ONLY · Alpha Feed · ${a.conviction || ''}`,
+    `🎯 First Early Catch`,
+    `💰 MCap  $${fmt(m.marketCapUsd)}`,
+    `💵 Price  ${priceFmt(m.priceUsd)}`,
+    `💧 Liquidity  $${fmt(m.liquidityUsd)}`,
+    `🕐 Detected  ${detected} WIB`,
+    `⏳ Token age  ${ageText(m.ageMin)}`,
+    `🧠 Smart Money (GMGN wallet tags, bukan label Degen Hunter)`,
+    `Smart wallets  ${m.smartWallets == null && m.renownedWallets == null ? 'tidak terukur' : fmt((m.smartWallets || 0) + (m.renownedWallets || 0))}`,
+    `Buy pressure  ${m.buyPressurePct == null ? 'tidak terukur' : fmt(m.buyPressurePct) + '%'} (buy vol 5m)`,
+    `Scan volume  $${fmt(m.scanVolumeUsd)} (1h)`,
+    `🛡️ Risk Analysis`,
+    `Risk  ${a.risk?.level || 'tidak terukur'} · Snipers ${a.risk?.snipers == null ? 'tidak terukur' : fmt(a.risk.snipers)}`,
+    `Insider  ${yesNo(a.risk?.insider)} · Bundled  ${yesNo(a.risk?.bundled)}`,
+    `Skor [Kita]: momentum ${a.score.parts.momentum}/30 · likuiditas ${a.score.parts.likuiditas}/20 · holder/smart ${a.score.parts.holderSmart}/20 · safety ${a.score.parts.safety}/30`,
+    `Holder ${fmt(m.holders)} · bundler ${fmt(m.bundlerPct, 1)}% · top10 ${fmt(m.top10Pct, 1)}% · dev ${fmt(m.devPct, 1)}% · bot ${fmt(m.botDegenCount)} (${fmt(m.botDegenPct, 1)}%) · wash ${m.isWashTrading == null ? 'tidak terukur' : m.isWashTrading ? 'YA' : 'tidak'} · clusterProxy ${fmt(m.clusterProxyWallets)} wallet`,
+    `Jupiter organic ${a.jupiter ? fmt(a.jupiter.organicScore, 1) : 'tidak terindeks/tidak terukur'} · organicVol1h ${a.jupiter?.organicVolumeShare1hPct == null ? 'tidak terukur' : fmt(a.jupiter.organicVolumeShare1hPct, 1) + '%'} · organicBuyers1h ${fmt(a.jupiter?.numOrganicBuyers1h)}/${fmt(a.jupiter?.numTraders1h)}`,
+    `📜 Thesis`,
+    `🟣 ${a.thesis || 'Momentum belum terkonfirmasi.'}`,
+    `Hasil terukur: ${outcomeText(a)}`,
+    `CA`,
+    `${a.mint}`,
+  ].join('\n');
 }
 export function outcomeText(a) {
   const o = a.outcome;
@@ -36,13 +56,13 @@ export function summaryText(state, cfg, ts = Date.now()) {
   const os = outcomeStats(state.alerts, cfg);
   const pct = (v) => v == null ? '–' : (v >= 0 ? '+' : '') + fmt(v, 1) + '%';
   const lines = [
-    `Alert Narasi — ${when} WIB · ALERT SAJA tanpa entry/posisi`,
-    `Hasil alert [Kita, kotor sebelum biaya, snapshot 5mnt, horizon ${cfg.ops.outcomeHorizonHours}jam]: tersimpan ${os.total} · berjalan ${os.berjalan} · selesai ${os.resolved} (TP +${cfg.ops.outcomeTpPct}% dulu ${os.tp}, SL ${cfg.ops.outcomeSlPct}% dulu ${os.sl}, selesai 24jam ${os.selesai}, tutup basi ${os.staleClose}) · tidak terukur ${os.tidakTerukur} · expectancy kotor ${pct(os.expectancyGrossPct)}/alert selesai · median ${pct(os.medianFinalPct)}`,
+    `Early Signal Alpha Feed — ${when} WIB · WATCH ONLY ALERT SAJA tanpa entry/posisi`,
+    `Hasil alert [Kita, kotor sebelum biaya, snapshot siklus, horizon ${cfg.ops.outcomeHorizonHours}jam]: tersimpan ${os.total} · berjalan ${os.berjalan} · selesai ${os.resolved} (TP +${cfg.ops.outcomeTpPct}% dulu ${os.tp}, SL ${cfg.ops.outcomeSlPct}% dulu ${os.sl}, selesai 24jam ${os.selesai}, tutup basi ${os.staleClose}) · tidak terukur ${os.tidakTerukur} · expectancy kotor ${pct(os.expectancyGrossPct)}/alert selesai · median ${pct(os.medianFinalPct)}`,
     `Denominator: siklus ${c.cycles} · discovery terlihat ${c.discoverySeen} · unik ${c.uniqueSeen} · shortlist ${c.shortlisted} · info dicek ${c.infoChecked} (gagal ${c.infoFailed}, cache ${c.infoCached}, dilewati cooldown ${c.infoSkippedCooldown}) · Jupiter dicek ${c.jupiterChecked || 0} (gagal ${c.jupiterFailed || 0}, tidak terindeks ${c.jupiterNotFound || 0}) · dievaluasi ${c.evaluated} · gerbang lolos ${c.gatePassed} · alert ${c.alerts} · alert tertahan cooldown ${c.alertCooldownSkipped} · terlewat cap ${c.capSkipped}`,
     `Status: ${f.status || '-'}`,
     `Tolak terbanyak: ${rejects || '-'}`,
     `Feed: GMGN ${f.gmgnEnabled ? 'aktif' : 'mati (' + (f.gmgnReason || '-') + ')'} · discovery ${f.discoveryRequests} request · info ${f.infoRequests} · security ${f.securityRequests} · 429 ${f.rateLimited}${f.cooldownSec ? ` · cooldown ${f.cooldownSec}dtk (${f.cooldownReason || '-'})` : ''} · Jupiter ${f.jupiterRequests || 0} request batch (${f.jupiterKeyPresent ? 'key ada' : 'keyless'})${f.jupiterCooldownSec ? ` cooldown ${f.jupiterCooldownSec}dtk` : ''}${f.lastError ? ` · error terakhir ${f.lastError}` : ''}${f.lastNotice ? ` · catatan ${f.lastNotice}` : ''}`,
-    `Definisi: narasi [User] hanya berita/tweet viral/tech berguna/hewan viral, di luar skip; volume hidup [Kita] vol5m>=$${fmt(cfg.gate.minVolume5mUsd)} swaps5m>=${cfg.gate.minSwaps5m} vol1h>=$${fmt(cfg.gate.minVolume1hUsd)} swaps1h>=${cfg.gate.minSwaps1h}; MC $${fmt(cfg.gate.minMarketCapUsd)}-$${fmt(cfg.gate.maxMarketCapUsd)}, likuiditas>=$${fmt(cfg.gate.minLiquidityUsd)}, umur ${cfg.gate.minAgeMin}mnt-${cfg.gate.maxAgeHours}jam, holder>=${cfg.gate.minHolders}, dev<=${cfg.gate.maxDevPct}% bundler<=${cfg.gate.maxBundlerPct}% top10<=${cfg.gate.maxTop10Pct}%; Jupiter organic>=${cfg.gate.minOrganicScore}, isSus/mint/freeze authority aktif tolak, topHolders<=${cfg.gate.maxJupiterTopHoldersPct}%, devBalance<=${cfg.gate.maxJupiterDevPct}%, likuiditas Jupiter>=$${fmt(cfg.gate.minJupiterLiquidityUsd)}, tidak terindeks skip, organicVol1h/organicBuyers1h hanya label, tidak menolak (GMGN organic tidak terukur); GMGN wash=true tolak, bot<=${cfg.gate.maxBotDegenPct}% entrapment<=${cfg.gate.maxEntrapmentPct}% rat<=${cfg.gate.maxRatTraderPct}% fresh<=${cfg.gate.maxFreshWalletPct}% devBuat<=${cfg.gate.maxCreatorCreatedCount} token, cluster proxy ditampilkan; skor>=${cfg.gate.minScore}. Skor [Kita] narasi30+trending25+sampah25+likuiditas20. Viral/kegunaan belum terverifikasi bot.`,
+    `Definisi baru [Kita] mengganti total bot narasi: early band umur ${cfg.gate.minAgeMin}mnt-${cfg.gate.maxAgeHours}jam, MC $${fmt(cfg.gate.minMarketCapUsd)}-$${fmt(cfg.gate.maxMarketCapUsd)}, likuiditas>=$${fmt(cfg.gate.minLiquidityUsd)}, holder>=${cfg.gate.minHolders}, volume hidup vol5m>=$${fmt(cfg.gate.minVolume5mUsd)} swaps5m>=${cfg.gate.minSwaps5m} vol1h>=$${fmt(cfg.gate.minVolume1hUsd)} swaps1h>=${cfg.gate.minSwaps1h} buy+sell>0; gerbang fatal honeypot/can_not_sell/blacklist/wash/mint-freeze belum renounced/Jupiter isSus/authority aktif; sampah non-fatal penalti skor+risk flag; skor [Kita] momentum30+likuiditas20+holder/smart20+safety30, alert skor>=${cfg.gate.minScore}, WATCH ONLY semua skor. Bukan skor proprietary/label smart money Degen Hunter.`,
     ...(state.alerts.length
       ? [`Alert terakhir:\n${[...state.alerts].slice(-10).reverse().map(alertLine).join('\n')}`]
       : ['Alert terakhir: belum ada']),
@@ -58,7 +78,7 @@ export function publicState(state, cfg, ts = Date.now()) {
   };
 }
 export const MINIAPP_PAGE = `<!doctype html><html lang="id"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Alert Narasi</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Early Signal Alpha Feed</title>
 <style>body{font-family:system-ui;background:#0b0f17;color:#e8edf5;margin:0;padding:16px}
 .badge{background:#14532d;color:#bbf7d0;padding:2px 10px;border-radius:99px;font-size:13px}
 .warn{background:#713f12;color:#fde68a;padding:2px 10px;border-radius:99px;font-size:13px}
@@ -71,7 +91,7 @@ pre{white-space:pre-wrap;background:#141b29;padding:14px;border-radius:14px}
 .note{color:#93a4bd}.neg{color:#f87171}input{background:#141b29;color:#fff;border:1px solid #334155;border-radius:8px;padding:8px}
 a{color:#93c5fd}</style>
 </head><body>
-<h2 style="display:inline">Alert Narasi</h2> <span class="badge">ALERT SAJA</span> <span class="warn">TANPA ENTRY</span>
+<h2 style="display:inline">Early Signal</h2> <span class="badge">WATCH ONLY</span> <span class="warn">ALPHA FEED · TANPA ENTRY</span>
 <span id="clock" style="float:right;color:#93a4bd"></span>
 <div id="dash"></div>
 <div id="summaryBox"><h3>Keterangan ringkas</h3><pre id="sum">memuat…</pre>
@@ -102,14 +122,7 @@ function render(){ if(!data)return; const c=data.counters;
  +(data.feed.cooldownSec?'<br><span class="note">cooldown GMGN '+data.feed.cooldownSec+'dtk ('+esc(data.feed.cooldownReason||'-')+'), nol request</span>':'')
  +(data.feed.lastNotice?'<br><span class="note">catatan: '+esc(data.feed.lastNotice)+'</span>':'')
  +(data.feed.lastError?'<br><span class="neg">error terakhir: '+esc(data.feed.lastError)+'</span>':'')+'</div>'
- +'<h3>Alert terakhir</h3>'+(data.alerts.map(a=>'<div class="row"><b>'+esc(a.symbol)+'</b> skor '+a.score.total
-   +' · '+esc(a.narasi.kelas)+' · MC $'+f(a.metrics.marketCapUsd)+' · lik $'+f(a.metrics.liquidityUsd)
-   +' · vol1h $'+f(a.metrics.volume1hUsd)+' · swaps1h '+f(a.metrics.swaps1h)
-   +' · holder '+f(a.metrics.holders)+' · bundler '+f(a.metrics.bundlerPct,1)+'% · top10 '+f(a.metrics.top10Pct,1)+'%'+' · Jupiter organic '+f(a.jupiter&&a.jupiter.organicScore,1)+' verified '+(!a.jupiter||a.jupiter.isVerified==null?'tidak terukur':a.jupiter.isVerified?'ya':'tidak')+'<br>GMGN wash '+(a.metrics.isWashTrading==null?'tidak terukur':a.metrics.isWashTrading?'YA':'tidak')+' · clusterProxy '+f(a.metrics.clusterProxyWallets)+' wallet · bot '+f(a.metrics.botDegenCount)+' ('+f(a.metrics.botDegenPct,1)+'%)'+' · entrapment '+f(a.metrics.entrapmentPct,1)+'% · fresh '+f(a.metrics.freshWalletPct,1)+'% · devBuat '+f(a.metrics.creatorCreatedCount)+' token'
-   +'<br>hasil: '+esc(!a.outcome||a.outcome.status==='tidak_terukur'?'tidak terukur':a.outcome.status+' '+(a.outcome.finalPct==null?'':(a.outcome.finalPct>=0?'+':'')+f(a.outcome.finalPct,1)+'%')+' (maks '+(a.outcome.maxPct==null?'–':(a.outcome.maxPct>=0?'+':'')+f(a.outcome.maxPct,1)+'%')+', min '+(a.outcome.minPct==null?'–':(a.outcome.minPct>=0?'+':'')+f(a.outcome.minPct,1)+'%')+')')
-   +'<br><span class="note">'+esc(a.narasi.label)+'</span>'
-   +'<br>bukti: <a href="'+esc(a.narasi.bukti)+'" target="_blank" rel="noreferrer">'+esc(a.narasi.bukti)+'</a>'
-   +'<br>CA '+esc(a.mint)+' · '+new Date(a.at).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB</div>').join('')
+ +'<h3>Alpha Feed · EARLY Signal</h3>'+(data.alerts.map(a=>{const m=a.metrics;const age=m.ageMin==null?'tidak terukur':m.ageMin<60?m.ageMin+'m':Math.floor(m.ageMin/60)+'j '+(m.ageMin%60)+'m';const yn=v=>v==null?'tidak terukur':v?'Yes':'No';return '<div class="row">🟣 <b>EARLY Signal · SOL</b><br><b>$'+esc(a.symbol)+'&nbsp; '+a.score.total+'/100</b> [Kita]<br>👀 WATCH ONLY · Alpha Feed · '+esc(a.conviction||'')+'<br><br>🎯 First Early Catch<br>💰 MCap $'+f(m.marketCapUsd)+'<br>💵 Price '+(m.priceUsd==null?'tidak terukur':'$'+Number(m.priceUsd).toLocaleString('en-US',{maximumSignificantDigits:6}))+'<br>💧 Liquidity $'+f(m.liquidityUsd)+'<br>🕐 Detected '+new Date(a.at).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB<br>⏳ Token age '+age+'<br><br>🧠 Smart Money <span class="note">(GMGN wallet tags)</span><br>Smart wallets '+(m.smartWallets==null&&m.renownedWallets==null?'tidak terukur':f((m.smartWallets||0)+(m.renownedWallets||0)))+'<br>Buy pressure '+(m.buyPressurePct==null?'tidak terukur':f(m.buyPressurePct)+'%')+'<br>Scan volume $'+f(m.scanVolumeUsd)+' (1h)<br><br>🛡️ Risk Analysis<br>Risk '+esc(a.risk&&a.risk.level||'tidak terukur')+' · Snipers '+(a.risk&&a.risk.snipers!=null?f(a.risk.snipers):'tidak terukur')+'<br>Insider '+yn(a.risk&&a.risk.insider)+' · Bundled '+yn(a.risk&&a.risk.bundled)+'<br><span class="note">skor momentum '+a.score.parts.momentum+'/30 · likuiditas '+a.score.parts.likuiditas+'/20 · holder/smart '+a.score.parts.holderSmart+'/20 · safety '+a.score.parts.safety+'/30</span><br>holder '+f(m.holders)+' · bundler '+f(m.bundlerPct,1)+'% · top10 '+f(m.top10Pct,1)+'% · dev '+f(m.devPct,1)+'% · bot '+f(m.botDegenCount)+' ('+f(m.botDegenPct,1)+'%) · wash '+(m.isWashTrading==null?'tidak terukur':m.isWashTrading?'YA':'tidak')+'<br>Jupiter organic '+(a.jupiter?f(a.jupiter.organicScore,1):'tidak terindeks/tidak terukur')+'<br><br>📜 Thesis<br>🟣 '+esc(a.thesis||'Momentum belum terkonfirmasi.')+'<br>hasil: '+esc(!a.outcome||a.outcome.status==='tidak_terukur'?'tidak terukur':a.outcome.status+' '+(a.outcome.finalPct==null?'':(a.outcome.finalPct>=0?'+':'')+f(a.outcome.finalPct,1)+'%'))+'<br><br>CA<br>'+esc(a.mint)+'</div>'}).join('')
    ||'<div class="row">belum ada alert</div>');
 }
 let copyManual=false,copyTimer=null;

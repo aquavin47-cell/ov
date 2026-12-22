@@ -1,5 +1,5 @@
 // GMGN OpenAPI read-only: trenches + market rank (discovery) +
-// token info/security (narasi/sampah/volume). Alert saja.
+// token info/security (early/sampah/volume). Alert saja.
 // Bukan jalur live/trading: tidak ada swap/order/wallet.
 // Auth rute baca: X-APIKEY + timestamp + client_id. Dokumentasi GMGN:
 // query hanya butuh API key; private key hanya untuk trading/swap,
@@ -276,10 +276,8 @@ export async function fetchDiscovery(cfg, now = Date.now(), opts = {}) {
   }
   meta.unique = byMint.size;
   // Prefilter kasar [Kita] sebelum bakar info/security: umur dan MC
-  // discovery di dalam band gerbang (dilebarkan sedikit untuk gerak
-  // harga), sisanya diputuskan token info. Prioritas volume absolut
-  // [User 22 Des 2026], bukan rasio volume/MC yang mengantrekan token
-  // MC kecil bervolume wash di depan kandidat trending beneran.
+  // discovery di dalam early band (dilebarkan sedikit untuk gerak
+  // harga), sisanya diputuskan token info. Prioritas volume absolut.
   const g = cfg.gate;
   const candidates = [...byMint.values()].filter(c => {
     if (c.createdAt != null) {

@@ -1,10 +1,8 @@
-// State alert narasi. Alert saja: tidak ada posisi, saldo, entry.
-// State narasi-alert-2: definisi berubah 22 Des 2026 atas pilihan
-// user (organic share/buyers Jupiter jadi label, prioritas discovery
-// volume absolut) saat alert masih 0. Sampel lama dibuang otomatis
-// dan mulai bersih; hanya cooldown GMGN yang dipertahankan supaya
-// restart tidak request di tengah ban. Scorecard bacaan tetap.
-export const STATE_VERSION = 'narasi-alert-2';
+// State Early Signal Alpha Feed. Alert saja WATCH ONLY: tidak ada
+// posisi, saldo, entry. State early-signal-1 mengganti total bot
+// narasi lama atas perintah user 22 Des 2026; sampel lama dibuang
+// otomatis dan mulai bersih, hanya cooldown GMGN dipertahankan.
+export const STATE_VERSION = 'early-signal-1';
 export function freshState(cfg) {
   return {
     version: STATE_VERSION,

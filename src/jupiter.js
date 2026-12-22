@@ -30,6 +30,7 @@ export function parseJupiterToken(row) {
     liquidityUsd: num(row.liquidity),
     holderCount: num(row.holderCount),
     marketCapUsd: num(row.mcap),
+    priceUsd: num(row.usdPrice),
     isSus: audit.isSus === true ? true : null, // absen = tidak terflag, bukan bukti bersih
     mintAuthorityDisabled: typeof audit.mintAuthorityDisabled === 'boolean' ? audit.mintAuthorityDisabled : null,
     freezeAuthorityDisabled: typeof audit.freezeAuthorityDisabled === 'boolean' ? audit.freezeAuthorityDisabled : null,
@@ -50,23 +51,15 @@ export function parseJupiterToken(row) {
   };
 }
 
-// Gerbang sampah Jupiter [Kita]. jup=null (tidak terindeks) = tolak
-// tercatat. Field kondisional absen = tidak terukur, dilabeli di
-// alert, tidak menolak sendiri (gerbang renounced tetap dari GMGN).
-// Organic volume share + organic buyers 1h hanya label [User
-// 22 Des 2026]: keduanya tidak menolak; organicScore tetap gerbang.
+// Gerbang fatal Jupiter [Kita]: isSus dan authority aktif saja.
+// Tidak terindeks/organic rendah/top holders/dev/likuiditas tidak
+// menolak sendiri; masuk skor safety dan label kartu.
 export function jupiterGateReasons(jup, cfg) {
-  const g = cfg.gate;
-  if (!jup) return ['jupiter_tidak_terindeks'];
+  if (!jup) return [];
   const r = [];
-  if (jup.organicScore == null) r.push('jupiter_organic_tidak_terukur');
-  else if (jup.organicScore < g.minOrganicScore) r.push('jupiter_organic_rendah');
   if (jup.isSus === true) r.push('jupiter_is_sus');
   if (jup.mintAuthorityDisabled === false) r.push('jupiter_mint_authority_aktif');
   if (jup.freezeAuthorityDisabled === false) r.push('jupiter_freeze_authority_aktif');
-  if (jup.topHoldersPct != null && jup.topHoldersPct > g.maxJupiterTopHoldersPct) r.push('jupiter_top_holders_besar');
-  if (jup.devBalancePct != null && jup.devBalancePct > g.maxJupiterDevPct) r.push('jupiter_dev_besar');
-  if (jup.liquidityUsd != null && jup.liquidityUsd < g.minJupiterLiquidityUsd) r.push('jupiter_likuiditas_rendah');
   return r;
 }
 
@@ -82,7 +75,7 @@ export function _resetJupiterForTest() {
 
 // Satu request batch untuk semua mint siklus ini (maks 100).
 // Gagal/429 = error dikembalikan, pemanggil tidak alert siklus itu
-// (filter sampah tidak dibuka diam-diam). 429: hormati
+// (data Jupiter tidak dikarang). 429: hormati
 // x-ratelimit-reset bila ada, selain itu cooldown 60 detik [Kita].
 export async function fetchJupiterTokens(mints, cfg, opts = {}) {
   const env = opts.env ?? process.env;
