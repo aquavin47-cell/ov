@@ -1,13 +1,13 @@
-// Early Signal Alpha Feed — mengganti total bot narasi lama atas
-// perintah user 22 Des 2026. WATCH ONLY alert saja: tanpa entry,
-// posisi, live, wallet, signing, swap. Skor/ambang [Kita].
+// Early Signal Alpha Feed + PAPER entry [User 22 Des 2026].
+// PAPER dipaksa: quote Jupiter saja, tanpa live/wallet/signing/
+// swap transaction. Skor/ambang/definisi paper [Kita].
 import { readFileSync, writeFileSync, mkdirSync, renameSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { CONFIG, ROOT_DIR } from './config.js';
 import { gmgnStatus, gmgnStats, fetchDiscovery, fetchInfoSecurity, restoreGmgnCooldown } from './gmgn.js';
 import { parseInfoSecurity, gateReasons, scoreCandidate, buyPressurePct, riskAnalysis, thesisText, convictionLabel } from './play.js';
-import { jupiterStatus, jupiterStats, fetchJupiterTokens, jupiterGateReasons } from './jupiter.js';
-import { freshState, normalizeState, resetState, countReject, pruneAlerted, STATE_VERSION } from './paper.js';
+import { jupiterStatus, jupiterStats, fetchJupiterTokens, jupiterGateReasons, fetchJupiterQuote, SOL_MINT } from './jupiter.js';
+import { freshState, normalizeState, resetState, countReject, pruneAlerted, STATE_VERSION, paperEntryCheck, openPaperPosition, markPaperPosition, paperStats } from './paper.js';
 import { startMiniApp, alertLine } from './miniapp.js';
 import { newOutcome, openOutcomeMints, updateOutcome, closeStaleOutcomes } from './outcome.js';
 
@@ -48,6 +48,63 @@ export function rotate(candidates, afterMint) {
   return [...candidates.slice(i + 1), ...candidates.slice(0, i + 1)];
 }
 
+// Monitor posisi paper dulu tiap siklus, walau GMGN cooldown:
+// exit tidak boleh menunggu discovery. Quote gagal = posisi tetap
+// terbuka pending retry, PnL tidak dikarang.
+export async function monitorPaper(state, cfg, opts, now) {
+  let closed = 0;
+  for (const pos of [...state.paper.positions]) {
+    const r = await fetchJupiterQuote({ inputMint: pos.mint, outputMint: SOL_MINT,
+      amountRaw: pos.tokenAmountRaw }, cfg, opts);
+    if (!r.quote) {
+      pos.exitQuoteFailures = (pos.exitQuoteFailures || 0) + 1;
+      state.counters.paperExitQuoteFailed += 1;
+      state.feed.lastNotice = `quote exit paper ${pos.symbol} gagal, posisi tetap terbuka: ${r.error}`;
+      continue;
+    }
+    const m = markPaperPosition(state, pos, r.quote, cfg, now);
+    if (m.closed) {
+      closed += 1;
+      log(`PAPER CLOSE ${m.order.symbol} ${m.order.closeReason} return=${m.order.returnPct.toFixed(1)}% pnl=${m.order.pnlSol.toFixed(4)} SOL`);
+    }
+  }
+  return closed;
+}
+export async function tryPaperEntry(state, alert, cfg, opts, now) {
+  const blocked = paperEntryCheck(state, alert.mint, cfg);
+  if (blocked) {
+    if (blocked === 'cap_posisi' || blocked === 'cash_kurang') state.counters.paperSkippedCap += 1;
+    else state.counters.paperSkippedOpen += 1;
+    alert.paper = { status: 'dilewati', reason: blocked };
+    return alert.paper;
+  }
+  const amountRaw = String(Math.round(cfg.paper.sizeSol * 1e9));
+  const entry = await fetchJupiterQuote({ inputMint: SOL_MINT,
+    outputMint: alert.mint, amountRaw }, cfg, opts);
+  if (!entry.quote) {
+    state.counters.paperEntryFailed += 1;
+    alert.paper = { status: 'gagal', reason: `quote entry: ${entry.error}` };
+    return alert.paper;
+  }
+  const probe = await fetchJupiterQuote({ inputMint: alert.mint,
+    outputMint: SOL_MINT, amountRaw: entry.quote.outAmount }, cfg, opts);
+  if (!probe.quote) {
+    state.counters.paperEntryFailed += 1;
+    alert.paper = { status: 'gagal', reason: `sell-probe: ${probe.error}` };
+    return alert.paper;
+  }
+  const r = openPaperPosition(state, alert, entry.quote, probe.quote, cfg, now);
+  if (!r.opened) {
+    state.counters.paperEntryFailed += 1;
+    alert.paper = { status: 'gagal', reason: r.reason };
+    return alert.paper;
+  }
+  alert.paper = { status: 'dibuka', positionId: r.position.id,
+    sizeSol: r.position.sizeSol, sellProbeProceedsSol: r.position.sellProbeProceedsSol };
+  log(`PAPER OPEN ${alert.symbol} size=${r.position.sizeSol} SOL skor=${alert.score.total} probe=${r.position.sellProbeProceedsSol.toFixed(4)} SOL`);
+  return alert.paper;
+}
+
 export async function runCycle(state, cfg = CONFIG, opts = {}) {
   if (cycleRunning) return { skipped: 'siklus_masih_jalan' };
   cycleRunning = true;
@@ -56,6 +113,8 @@ export async function runCycle(state, cfg = CONFIG, opts = {}) {
   const c = state.counters, f = state.feed;
   try {
     c.cycles += 1;
+    await monitorPaper(state, cfg, opts, now);
+    if (gen !== generation) return { skipped: 'reset' };
     const status = gmgnStatus(opts.env ?? process.env, opts);
     f.gmgnEnabled = status.enabled; f.gmgnReason = status.reason;
     const { candidates, meta } = await fetchDiscovery(cfg, now, opts);
@@ -185,6 +244,7 @@ export async function runCycle(state, cfg = CONFIG, opts = {}) {
       }
       state.alertedAt[cand.mint] = now;
       c.alerts += 1; alertsNow += 1;
+      await tryPaperEntry(state, alert, cfg, opts, now);
       log(`ALERT ${alertLine(alert)}`);
     }
     pruneAlerted(state, cfg, now);
@@ -196,7 +256,7 @@ export async function runCycle(state, cfg = CONFIG, opts = {}) {
     f.discoveryRequests = gs.discoveryRequests; f.infoRequests = gs.infoRequests;
     f.securityRequests = gs.securityRequests; f.rateLimited = gs.rateLimited;
     const js = jupiterStats();
-    f.jupiterRequests = js.requests; f.jupiterCooldownSec = js.cooldownRemainingSec;
+    f.jupiterRequests = js.requests; f.jupiterQuoteRequests = js.quoteRequests; f.jupiterCooldownSec = js.cooldownRemainingSec;
     f.cooldownSec = gs.cooldownRemainingSec; f.cooldownReason = gs.cooldownReason;
     cycleRunning = false;
     if (!opts.noSave) { try { saveState(state, cfg); } catch (e) { logErr(`simpan state gagal: ${e.message}`); } }
@@ -213,15 +273,16 @@ async function main() {
   }
   const status = gmgnStatus();
   log(`startup pid=${process.pid} node=${process.version}`);
-  log(`EARLY Signal WATCH ONLY Alpha Feed, ALERT SAJA tanpa entry/posisi/live/wallet/signing/swap. Skor [Kita], bukan skor proprietary pihak lain.`);
-  log(`discovery [Kita]: trenches limit ${cfg.discovery.trenchesLimit} + rank ${cfg.discovery.rankQueries.map(q => q.interval).join('/')} limit ${cfg.discovery.rankLimit}, info maks ${cfg.discovery.infoChecksPerCycle}/siklus, pacing GMGN ${cfg.discovery.gmgnPacingMs}ms, siklus ${cfg.discovery.cycleSec}dtk; versi state ${STATE_VERSION} (definisi early-signal 22 Des 2026 mengganti total bot narasi, sampel bersih dari nol)`);
-  log(`state ${statePath(cfg)}: siklus ${state.counters.cycles} · dievaluasi ${state.counters.evaluated} · alert ${state.counters.alerts}`);
+  log(`EARLY Signal Alpha Feed + PAPER dipaksa: alert lolos jadi sinyal paper, tanpa live/wallet/signing/swap transaction. Skor [Kita], bukan skor proprietary pihak lain. BELUM SIAP LIVE.`);
+  log(`paper [Kita]: modal ${cfg.paper.capitalSol} SOL, size ${cfg.paper.sizeSol} SOL, maks ${cfg.paper.maxPositions} posisi, TP +${cfg.paper.tpPct}% SL ${cfg.paper.slPct}% time-stop ${cfg.paper.timeStopHours}jam, biaya model ${cfg.paper.feePctPerSide}%/sisi di luar quote, entry quote+sell-probe Jupiter`);
+  log(`discovery [Kita]: trenches limit ${cfg.discovery.trenchesLimit} + rank ${cfg.discovery.rankQueries.map(q => q.interval).join('/')} limit ${cfg.discovery.rankLimit}, info maks ${cfg.discovery.infoChecksPerCycle}/siklus, pacing GMGN ${cfg.discovery.gmgnPacingMs}ms, siklus ${cfg.discovery.cycleSec}dtk; versi state ${STATE_VERSION} (definisi paper 22 Des 2026, sampel alert lama dibuang, bersih dari nol)`);
+  { const ps = paperStats(state, cfg); log(`state ${statePath(cfg)}: siklus ${state.counters.cycles} · dievaluasi ${state.counters.evaluated} · alert ${state.counters.alerts} · paper equity ${ps.equitySol.toFixed(4)} SOL · posisi ${ps.openCount} · tertutup ${ps.closedCount}`); }
   log(`GMGN ${status.enabled ? 'aktif (key ada, terbukti sesudah request pertama berhasil)' : 'mati (' + status.reason + ')'}`);
   const jupStatus = jupiterStatus();
-  log(`Jupiter Tokens v2: ${jupStatus.keyPresent ? 'key ada (terbukti sesudah request pertama berhasil), free 1 req/detik' : 'keyless 0,5 req/detik'}; bot 1 request batch/siklus, gerbang fatal isSus/authority aktif`);
+  log(`Jupiter Tokens v2: ${jupStatus.keyPresent ? 'key ada (terbukti sesudah request pertama berhasil), free 1 req/detik' : 'keyless 0,5 req/detik'}; bot 1 request batch Tokens/siklus + quote paper berurutan, gerbang fatal isSus/authority aktif`);
   if (demo) {
     // Demo offline: kandidat early low-cap volume hidup harus jadi
-    // kartu WATCH ONLY skor>=45. Tanpa request GMGN.
+    // kartu skor>=45 + paper TP. Tanpa request GMGN/Jupiter.
     const now = Date.now();
     const cand = { mint: 'DemoCat1111111111111111111111111111111111', symbol: 'DEMO', name: 'Demo Early',
       marketCapUsd: 7_575, liquidityUsd: 7_545, holders: 120, createdAt: now - 12 * 60_000, sources: ['demo'] };
@@ -244,7 +305,14 @@ async function main() {
     const jupReasons = jupiterGateReasons(jup, cfg);
     const score = scoreCandidate(cand, metrics, jup);
     const risk = riskAnalysis(cand, metrics, score, cfg);
-    log(`demo: EARLY Signal skor=${score.total}/100 WATCH ONLY risk=${risk.level} organic=${jup.organicScore} tolak=${[...reasons, ...jupReasons].join(',') || '-'}`);
+    const demoAlert = { at: now, mint: cand.mint, symbol: cand.symbol, name: cand.name,
+      score, conviction: convictionLabel(score.total), metrics: { priceUsd: jup.priceUsd, marketCapUsd: jup.marketCapUsd } };
+    const opened = openPaperPosition(state, demoAlert,
+      { outAmount: '1000000000' }, { outAmount: '49000000' }, cfg, now);
+    const marked = opened.opened
+      ? markPaperPosition(state, opened.position, { outAmount: '68000000' }, cfg, now + 600_000) : null;
+    log(`demo: EARLY Signal skor=${score.total}/100 PAPER risk=${risk.level} organic=${jup.organicScore} paper=${marked?.closed ? marked.order.closeReason + ' ' + marked.order.returnPct.toFixed(1) + '%' : 'gagal'} tolak=${[...reasons, ...jupReasons].join(',') || '-'}`);
+    if (!marked?.closed || marked.order.closeReason !== 'tp') { logErr('demo paper GAGAL'); process.exit(1); }
     if (reasons.length || jupReasons.length || score.total < cfg.gate.minScore) {
       logErr('demo GAGAL'); process.exit(1);
     }
@@ -253,15 +321,15 @@ async function main() {
   }
   const server = startMiniApp(() => state, () => {
     resetRuntime(); resetState(state, cfg); saveState(state, cfg);
-    log('reset data alert (cooldown GMGN dipertahankan)');
+    log('reset data paper+alert (cooldown GMGN dipertahankan)');
   }, cfg, log);
   if (smoke) {
     await new Promise(r => setTimeout(r, 300));
     const res = await fetch(`http://127.0.0.1:${cfg.ops.miniappPort}/api/state`);
     const body = await res.json();
-    log(`smoke: /api/state mode=${body.mode} alert=${body.counters.alerts}`);
+    log(`smoke: /api/state mode=${body.mode} alert=${body.counters.alerts} paperEquity=${body.paper?.equitySol}`);
     server.close();
-    if (body.mode !== 'ALERT') process.exit(1);
+    if (body.mode !== 'PAPER') process.exit(1);
     return;
   }
   const tick = async () => {
@@ -272,7 +340,7 @@ async function main() {
   setInterval(tick, cfg.discovery.cycleSec * 1000);
   setInterval(() => {
     const c = state.counters, f = state.feed;
-    log(`heartbeat: siklus ${c.cycles} · shortlist ${c.shortlisted} · info dicek ${c.infoChecked} · dievaluasi ${c.evaluated} · alert ${c.alerts} · status ${f.status}${f.cooldownSec ? ` · cooldown ${f.cooldownSec}dtk` : ''}`);
+    { const ps = paperStats(state, cfg); log(`heartbeat: siklus ${c.cycles} · shortlist ${c.shortlisted} · dievaluasi ${c.evaluated} · alert ${c.alerts} · paper equity ${ps.equitySol.toFixed(4)} SOL pnlHariIni ${ps.pnlTodaySol.toFixed(4)} posisi ${ps.openCount}/${cfg.paper.maxPositions} tertutup ${ps.closedCount} · status ${f.status}${f.cooldownSec ? ` · cooldown ${f.cooldownSec}dtk` : ''}`); }
   }, cfg.ops.heartbeatSec * 1000);
 }
 

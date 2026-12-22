@@ -1,4 +1,4 @@
-// Pengukuran hasil alert [Kita]: alert saja tetap tanpa entry.
+// Pengukuran hasil alert [Kita], terpisah dari PnL paper.
 // Basis = MC Jupiter saat alert; tindak lanjut MC Jupiter tiap
 // siklus dalam request batch yang sama. TP +30% / SL -20%
 // [User: TP/SL manual], horizon 24 jam, resolusi snapshot siklus

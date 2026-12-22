@@ -1,9 +1,9 @@
 {
-  "description": "Early Signal Alpha Feed token Solana — WATCH ONLY alert saja tanpa entry/posisi/live/wallet. Skor [Kita], bukan skor proprietary pihak lain.",
+  "description": "Early Signal Alpha Feed + paper entry token Solana — PAPER dipaksa, tanpa live/wallet/signing/swap. Skor [Kita].",
   "engines": {
     "node": ">=22"
   },
-  "name": "early-signal-alert",
+  "name": "early-signal-paper",
   "private": true,
   "scripts": {
     "demo": "node src/index.js --demo",

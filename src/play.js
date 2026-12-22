@@ -1,7 +1,7 @@
 // Early Signal Alpha Feed [Kita], format kartu terinspirasi contoh
 // Degen Hunter atas perintah user 22 Des 2026. Skor, ambang, label
 // risk, dan thesis buatan kita; bukan skor proprietary atau label
-// smart money pihak lain. WATCH ONLY, alert saja tanpa entry.
+// smart money pihak lain. Alert lolos jadi sinyal paper.
 const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 const pctRate = (v) => { const n = num(v); return n == null ? null : (n <= 1 ? n * 100 : n); };
 
@@ -166,7 +166,7 @@ export function riskAnalysis(cand, m, score, cfg) {
 export function thesisText(score, risk, m) {
   const pressure = buyPressurePct(m);
   if (risk.flags.length) return `Risk flags detected: ${risk.flags.join(', ')}; momentum ${pressure != null && pressure >= 55 ? 'buy pressure mendukung' : 'belum terkonfirmasi'}.`;
-  if (score.total >= 75) return 'Momentum, likuiditas, dan safety relatif kuat; tetap WATCH ONLY.';
+  if (score.total >= 75) return 'Momentum, likuiditas, dan safety relatif kuat; tetap paper, bukan live.';
   if (score.total >= 60) return 'Momentum terdeteksi dengan risk moderat; tunggu konfirmasi.';
   return 'Early catch skor rendah; momentum belum terkonfirmasi.';
 }

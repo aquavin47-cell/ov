@@ -8,8 +8,8 @@
 // absen = tidak terukur, bukan bersih.
 // Rate limit resmi: keyless 0,5 req/detik (30/menit), free key
 // 1 req/detik (60/menit) via header x-api-key, per organisasi.
-// Bot ini 1 request batch per siklus 5 menit. Alert saja: tidak
-// ada jalur trading/wallet/signing di file ini.
+// Bot ini 1 request batch Tokens per siklus 2 menit + quote paper
+// berurutan. Quote saja: tidak ada wallet/signing/swap transaction.
 const BASE = 'https://api.jup.ag';
 const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 
@@ -63,14 +63,15 @@ export function jupiterGateReasons(jup, cfg) {
   return r;
 }
 
-const state = { cooldownUntil: 0, requests: 0, rateLimited: 0, lastError: null };
+export const SOL_MINT = 'So11111111111111111111111111111111111111112';
+const state = { cooldownUntil: 0, requests: 0, quoteRequests: 0, rateLimited: 0, lastError: null };
 export function jupiterStats(now = Date.now()) {
-  return { requests: state.requests, rateLimited: state.rateLimited,
+  return { requests: state.requests, quoteRequests: state.quoteRequests, rateLimited: state.rateLimited,
     cooldownRemainingSec: Math.max(0, Math.ceil((state.cooldownUntil - now) / 1000)),
     lastError: state.lastError };
 }
 export function _resetJupiterForTest() {
-  state.cooldownUntil = 0; state.requests = 0; state.rateLimited = 0; state.lastError = null;
+  state.cooldownUntil = 0; state.requests = 0; state.quoteRequests = 0; state.rateLimited = 0; state.lastError = null;
 }
 
 // Satu request batch untuk semua mint siklus ini (maks 100).
@@ -126,4 +127,61 @@ export async function fetchJupiterTokens(mints, cfg, opts = {}) {
   }
   state.lastError = null;
   return { byMint, requests: 1, error: null, skipped: null };
+}
+
+
+// Jupiter Swap API v1 quote resmi: GET /swap/v1/quote dengan
+// inputMint/outputMint/amount (raw units)/slippageBps. Respons
+// inAmount/outAmount string raw, priceImpactPct. Hanya quote untuk
+// fill paper — endpoint swap transaction tidak pernah dipanggil.
+export function parseJupiterQuote(row) {
+  if (!row || !/^\d+$/.test(String(row.inAmount || ''))
+    || !/^\d+$/.test(String(row.outAmount || ''))) return null;
+  return { inputMint: row.inputMint || null, outputMint: row.outputMint || null,
+    inAmount: String(row.inAmount), outAmount: String(row.outAmount),
+    priceImpactPct: num(row.priceImpactPct), contextSlot: num(row.contextSlot) };
+}
+export async function fetchJupiterQuote({ inputMint, outputMint, amountRaw }, cfg, opts = {}) {
+  const env = opts.env ?? process.env;
+  if (Date.now() < state.cooldownUntil) {
+    return { quote: null, requests: 0, skipped: 'backoff',
+      error: `Jupiter cooldown ${Math.ceil((state.cooldownUntil - Date.now()) / 1000)}dtk` };
+  }
+  const qs = new URLSearchParams({ inputMint, outputMint,
+    amount: String(amountRaw), slippageBps: String(cfg.paper.slippageBps),
+    swapMode: 'ExactIn' });
+  const headers = { accept: 'application/json' };
+  if (env.JUPITER_API_KEY && String(env.JUPITER_API_KEY).trim()) {
+    headers['x-api-key'] = String(env.JUPITER_API_KEY).trim();
+  }
+  state.quoteRequests += 1;
+  let res;
+  try {
+    res = await (opts.fetchImpl || globalThis.fetch)(`${BASE}/swap/v1/quote?${qs}`, {
+      headers, signal: AbortSignal.timeout(cfg.ops.httpTimeoutMs) });
+  } catch (e) {
+    state.lastError = `Jupiter quote gagal: ${e.message}`;
+    return { quote: null, requests: 1, error: state.lastError };
+  }
+  let payload = null;
+  try { payload = await res.json(); } catch {}
+  if (!res.ok) {
+    if (res.status === 429) {
+      state.rateLimited += 1;
+      const resetNum = Number(res.headers?.get?.('x-ratelimit-reset'));
+      const resetMs = Number.isFinite(resetNum) && resetNum > 0
+        ? (resetNum > 1e12 ? resetNum : resetNum > 1e9 ? resetNum * 1000 : Date.now() + resetNum * 1000)
+        : Date.now() + 60_000;
+      state.cooldownUntil = Math.max(state.cooldownUntil, resetMs);
+    }
+    state.lastError = `HTTP ${res.status} Jupiter swap/v1/quote ${String(payload?.error || payload?.message || '').slice(0, 120)}`.trim();
+    return { quote: null, requests: 1, error: state.lastError, status: res.status };
+  }
+  const quote = parseJupiterQuote(payload);
+  if (!quote) {
+    state.lastError = 'format respons Jupiter quote tidak dikenal';
+    return { quote: null, requests: 1, error: state.lastError };
+  }
+  state.lastError = null;
+  return { quote, requests: 1, error: null };
 }

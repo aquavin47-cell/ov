@@ -28,6 +28,9 @@ export function validateConfig(cfg) {
     ['gate', 'maxFreshWalletPct'], ['gate', 'maxCreatorCreatedCount'],
     ['ops', 'heartbeatSec'], ['ops', 'httpTimeoutMs'], ['ops', 'maxStoredAlerts'],
     ['ops', 'maxEvaluatedKeys'], ['ops', 'miniappPort'],
+    ['paper', 'capitalSol'], ['paper', 'sizeSol'], ['paper', 'maxPositions'],
+    ['paper', 'tpPct'], ['paper', 'slPct'], ['paper', 'timeStopHours'],
+    ['paper', 'feePctPerSide'], ['paper', 'slippageBps'], ['paper', 'minSellProbeReturnPct'],
   ];
   for (const [sec, key] of need) {
     if (!cfg?.[sec] || !Number.isFinite(Number(cfg[sec][key]))) throw new Error(`config.json: ${sec}.${key} wajib angka`);
@@ -49,6 +52,11 @@ export function validateConfig(cfg) {
   }
   if (g.minMarketCapUsd >= g.maxMarketCapUsd) throw new Error('config.json: MC min wajib < MC maks');
   if (!(g.minScore >= 0 && g.minScore <= 100)) throw new Error('config.json: minScore wajib 0-100');
+  const pp = cfg.paper;
+  if (!(pp.capitalSol > 0 && pp.sizeSol > 0 && pp.maxPositions >= 1)) throw new Error('config.json: paper capital/size/maxPositions wajib positif');
+  if (pp.sizeSol * pp.maxPositions > pp.capitalSol) throw new Error('config.json: paper size x maks posisi melebihi modal');
+  if (!(pp.tpPct > 0 && pp.slPct < 0 && pp.timeStopHours > 0)) throw new Error('config.json: paper TP/SL/time-stop tidak sah');
+  if (!(pp.feePctPerSide >= 0 && pp.feePctPerSide < 10)) throw new Error('config.json: paper feePctPerSide wajib 0-<10');
   if (cfg.ops.miniappPort > 65535) throw new Error('config.json: ops.miniappPort wajib <= 65535');
   return cfg;
 }

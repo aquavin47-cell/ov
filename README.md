@@ -1,13 +1,15 @@
-# Early Signal Alpha Feed
+# Early Signal Alpha Feed + Paper
 
-Bot alert early token Solana gaya format Degen Hunter, mengganti
-total bot narasi lama atas perintah user 22 Des 2026. State baru
-`early-signal-1`, sampel bersih dari nol. **WATCH ONLY / ALERT
-SAJA**: tanpa entry, posisi, live, wallet, signing, atau swap.
-Bukan rekomendasi beli. Skor dan semua ambang **[Kita]**, bukan
-skor proprietary atau label smart money Degen Hunter.
+Bot early token Solana gaya format Degen Hunter dengan paper
+entry, atas perintah user 22 Des 2026. State baru
+`early-signal-paper-1`, sampel bersih dari nol; sampel alert-only
+lama dibuang dan tidak dicampur, hanya cooldown GMGN
+dipertahankan. **PAPER dipaksa, BELUM SIAP LIVE**: tanpa live,
+wallet, signing, atau swap transaction. Bukan rekomendasi beli.
+Skor dan semua ambang **[Kita]**, bukan skor proprietary atau
+label smart money Degen Hunter.
 
-## Definisi baru
+## Definisi alert
 
 - Discovery tiap 2 menit: GMGN trenches (new/near/completed,
   limit 60/section) + rank 5m/1h volume (limit 100/query),
@@ -28,55 +30,59 @@ skor proprietary atau label smart money Degen Hunter.
 - Skor **[Kita]** 100 = momentum 30 + likuiditas 20 +
   holder/smart 20 + safety 30. Alert skor ≥45, cooldown
   6 jam/mint. Label: Watch 45–59, Moderate 60–74,
-  High Conviction ≥75; semuanya tetap WATCH ONLY.
-- Kartu Mini App: EARLY Signal, skor /100, MCap, Price
-  (Jupiter `usdPrice`, fallback GMGN bila ada), Liquidity,
-  Detected WIB, Token age, Smart wallets (hitungan
-  `wallet_tags_stat` GMGN), Buy pressure (buy volume 5m),
-  Scan volume 1h, Risk/Snipers/Insider/Bundled, Thesis, CA.
-- Hasil alert diukur tanpa entry: MC Jupiter saat alert jadi
-  basis bila terindeks, dicek tiap siklus 2 menit dalam batch
-  Jupiter yang sama; TP +30% / SL −20% mana tersentuh dulu
-  dalam 24 jam, kotor sebelum biaya. Tidak terindeks =
-  hasil tidak terukur, bukan nol.
-- Mini App port **8795**: Alpha Feed kartu EARLY Signal,
-  denominator funnel, keterangan siap salin fallback HTTP,
-  reset ketik RESET. Read-only, tanpa tombol live/entry.
+  High Conviction ≥75.
+
+## Definisi paper [Kita]
+
+- Alert lolos jadi sinyal paper. Modal **1 SOL**, size
+  **0,05 SOL**, maks **3 posisi**, satu posisi per mint.
+- Entry hanya bila quote Jupiter SOL→token dan sell-probe
+  token→SOL berhasil, dan hasil sell-probe kotor ≥70% size.
+  Fill entry = `outAmount` quote; exit = quote token→SOL.
+- Posisi dimonitor tiap siklus 2 menit, termasuk saat GMGN
+  cooldown. **TP +30% / SL −20% / time-stop 24 jam** dari
+  return bersih quote exit. Harga gap dicatat apa adanya.
+- Biaya model **1% per sisi** (2% round-trip) di luar fee
+  pool/slippage yang sudah termasuk di quote.
+- Quote entry gagal = tidak entry. Quote exit gagal = posisi
+  tetap terbuka pending retry. Harga/PnL tidak dikarang.
+- Hasil alert tetap diukur terpisah dari PnL paper: MC Jupiter
+  saat alert, TP +30% / SL −20% dalam 24 jam, kotor.
+
+## Mini App
+
+Port **8795**, rapi dengan tiga sub menu:
+
+- **Utama**: balance/equity paper, PnL total dan hari ini,
+  trade hari ini, posisi terbuka ringkas, status bot,
+  keterangan siap salin, reset ketik RESET.
+- **Alert**: kartu EARLY Signal lengkap + tombol Salin CA.
+- **Orders**: posisi terbuka dan order tertutup detail +
+  tombol Salin CA.
+
+Salin CA/keterangan memakai fallback textarea +
+`execCommand('copy')` untuk HTTP publik, refresh dijeda saat
+memilih teks, feedback sukses/gagal jelas. Read-only, tanpa
+tombol live.
 
 Kuota GMGN: maks 3 discovery + 8 info/security = **11 request/
-siklus 2 menit**, pacing 2,0 detik = 22 detik pacing, burst maks
-30/menit, maks 330/jam (rata-rata 5,5/menit). Jupiter 1 request
-batch/siklus = 30/jam. `RATE_LIMIT_BANNED` tidak pernah di-retry:
-reset resmi dihormati, tanpa reset cooldown minimum 10 menit,
-cooldown persisten, nol request selama cooldown.
+siklus 2 menit**, pacing 2,0 detik, maks 330/jam. Jupiter:
+1 request batch Tokens/siklus (30/jam) + quote paper berurutan
+maks 3 exit/siklus dan 2 per alert baru yang dicoba entry.
+`RATE_LIMIT_BANNED` GMGN tidak pernah di-retry: reset resmi
+dihormati, tanpa reset cooldown minimum 10 menit, cooldown
+persisten, nol request selama cooldown. Jupiter 429 juga
+cooldown dan nol request selama cooldown.
 
 ## Deploy VPS
 
 Repo `aquavin47-cell/ov`, folder VPS tetap `~/obicle-paper`,
-proses pm2 tetap `narasi` sampai user mengganti nama:
+proses pm2 tetap `narasi`. Satu command:
 
-```
-pm2 stop narasi
-```
-```
-cd ~/obicle-paper && git pull
-```
-```
-cd ~/obicle-paper && npm test
-```
-```
-pm2 restart narasi
-```
-```
-pm2 logs narasi --lines 30 --nostream
-```
-```
-curl -I http://127.0.0.1:8795/
-```
-```
-pm2 save
+```bash
+pm2 stop narasi && cd ~/obicle-paper && git pull && npm test && pm2 restart narasi && pm2 logs narasi --lines 30 --nostream && curl -I http://127.0.0.1:8795/ && pm2 save
 ```
 
-`.env` lama berisi `GMGN_API_KEY`; `JUPITER_API_KEY` opsional.
-Sampel mulai bersih dari nol (state `early-signal-1`); state bot
-narasi lama dibuang otomatis, hanya cooldown GMGN dipertahankan.
+`.env` lama berisi `GMGN_API_KEY`; `JUPITER_API_KEY` untuk
+quote paper dan Tokens v2. Sampel mulai bersih dari nol
+(state `early-signal-paper-1`).
