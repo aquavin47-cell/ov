@@ -1,5 +1,5 @@
-// GMGN OpenAPI read-only: market rank 24h (trending), token/info +
-// token/security (saring sampah), token_kline 15m (candle play).
+// GMGN OpenAPI read-only: market rank (discovery) + token_kline 15m
+// (candle play pullback).
 // Bukan jalur live/trading: tidak ada swap/order/wallet.
 // Auth rute baca: X-APIKEY + timestamp + client_id. Dokumentasi GMGN:
 // query hanya butuh API key; private key hanya untuk trading/swap,
@@ -25,7 +25,7 @@ export function gmgnStatus(env = process.env, opts = {}) {
   return { enabled: true, reason: 'aktif' };
 }
 const state = { cooldownUntil: 0, authBackoffMs: 2 * 60_000, rateBackoffMs: 1_000, lastRequestAt: 0 };
-const stats = { rankRequests: 0, klineRequests: 0, infoRequests: 0, securityRequests: 0, rateLimited: 0, seen: 0, lastError: null };
+const stats = { rankRequests: 0, klineRequests: 0, rateLimited: 0, seen: 0, lastError: null };
 export function gmgnStats(now = Date.now()) {
   return { ...stats, cooldownRemainingSec: Math.max(0, Math.ceil((state.cooldownUntil - now) / 1000)) };
 }
@@ -171,10 +171,11 @@ export function parseRankRow(row, interval = '24h') {
   };
 }
 export function prefilter(c, now, cfg) {
-  // Screening [Obicle]: umur >1 jam, MC >$150K (ketat, bukan >=).
-  if (c.createdAt == null || !(now - c.createdAt > cfg.play.minAgeHours * 3_600_000)) return false;
-  if (c.marketCapUsd == null || !(c.marketCapUsd > cfg.play.minMarketCapUsd)) return false;
-  if (!(c.mcScale > 0)) return false; // tanpa skala MC/harga gerbang MC tidak terukur, jangan bakar request
+  const d = cfg.discovery;
+  if (c.createdAt == null || now - c.createdAt < cfg.play.minAgeHours * 3_600_000) return false;
+  if (c.marketCapUsd == null || c.marketCapUsd < d.prefilterMcMinUsd || c.marketCapUsd > d.prefilterMcMaxUsd) return false;
+  if (!(c.mcScale > 0)) return false; // tanpa skala MC/harga gerbang MC tidak terukur, jangan bakar kline
+  if (c.volume24hUsd != null && c.volume24hUsd < d.prefilterVolume24hMinUsd) return false;
   return true;
 }
 export function rankQueries(cfg) {
@@ -224,7 +225,7 @@ export async function fetchRank(cfg, now = Date.now(), opts = {}) {
       const { payload, requests } = await gmgnRequestRetry('/v1/market/rank', {
         chain: 'sol', interval: q.interval, limit: cfg.discovery.rankLimit,
         order_by: q.orderBy || 'volume', direction: q.direction || 'desc',
-        min_marketcap: cfg.play.minMarketCapUsd,
+        min_marketcap: cfg.discovery.prefilterMcMinUsd, max_marketcap: cfg.discovery.prefilterMcMaxUsd,
       }, cfg, { ...opts, env }, 'rank');
       meta.requests += requests;
       const rows = payload?.data?.rank ?? payload?.data?.data?.rank ?? payload?.data?.list;
@@ -290,7 +291,6 @@ export function parseKline(payload, cfg) {
   let prevClose = null;
   // Batasi rentang isi slot: respons di luar jendela minta tidak boleh
   // membuat loop raksasa. Target klineCandles (400) dipertahankan supaya
-  // warmup 210 + EMA200 tidak diseed dari 100 candle terakhir saja.
   const keep = (cfg.discovery?.klineCandles || cfg.play.historyCandles + 24) + 80;
   const from = Math.max(slots[0], slots[slots.length - 1] - (keep - 1) * candleMs);
   for (const t of slots) { if (t < from) prevClose = bySlot.get(t).c; else break; }
@@ -311,16 +311,13 @@ export async function fetchKline(mint, cfg, now = Date.now(), opts = {}) {
       cooldownSec: Math.ceil((state.cooldownUntil - now) / 1000) };
   }
   // GMGN token_kline terbukti live 18 Des 2026 mengembalikan MAKS 100
-  // candle/request walau rentang from-to 150 jam diminta. Satu request
-  // rentang panjang membuat warmup 210 mustahil untuk token aktif
-  // (11/11 kandidat screenshot kena candle_kurang_warmup). Ambil chunk
-  // jendela 100 slot ke belakang sampai target klineCandles (400),
-  // gabung + dedupe per slot di parseKline. Chunk terverifikasi live:
-  // jendela 25 jam berurutan memberi 100 candle kontigu tanpa tumpang
-  // tindih. Exit RSI cukup target 100 (chunk terbaru saja).
+  // candle/request walau rentang panjang diminta. Play butuh 98 slot
+  // (96 riwayat + sinyal + entry), target 100 = 1 chunk/kandidat.
+  // Pagination chunk 100 slot tetap ada bila target dinaikkan di
+  // config; chunk terverifikasi live kontigu tanpa tumpang tindih.
   const candleMs = cfg.play.candleMinutes * 60_000;
   const chunkCandles = Math.min(100, cfg.discovery?.klineChunkCandles || 100);
-  let target = Math.max(1, Math.floor(opts.klineCandles || cfg.discovery?.klineCandles || 400));
+  let target = Math.max(1, Math.floor(opts.klineCandles || cfg.discovery?.klineCandles || 100));
   const entrySlot = Math.floor(now / candleMs) * candleMs;
   if (Number.isFinite(Number(opts.createdAt)) && Number(opts.createdAt) > 0) {
     // Token lebih muda dari target: jangan bakar chunk sebelum lahir.
@@ -370,73 +367,3 @@ export async function fetchKline(mint, cfg, now = Date.now(), opts = {}) {
   return { candles: parseKline({ data: { list: allRows } }, cfg), requests, skipped: null, error: null };
 }
 
-// token/info + token/security untuk saring sampah [User]. Field persen
-// di stat adalah rasio desimal (0,027 = 2,7%), terbukti di saringan
-// live 18 Des 2026 lewat helper custom.gmgn. Field hilang = null =
-// tidak terukur, gerbang sampah menolaknya, bukan menganggap 0.
-const pctOrNull = (v) => { const n = numOrNull(v); return n == null ? null : n * 100; };
-export function parseTokenInfo(payload) {
-  const info = payload?.data?.data || payload?.data || payload;
-  if (!info || typeof info !== 'object' || Array.isArray(info)) return null;
-  // Tanpa objek stat formatnya berubah/bukan token/info: kembalikan null
-  // supaya pemanggil mencatat error format, bukan menolak semua token
-  // sebagai sampah tidak terukur dan mengotori denominator.
-  if (!info.stat || typeof info.stat !== 'object' || Array.isArray(info.stat)) return null;
-  const stat = info.stat;
-  return {
-    symbol: info.symbol || null,
-    holderCount: firstNum(info.holder_count, stat.holder_count),
-    totalFeeSol: firstNum(info.total_fee),
-    devPct: pctOrNull(firstNum(stat.dev_team_hold_rate, stat.creator_hold_rate)),
-    bundlerPct: pctOrNull(firstNum(stat.top_bundler_trader_percentage, stat.bundler_hold_rate)),
-    sniperPct: pctOrNull(firstNum(stat.top70_sniper_hold_rate, stat.sniper_hold_rate)),
-    insiderPct: pctOrNull(firstNum(stat.insider_hold_rate, stat.top_insider_hold_rate)),
-    top10Pct: pctOrNull(stat.top_10_holder_rate),
-  };
-}
-export function parseTokenSecurity(payload) {
-  const sec = payload?.data?.data || payload?.data || payload;
-  if (!sec || typeof sec !== 'object' || Array.isArray(sec)) return null;
-  const known = ['honeypot', 'is_honeypot', 'can_not_sell', 'blacklist', 'is_blacklist',
-    'renounced_mint', 'renounced_freeze_account', 'top_10_holder_rate'];
-  if (!known.some(k => k in sec)) return null; // format berubah, bukan vonis sampah
-  return {
-    honeypot: sec.honeypot ?? sec.is_honeypot ?? null,
-    canNotSell: sec.can_not_sell ?? null,
-    blacklist: sec.blacklist ?? sec.is_blacklist ?? null,
-    renouncedMint: sec.renounced_mint ?? null,
-    renouncedFreeze: sec.renounced_freeze_account ?? null,
-    buyTaxPct: pctOrNull(sec.buy_tax),
-    sellTaxPct: pctOrNull(sec.sell_tax),
-    top10Pct: pctOrNull(sec.top_10_holder_rate),
-    // can_sell sengaja TIDAK dibaca: field EVM, selalu 0 di Solana.
-  };
-}
-async function fetchTokenPart(mint, cfg, now, opts, kind, path, parse) {
-  const env = opts.env ?? process.env;
-  if (!gmgnStatus(env, opts).enabled) return { data: null, requests: 0, skipped: 'gmgn_mati', error: null };
-  if (now < state.cooldownUntil) {
-    return { data: null, requests: 0, skipped: 'backoff', error: null,
-      cooldownSec: Math.ceil((state.cooldownUntil - now) / 1000) };
-  }
-  try {
-    const { payload, requests } = await gmgnRequestRetry(path, {
-      chain: 'sol', address: mint,
-    }, cfg, { ...opts, env }, kind);
-    const data = parse(payload);
-    if (!data) return { data: null, requests, skipped: null, status: null, cooldownSec: 0,
-      error: `format respons ${path} GMGN tidak dikenal` };
-    return { data, requests, skipped: null, error: null };
-  } catch (e) {
-    noteCooldown(e, Date.now()); stats.lastError = e.message;
-    return { data: null, requests: e.requests || 1, skipped: null, error: e.message,
-      status: e.status || null,
-      cooldownSec: Math.max(0, Math.ceil((state.cooldownUntil - Date.now()) / 1000)) };
-  }
-}
-export function fetchTokenInfo(mint, cfg, now = Date.now(), opts = {}) {
-  return fetchTokenPart(mint, cfg, now, opts, 'info', '/v1/token/info', parseTokenInfo);
-}
-export function fetchTokenSecurity(mint, cfg, now = Date.now(), opts = {}) {
-  return fetchTokenPart(mint, cfg, now, opts, 'security', '/v1/token/security', parseTokenSecurity);
-}

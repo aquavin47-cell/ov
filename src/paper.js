@@ -1,27 +1,23 @@
-// Mesin paper Obicle. Exit TP +30% [User] / SL -20% [User] /
-// RSI puncak [Obicle] / time-stop 24 jam [Kita], jual semua.
-// Multiple TP/SL dari quote jual Jupiter (executable), bukan
-// high/low candle. PnL dipotong biaya round-trip 1% [Kita].
+// Mesin paper pullback volume moderat. Exit [Backtest] TP +30% /
+// SL -15% / time-stop 24 jam, jual semua. Multiple dari quote jual
+// Jupiter (proceeds executable), bukan high/low candle. PnL dipotong
+// biaya round-trip 1% [Backtest].
 export function dayKey(ts = Date.now()) {
   return new Date(ts).toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
 }
 export function freshState(cfg, now = Date.now()) {
   return {
-    // Versi 2: bundler maks 30% [User 18 Des 2026] + pagination kline
-    // GMGN maks 100 candle/request. Sampel versi 1 dibuang, restart bersih.
-    version: 'obicle-paper-2', balanceSol: cfg.paper.capitalSol,
+    version: 'pullback-volmoderat-4', balanceSol: cfg.paper.capitalSol,
     paperCapitalSol: cfg.paper.capitalSol, realizedPnlSol: 0,
     pnlTodaySol: 0, tradesToday: 0, dayKey: dayKey(now),
     open: [], closed: [], signals: [],
     evaluatedKeys: {}, cooldownUntil: {},
     counters: {
-      cycles: 0, rankSeen: 0, shortlisted: 0, sampahChecked: 0, sampahPassed: 0,
-      klineChecked: 0, klineFailed: 0, klineSkipped: 0,
-      evaluated: 0, triggerPassed: 0, opened: 0, capBlocked: 0, rejects: {},
+      cycles: 0, rankSeen: 0, shortlisted: 0, klineChecked: 0, klineFailed: 0, klineSkipped: 0,
+      evaluated: 0, baseSignals: 0, triggerPassed: 0, opened: 0, capBlocked: 0, rejects: {},
     },
     feed: {
       gmgnEnabled: false, gmgnReason: null, jupiterEnabled: false, rankRequests: 0, klineRequests: 0,
-      infoRequests: 0, securityRequests: 0,
       jupiterOk: 0, jupiterFailed: 0, lastError: null, lastErrorAt: null,
       lastNotice: null, lastNoticeAt: null, lastSuccessAt: null, lastCycleAt: null,
       status: null, nextEvalAt: null, intoCandleMin: null, lastEvalSlot: null,
@@ -64,27 +60,6 @@ export function normalizeState(raw, cfg) {
   for (const [k, v] of Object.entries(obj(raw.evaluatedKeys))) {
     if (Number.isFinite(Number(v))) evaluatedKeys[k] = Number(v);
   }
-  const feed = { ...s.feed, ...obj(raw.feed) };
-  for (const k of ['rankRequests', 'klineRequests', 'infoRequests', 'securityRequests',
-    'jupiterOk', 'jupiterFailed', 'intoCandleMin']) {
-    feed[k] = feed[k] == null ? (k === 'intoCandleMin' ? null : 0) : num(feed[k], k === 'intoCandleMin' ? null : 0);
-  }
-  for (const k of ['lastErrorAt', 'lastNoticeAt', 'lastSuccessAt', 'lastCycleAt', 'nextEvalAt', 'lastEvalSlot']) {
-    feed[k] = feed[k] == null ? null : num(feed[k], null);
-  }
-  for (const k of ['gmgnReason', 'lastError', 'lastNotice', 'status']) {
-    feed[k] = typeof feed[k] === 'string' && feed[k] ? feed[k] : null;
-  }
-  feed.gmgnEnabled = Boolean(feed.gmgnEnabled);
-  feed.jupiterEnabled = Boolean(feed.jupiterEnabled);
-  // Migrasi tampilan: candle terlambat yang ditangani retry bukan error
-  // bot. State lama menyimpannya di lastError sehingga tampil merah
-  // menyesatkan walau funnel jalan; pindahkan jadi catatan netral.
-  if (feed.lastError && /belum memuat candle (entry|sinyal).*data terlambat.*dicoba lagi/i.test(feed.lastError)) {
-    feed.lastNotice = feed.lastNotice || feed.lastError;
-    feed.lastNoticeAt = feed.lastNoticeAt || feed.lastErrorAt;
-    feed.lastError = null; feed.lastErrorAt = null;
-  }
   return {
     ...s, ...raw,
     balanceSol: num(raw.balanceSol, s.balanceSol),
@@ -99,7 +74,13 @@ export function normalizeState(raw, cfg) {
         peakMultiple: num(x.peakMultiple, 1) })),
     signals,
     counters,
-    feed,
+    feed: (() => { const feed = { ...s.feed, ...obj(raw.feed) };
+      for (const k of ['rankRequests','klineRequests','jupiterOk','jupiterFailed']) feed[k] = feed[k] == null ? 0 : num(feed[k], 0);
+      for (const k of ['lastErrorAt','lastNoticeAt','lastSuccessAt','lastCycleAt','nextEvalAt','lastEvalSlot']) feed[k] = feed[k] == null ? null : num(feed[k], null);
+      feed.intoCandleMin = feed.intoCandleMin == null ? null : num(feed.intoCandleMin, null);
+      for (const k of ['gmgnReason','lastError','lastNotice','status']) feed[k] = typeof feed[k] === 'string' && feed[k] ? feed[k] : null;
+      feed.gmgnEnabled = Boolean(feed.gmgnEnabled); feed.jupiterEnabled = Boolean(feed.jupiterEnabled);
+      return feed; })(),
     evaluatedKeys, cooldownUntil,
   };
 }
@@ -152,6 +133,7 @@ export function finalizePosition(state, pos, proceedsSol, reason, now = Date.now
     netPct: netSol / pos.sizeSol * 100, pnlSol: netSol, proceedsSol, costsSol,
     peakMultiple: pos.peakMultiple, holdSec: Math.round((now - pos.openedAt) / 1000),
     roundtripLossPct: pos.roundtripLossPct,
+    expanding2h: pos.entry?.metrics?.expanding2h ?? null,
     slippage: {
       entryPriceImpactPct: pos.entryQuote.priceImpactPct ?? null,
       exitPriceImpactPct: exitQuote?.priceImpactPct ?? null,
@@ -164,10 +146,6 @@ export function finalizePosition(state, pos, proceedsSol, reason, now = Date.now
   state.realizedPnlSol += netSol;
   rollDay(state, now);
   state.pnlTodaySol += netSol; state.tradesToday += 1;
-  // Cooldown 4 jam/mint sesudah tutup [Kita], sama seperti backtest.
-  if (cfg.play.cooldownHoursPerMint > 0) {
-    state.cooldownUntil[pos.mint] = now + cfg.play.cooldownHoursPerMint * 3_600_000;
-  }
   return rec;
 }
 const avgOf = (vals) => {
@@ -206,6 +184,12 @@ export function stats(state) {
       avgRoundtripLossPct: avgOf(rows.map(r => r.slippage?.roundtripLossPct)),
     },
     exitReasons: rows.reduce((a, r) => { a[r.exitReason] = (a[r.exitReason] || 0) + 1; return a; }, {}),
+    // Shadow expanding 2 jam: dibaca terpisah, bukan gerbang.
+    shadowExpanding: {
+      ya: bucketStats(rows.filter(r => r.expanding2h === true)),
+      tidak: bucketStats(rows.filter(r => r.expanding2h === false)),
+      tidakTerukur: bucketStats(rows.filter(r => r.expanding2h == null)),
+    },
   };
 }
 export function resetState(cfg, now = Date.now()) {
