@@ -7,6 +7,7 @@ import { freshState, normalizeState, resetState } from '../src/paper.js';
 import { summaryText, publicState, MINIAPP_PAGE } from '../src/miniapp.js';
 import { rotate, isMainEntry } from '../src/index.js';
 import { parseJupiterToken, jupiterGateReasons, fetchJupiterTokens, _resetJupiterForTest } from '../src/jupiter.js';
+import { newOutcome, openOutcomeMints, updateOutcome, closeStaleOutcomes, outcomeStats } from '../src/outcome.js';
 
 let pass = 0;
 const t = (name, fn) => { fn(); pass += 1; console.log(`ok ${pass} - ${name}`); };
@@ -126,7 +127,7 @@ t('miniapp badge alert saja + fallback salin HTTP', () => {
   assert.equal(publicState(s, CONFIG).mode, 'ALERT');
 });
 t('tidak ada jalur entry/wallet/swap di src aktif', () => {
-  const active = ['index.js', 'gmgn.js', 'play.js', 'paper.js', 'miniapp.js', 'config.js', 'env.js', 'jupiter.js'];
+  const active = ['index.js', 'gmgn.js', 'play.js', 'paper.js', 'miniapp.js', 'config.js', 'env.js', 'jupiter.js', 'outcome.js'];
   for (const f of active) {
     const src = readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8');
     assert.ok(!/\/swap\/|signTransaction|privateKey|Keypair|sendTransaction/i.test(src), f);
@@ -293,6 +294,37 @@ t('entry pm2 fork: main jalan walau argv1 ProcessContainerFork', () => {
   assert.equal(isMainEntry(['node', '/usr/lib/node_modules/pm2/lib/ProcessContainerFork.js'], {}), true);
   assert.equal(isMainEntry(['node', '/home/ubuntu/obicle-paper/src/index.js'], { pm_id: '27' }), true);
   assert.equal(isMainEntry(['node', '/home/hatch/workspace/pullback-volmoderat/test/run.js'], {}), false);
+});
+
+
+t('hasil alert: TP dulu, SL dulu, selesai 24jam, tidak terukur', () => {
+  const mk = (mcap) => ({ mint: 'M' + mcap, at: NOW, outcome: newOutcome(mcap, NOW) });
+  const tp = mk(100000);
+  assert.equal(updateOutcome(tp, 110000, CONFIG, NOW + 300000), 'berjalan');
+  assert.equal(updateOutcome(tp, 131000, CONFIG, NOW + 600000), 'tp_dulu');
+  assert.ok(Math.abs(tp.outcome.maxPct - 31) < 1e-9);
+  const sl = mk(100000);
+  assert.equal(updateOutcome(sl, 79000, CONFIG, NOW + 300000), 'sl_dulu');
+  const done = mk(100000);
+  updateOutcome(done, 105000, CONFIG, NOW + 3600000);
+  assert.equal(updateOutcome(done, 103000, CONFIG, NOW + 24 * 3600000), 'selesai_24h');
+  assert.equal(newOutcome(null, NOW).status, 'tidak_terukur');
+  const stats = outcomeStats([tp, sl, done, mk(null)], CONFIG);
+  assert.equal(stats.tp, 1); assert.equal(stats.sl, 1); assert.equal(stats.selesai, 1);
+  assert.equal(stats.tidakTerukur, 1);
+  assert.ok(Math.abs(stats.expectancyGrossPct - (30 - 20 + 3) / 3) < 1e-9);
+});
+t('hasil alert: mint berjalan masuk batch, basi ditutup jujur', () => {
+  const a = { mint: 'MintOpen', at: NOW, outcome: newOutcome(50000, NOW) };
+  const b = { mint: 'MintDone', at: NOW, outcome: newOutcome(50000, NOW) };
+  updateOutcome(b, 70000, CONFIG, NOW + 300000);
+  assert.deepEqual(openOutcomeMints([a, b], CONFIG, NOW + 600000), ['MintOpen']);
+  assert.deepEqual(openOutcomeMints([a], CONFIG, NOW + 600000, new Set(['MintOpen'])), []);
+  assert.equal(closeStaleOutcomes([a], CONFIG, NOW + 25 * 3600000), 1);
+  assert.equal(a.outcome.status, 'selesai_24h');
+  assert.equal(a.outcome.staleClose, true);
+  const old = normalizeState({ version: 'narasi-alert-1', alerts: [{ mint: 'MintOld', at: NOW }] }, CONFIG);
+  assert.equal(old.alerts[0].outcome.status, 'tidak_terukur');
 });
 
 console.log(`\n${pass} tes lolos`);

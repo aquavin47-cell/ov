@@ -38,7 +38,17 @@ export function normalizeState(raw, cfg) {
       }
     } else if (Number.isFinite(Number(raw.counters?.[k]))) s.counters[k] = Number(raw.counters[k]);
   }
-  if (Array.isArray(raw.alerts)) s.alerts = raw.alerts.filter(a => a && a.mint).slice(-cfg.ops.maxStoredAlerts);
+  if (Array.isArray(raw.alerts)) {
+    s.alerts = raw.alerts.filter(a => a && a.mint).slice(-cfg.ops.maxStoredAlerts);
+    // Alert sebelum patch outcome: tidak punya basis MC Jupiter,
+    // dilabeli tidak terukur — bukan dianggap hasil nol.
+    for (const a of s.alerts) {
+      if (!a.outcome) a.outcome = { status: 'tidak_terukur',
+        reason: 'alert sebelum pengukuran hasil dipasang', baseMcapUsd: null,
+        lastMcapUsd: null, lastAt: null, maxPct: null, minPct: null,
+        finalPct: null, checks: 0, resolvedAt: null };
+    }
+  }
   if (raw.alertedAt && typeof raw.alertedAt === 'object') {
     for (const [mint, ts] of Object.entries(raw.alertedAt)) {
       if (Number.isFinite(Number(ts))) s.alertedAt[mint] = Number(ts);

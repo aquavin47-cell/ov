@@ -63,6 +63,10 @@
     "maxEvaluatedKeys": 5000,
     "maxStoredAlerts": 300,
     "miniappPort": 8795,
-    "stateFile": "data/state.json"
+    "stateFile": "data/state.json",
+    "_outcome": "[Kita] Ukur hasil alert tanpa entry: MC Jupiter saat alert jadi basis, dicek tiap siklus 5 menit dalam request batch Jupiter yang sama (tanpa request tambahan, maks 100 mint). TP +30% / SL -20% [User: TP/SL manual] mana yang tersentuh duluan pada resolusi snapshot 5 menit, horizon 24 jam. Kotor sebelum biaya/slippage, bukan PnL trade.",
+    "outcomeHorizonHours": 24,
+    "outcomeTpPct": 30,
+    "outcomeSlPct": -20
   }
 }

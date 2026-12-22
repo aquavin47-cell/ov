@@ -10,6 +10,7 @@ import { classifyNarrative, parseInfoSecurity, gateReasons, scoreCandidate } fro
 import { jupiterStatus, jupiterStats, fetchJupiterTokens, jupiterGateReasons } from './jupiter.js';
 import { freshState, normalizeState, resetState, countReject, pruneAlerted, STATE_VERSION } from './paper.js';
 import { startMiniApp, alertLine } from './miniapp.js';
+import { newOutcome, openOutcomeMints, updateOutcome, closeStaleOutcomes } from './outcome.js';
 
 const log = (...a) => console.log(`[narasi] ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', hour12: false })} WIB`, ...a);
 const logErr = (...a) => console.error(`[narasi] ERROR ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', hour12: false })} WIB`, ...a);
@@ -85,7 +86,12 @@ export async function runCycle(state, cfg = CONFIG, opts = {}) {
     // Gagal/429 = tidak alert siklus ini, filter tidak dibuka diam-diam.
     const jupStatus = jupiterStatus(opts.env ?? process.env);
     f.jupiterKeyPresent = jupStatus.keyPresent;
-    const jupRes = await fetchJupiterTokens(batch.map(x => x.mint), cfg, opts);
+    // Hasil alert yang masih berjalan dicek dalam request batch
+    // Jupiter yang sama (maks 100 mint): nol request tambahan.
+    const batchMints = batch.map(x => x.mint);
+    const outcomeMints = openOutcomeMints(state.alerts, cfg, now, new Set(batchMints))
+      .slice(0, Math.max(0, 100 - batchMints.length));
+    const jupRes = await fetchJupiterTokens([...batchMints, ...outcomeMints], cfg, opts);
     if (gen !== generation) return { skipped: 'reset' };
     if (jupRes.error) {
       c.jupiterFailed += 1;
@@ -94,6 +100,12 @@ export async function runCycle(state, cfg = CONFIG, opts = {}) {
       return { error: jupRes.error, meta };
     }
     c.jupiterChecked += batch.length;
+    for (const a of state.alerts) {
+      if (a.outcome?.status === 'berjalan') {
+        updateOutcome(a, jupRes.byMint.get(a.mint)?.marketCapUsd, cfg, now);
+      }
+    }
+    closeStaleOutcomes(state.alerts, cfg, now);
     c.jupiterNotFound += batch.filter(x => !jupRes.byMint.has(x.mint)).length;
     let alertsNow = 0;
     for (const cand of batch) {
@@ -145,6 +157,7 @@ export async function runCycle(state, cfg = CONFIG, opts = {}) {
       const alert = {
         at: now, mint: cand.mint, symbol: cand.symbol, name: cand.name,
         sources: cand.sources, narasi, score, jupiter: jup,
+        outcome: newOutcome(jup?.marketCapUsd, now),
         metrics: {
           marketCapUsd: metrics.marketCapUsd ?? cand.marketCapUsd,
           liquidityUsd: metrics.liquidityUsd ?? cand.liquidityUsd,

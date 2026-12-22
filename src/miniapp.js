@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 // Mini App read-only + reset ketik RESET. Badge ALERT SAJA, tanpa
 // entry/posisi/tombol live. Keterangan siap salin fallback HTTP
 // (textarea + execCommand, refresh dijeda saat salin manual).
+import { outcomeStats } from './outcome.js';
 const fmt = (n, d = 0) => n == null || !Number.isFinite(Number(n)) ? '–'
   : Number(n).toLocaleString('id-ID', { maximumFractionDigits: d, minimumFractionDigits: d });
 export function alertLine(a) {
@@ -15,15 +16,28 @@ export function alertLine(a) {
     + ` clusterProxy ${fmt(a.metrics.clusterProxyWallets)} wallet (bundler ${fmt(a.metrics.bundlerWallets)}+rat ${fmt(a.metrics.ratTraderWallets)}+creator ${fmt(a.metrics.creatorWallets)})`
     + ` bot ${fmt(a.metrics.botDegenCount)} (${fmt(a.metrics.botDegenPct, 1)}%) entrapment ${fmt(a.metrics.entrapmentPct, 1)}%`
     + ` rat ${fmt(a.metrics.ratTraderPct, 1)}% fresh ${fmt(a.metrics.freshWalletPct, 1)}% devBuat ${fmt(a.metrics.creatorCreatedCount)} token`
+    + ` · hasil ${outcomeText(a)}`
     + ` · ${a.narasi.label} · bukti ${a.narasi.bukti} · CA ${a.mint}`;
+}
+export function outcomeText(a) {
+  const o = a.outcome;
+  if (!o || o.status === 'tidak_terukur') return 'tidak terukur';
+  const pct = (v) => v == null ? '–' : (v >= 0 ? '+' : '') + fmt(v, 1) + '%';
+  if (o.status === 'berjalan') return `berjalan ${pct(o.finalPct)} (maks ${pct(o.maxPct)}, min ${pct(o.minPct)}, cek ${o.checks}x)`;
+  if (o.status === 'tp_dulu') return `TP +30% dulu (maks ${pct(o.maxPct)})`;
+  if (o.status === 'sl_dulu') return `SL -20% dulu (min ${pct(o.minPct)})`;
+  return `selesai 24jam ${pct(o.finalPct)} (maks ${pct(o.maxPct)}, min ${pct(o.minPct)}${o.staleClose ? ', tutup basi' : ''})`;
 }
 export function summaryText(state, cfg, ts = Date.now()) {
   const c = state.counters, f = state.feed;
   const when = new Date(ts).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const rejects = Object.entries(c.rejects || {}).sort((a, b) => b[1] - a[1]).slice(0, 10)
     .map(([k, v]) => `${k}=${v}`).join(', ');
+  const os = outcomeStats(state.alerts, cfg);
+  const pct = (v) => v == null ? '–' : (v >= 0 ? '+' : '') + fmt(v, 1) + '%';
   const lines = [
     `Alert Narasi — ${when} WIB · ALERT SAJA tanpa entry/posisi`,
+    `Hasil alert [Kita, kotor sebelum biaya, snapshot 5mnt, horizon ${cfg.ops.outcomeHorizonHours}jam]: tersimpan ${os.total} · berjalan ${os.berjalan} · selesai ${os.resolved} (TP +${cfg.ops.outcomeTpPct}% dulu ${os.tp}, SL ${cfg.ops.outcomeSlPct}% dulu ${os.sl}, selesai 24jam ${os.selesai}, tutup basi ${os.staleClose}) · tidak terukur ${os.tidakTerukur} · expectancy kotor ${pct(os.expectancyGrossPct)}/alert selesai · median ${pct(os.medianFinalPct)}`,
     `Denominator: siklus ${c.cycles} · discovery terlihat ${c.discoverySeen} · unik ${c.uniqueSeen} · shortlist ${c.shortlisted} · info dicek ${c.infoChecked} (gagal ${c.infoFailed}, cache ${c.infoCached}, dilewati cooldown ${c.infoSkippedCooldown}) · Jupiter dicek ${c.jupiterChecked || 0} (gagal ${c.jupiterFailed || 0}, tidak terindeks ${c.jupiterNotFound || 0}) · dievaluasi ${c.evaluated} · gerbang lolos ${c.gatePassed} · alert ${c.alerts} · alert tertahan cooldown ${c.alertCooldownSkipped} · terlewat cap ${c.capSkipped}`,
     `Status: ${f.status || '-'}`,
     `Tolak terbanyak: ${rejects || '-'}`,
@@ -92,6 +106,7 @@ function render(){ if(!data)return; const c=data.counters;
    +' · '+esc(a.narasi.kelas)+' · MC $'+f(a.metrics.marketCapUsd)+' · lik $'+f(a.metrics.liquidityUsd)
    +' · vol1h $'+f(a.metrics.volume1hUsd)+' · swaps1h '+f(a.metrics.swaps1h)
    +' · holder '+f(a.metrics.holders)+' · bundler '+f(a.metrics.bundlerPct,1)+'% · top10 '+f(a.metrics.top10Pct,1)+'%'+' · Jupiter organic '+f(a.jupiter&&a.jupiter.organicScore,1)+' verified '+(!a.jupiter||a.jupiter.isVerified==null?'tidak terukur':a.jupiter.isVerified?'ya':'tidak')+'<br>GMGN wash '+(a.metrics.isWashTrading==null?'tidak terukur':a.metrics.isWashTrading?'YA':'tidak')+' · clusterProxy '+f(a.metrics.clusterProxyWallets)+' wallet · bot '+f(a.metrics.botDegenCount)+' ('+f(a.metrics.botDegenPct,1)+'%)'+' · entrapment '+f(a.metrics.entrapmentPct,1)+'% · fresh '+f(a.metrics.freshWalletPct,1)+'% · devBuat '+f(a.metrics.creatorCreatedCount)+' token'
+   +'<br>hasil: '+esc(!a.outcome||a.outcome.status==='tidak_terukur'?'tidak terukur':a.outcome.status+' '+(a.outcome.finalPct==null?'':(a.outcome.finalPct>=0?'+':'')+f(a.outcome.finalPct,1)+'%')+' (maks '+(a.outcome.maxPct==null?'–':(a.outcome.maxPct>=0?'+':'')+f(a.outcome.maxPct,1)+'%')+', min '+(a.outcome.minPct==null?'–':(a.outcome.minPct>=0?'+':'')+f(a.outcome.minPct,1)+'%')+')')
    +'<br><span class="note">'+esc(a.narasi.label)+'</span>'
    +'<br>bukti: <a href="'+esc(a.narasi.bukti)+'" target="_blank" rel="noreferrer">'+esc(a.narasi.bukti)+'</a>'
    +'<br>CA '+esc(a.mint)+' · '+new Date(a.at).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB</div>').join('')
