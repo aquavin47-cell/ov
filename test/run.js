@@ -5,7 +5,7 @@ import { classifyNarrative, parseInfoSecurity, gateReasons, scoreCandidate } fro
 import { parseDiscoveryRow, fetchDiscovery, fetchInfoSecurity, gmgnStatus, _resetGmgnForTest, cooldownMsFor, isRateBanned } from '../src/gmgn.js';
 import { freshState, normalizeState, resetState } from '../src/paper.js';
 import { summaryText, publicState, MINIAPP_PAGE } from '../src/miniapp.js';
-import { rotate } from '../src/index.js';
+import { rotate, isMainEntry } from '../src/index.js';
 import { parseJupiterToken, jupiterGateReasons, fetchJupiterTokens, _resetJupiterForTest } from '../src/jupiter.js';
 
 let pass = 0;
@@ -285,6 +285,14 @@ t('jupiter organic trade share + buyers gerbang', () => {
   const noStats = parseJupiterToken({ id: 'MintD', organicScore: 40, liquidity: 20000, audit: {} });
   assert.equal(noStats.organicVolumeShare1hPct, null); // unmeasured
   assert.deepEqual(jupiterGateReasons(noStats, CONFIG), []);
+});
+
+t('entry pm2 fork: main jalan walau argv1 ProcessContainerFork', () => {
+  // Bug deploy 22 Des 2026: pm2 online, log kosong, port 8795 refused
+  // karena guard import.meta.url tidak cocok di bawah pm2 fork.
+  assert.equal(isMainEntry(['node', '/usr/lib/node_modules/pm2/lib/ProcessContainerFork.js'], {}), true);
+  assert.equal(isMainEntry(['node', '/home/ubuntu/obicle-paper/src/index.js'], { pm_id: '27' }), true);
+  assert.equal(isMainEntry(['node', '/home/hatch/workspace/pullback-volmoderat/test/run.js'], {}), false);
 });
 
 console.log(`\n${pass} tes lolos`);

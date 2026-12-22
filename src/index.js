@@ -262,6 +262,16 @@ async function main() {
   }, cfg.ops.heartbeatSec * 1000);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Entry detection: di bawah pm2 fork, process.argv[1] adalah
+// ProcessContainerFork.js, bukan file ini — guard import.meta.url
+// saja membuat main() tidak pernah jalan (proses online, log
+// kosong, Mini App tidak listen; bug deploy 22 Des 2026 11.56 WIB).
+// pm2 menyetel env pm_id di proses anaknya.
+export function isMainEntry(argv = process.argv, env = process.env) {
+  if (import.meta.url === `file://${argv[1]}`) return true;
+  if (env.pm_id !== undefined && env.pm_id !== '') return true;
+  return /ProcessContainerFork\.js$/.test(String(argv[1] || ''));
+}
+if (isMainEntry()) {
   main().catch(e => { logErr(e.message); process.exit(1); });
 }
