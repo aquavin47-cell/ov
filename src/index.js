@@ -212,7 +212,7 @@ async function main() {
   const status = gmgnStatus();
   log(`startup pid=${process.pid} node=${process.version}`);
   log(`ALERT SAJA tanpa entry/posisi/live/wallet/signing/swap. Narasi [User]: berita, tweet viral, tech berguna, hewan viral; di luar skip.`);
-  log(`discovery [Kita]: trenches limit ${cfg.discovery.trenchesLimit} + rank ${cfg.discovery.rankQueries.map(q => q.interval).join('/')} limit ${cfg.discovery.rankLimit}, info maks ${cfg.discovery.infoChecksPerCycle}/siklus, pacing GMGN ${cfg.discovery.gmgnPacingMs}ms, siklus ${cfg.discovery.cycleSec}dtk; versi state ${STATE_VERSION} (penggantian volmoderat 22 Des 2026, sampel alert bersih dari nol)`);
+  log(`discovery [Kita]: trenches limit ${cfg.discovery.trenchesLimit} + rank ${cfg.discovery.rankQueries.map(q => q.interval).join('/')} limit ${cfg.discovery.rankLimit}, info maks ${cfg.discovery.infoChecksPerCycle}/siklus, pacing GMGN ${cfg.discovery.gmgnPacingMs}ms, siklus ${cfg.discovery.cycleSec}dtk; versi state ${STATE_VERSION} (definisi alert-2 22 Des 2026, sampel alert bersih dari nol, scorecard tetap)`);
   log(`state ${statePath(cfg)}: siklus ${state.counters.cycles} · dievaluasi ${state.counters.evaluated} · alert ${state.counters.alerts}`);
   log(`GMGN ${status.enabled ? 'aktif (key ada, terbukti sesudah request pertama berhasil)' : 'mati (' + status.reason + ')'}`);
   const jupStatus = jupiterStatus();

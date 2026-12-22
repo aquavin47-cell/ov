@@ -97,10 +97,13 @@ t('parse baris discovery trenches/rank', () => {
   assert.equal(c.sources[0], 'trenches/new_creation');
   assert.equal(parseDiscoveryRow({}, 'x'), null);
 });
-t('state lama volmoderat dibuang, reset pertahankan cooldown', () => {
-  const s = normalizeState({ version: 'pullback-volmoderat-4', counters: { cycles: 99 } }, CONFIG);
-  assert.equal(s.version, 'narasi-alert-1');
+t('state lama dibuang ke alert-2, reset pertahankan cooldown', () => {
+  const s = normalizeState({ version: 'narasi-alert-1', counters: { cycles: 99, alerts: 0 },
+    alerts: [], gmgnCooldownUntil: NOW + 600_000, gmgnCooldownReason: 'RATE_LIMIT_BANNED' }, CONFIG);
+  assert.equal(s.version, 'narasi-alert-2');
   assert.equal(s.counters.cycles, 0);
+  assert.equal(s.alerts.length, 0);
+  assert.ok(s.gmgnCooldownUntil > NOW); // sampel bersih, ban tidak dilanggar
   s.gmgnCooldownUntil = NOW + 600_000; s.gmgnCooldownReason = 'RATE_LIMIT_BANNED';
   s.counters.alerts = 5;
   resetState(s, CONFIG);
@@ -167,13 +170,18 @@ await ta('discovery trenches+rank dedupe, format nyata', async () => {
       { address: 'MintA', symbol: 'A', name: 'A Cat', market_cap: 52000, liquidity: 9500,
         holder_count: 160, volume: 40000, creation_timestamp: Math.floor(NOW / 1000) - 900 },
       { address: 'MintB', symbol: 'B', name: 'B', market_cap: 90000, liquidity: 12000,
-        holder_count: 300, volume: 30000, creation_timestamp: Math.floor(NOW / 1000) - 1800 }] } });
+        holder_count: 300, volume: 30000, creation_timestamp: Math.floor(NOW / 1000) - 1800 },
+      { address: 'MintWash', symbol: 'W', name: 'W', market_cap: 5000, liquidity: 6000,
+        holder_count: 80, volume: 20000, creation_timestamp: Math.floor(NOW / 1000) - 1800 }] } });
   };
   const { candidates, meta } = await fetchDiscovery(CONFIG, NOW,
     { env: { GMGN_API_KEY: 'test' }, fetchImpl, noPacing: true });
   assert.equal(meta.requests, 3);
-  assert.equal(meta.unique, 2);
-  assert.equal(candidates.length, 2);
+  assert.equal(meta.unique, 3);
+  assert.equal(candidates.length, 3);
+  // Prioritas volume absolut: MintWash rasio vol/MC tertinggi (4x)
+  // tapi volume absolutnya di bawah MintA/MintB, jadi antre terakhir.
+  assert.deepEqual(candidates.map(c => c.mint), ['MintA', 'MintB', 'MintWash']);
   const a = candidates.find(c => c.mint === 'MintA');
   assert.ok(a.sources.length >= 2);
   assert.equal(calls[0].method, 'POST');
@@ -275,14 +283,17 @@ t('gmgn cluster/wash/bot/dev field nyata + gerbang', () => {
   assert.ok(!gateReasons(cand, clean, classifyNarrative(cand, info), CONFIG, NOW)
     .includes('gmgn_wash_trading'));
 });
-t('jupiter organic trade share + buyers gerbang', () => {
+t('jupiter organic share + buyers label saja, organicScore gerbang', () => {
   const j = parseJupiterToken({ id: 'MintC', organicScore: 40, liquidity: 20000, audit: {},
     stats1h: { buyVolume: 10000, sellVolume: 10000, buyOrganicVolume: 100,
       sellOrganicVolume: 100, numTraders: 500, numOrganicBuyers: 3 } });
   assert.equal(j.organicVolumeShare1hPct, 1);
-  const r = jupiterGateReasons(j, CONFIG);
-  assert.ok(r.includes('jupiter_organic_volume_rendah'));
-  assert.ok(r.includes('jupiter_organic_buyers_sedikit'));
+  assert.equal(j.numOrganicBuyers1h, 3); // tetap terbaca sebagai label
+  assert.deepEqual(jupiterGateReasons(j, CONFIG), []); // share/buyers tidak menolak
+  const lowScore = parseJupiterToken({ id: 'MintLow', organicScore: 24.9, liquidity: 20000, audit: {},
+    stats1h: { buyVolume: 10000, sellVolume: 10000, buyOrganicVolume: 9000,
+      sellOrganicVolume: 9000, numTraders: 500, numOrganicBuyers: 300 } });
+  assert.ok(jupiterGateReasons(lowScore, CONFIG).includes('jupiter_organic_rendah'));
   const noStats = parseJupiterToken({ id: 'MintD', organicScore: 40, liquidity: 20000, audit: {} });
   assert.equal(noStats.organicVolumeShare1hPct, null); // unmeasured
   assert.deepEqual(jupiterGateReasons(noStats, CONFIG), []);
@@ -323,7 +334,7 @@ t('hasil alert: mint berjalan masuk batch, basi ditutup jujur', () => {
   assert.equal(closeStaleOutcomes([a], CONFIG, NOW + 25 * 3600000), 1);
   assert.equal(a.outcome.status, 'selesai_24h');
   assert.equal(a.outcome.staleClose, true);
-  const old = normalizeState({ version: 'narasi-alert-1', alerts: [{ mint: 'MintOld', at: NOW }] }, CONFIG);
+  const old = normalizeState({ version: 'narasi-alert-2', alerts: [{ mint: 'MintOld', at: NOW }] }, CONFIG);
   assert.equal(old.alerts[0].outcome.status, 'tidak_terukur');
 });
 

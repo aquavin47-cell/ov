@@ -53,6 +53,8 @@ export function parseJupiterToken(row) {
 // Gerbang sampah Jupiter [Kita]. jup=null (tidak terindeks) = tolak
 // tercatat. Field kondisional absen = tidak terukur, dilabeli di
 // alert, tidak menolak sendiri (gerbang renounced tetap dari GMGN).
+// Organic volume share + organic buyers 1h hanya label [User
+// 22 Des 2026]: keduanya tidak menolak; organicScore tetap gerbang.
 export function jupiterGateReasons(jup, cfg) {
   const g = cfg.gate;
   if (!jup) return ['jupiter_tidak_terindeks'];
@@ -65,10 +67,6 @@ export function jupiterGateReasons(jup, cfg) {
   if (jup.topHoldersPct != null && jup.topHoldersPct > g.maxJupiterTopHoldersPct) r.push('jupiter_top_holders_besar');
   if (jup.devBalancePct != null && jup.devBalancePct > g.maxJupiterDevPct) r.push('jupiter_dev_besar');
   if (jup.liquidityUsd != null && jup.liquidityUsd < g.minJupiterLiquidityUsd) r.push('jupiter_likuiditas_rendah');
-  if (jup.organicVolumeShare1hPct != null
-    && jup.organicVolumeShare1hPct < g.minJupiterOrganicVolumeSharePct) r.push('jupiter_organic_volume_rendah');
-  if (jup.numOrganicBuyers1h != null
-    && jup.numOrganicBuyers1h < g.minJupiterOrganicBuyers1h) r.push('jupiter_organic_buyers_sedikit');
   return r;
 }
 

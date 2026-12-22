@@ -25,7 +25,7 @@ export function validateConfig(cfg) {
     ['gate', 'alertCooldownHoursPerMint'], ['gate', 'minOrganicScore'],
     ['gate', 'maxJupiterTopHoldersPct'], ['gate', 'maxJupiterDevPct'], ['gate', 'minJupiterLiquidityUsd'],
     ['gate', 'maxBotDegenPct'], ['gate', 'maxEntrapmentPct'], ['gate', 'maxRatTraderPct'],
-    ['gate', 'maxFreshWalletPct'], ['gate', 'maxCreatorCreatedCount'], ['gate', 'minJupiterOrganicVolumeSharePct'], ['gate', 'minJupiterOrganicBuyers1h'],
+    ['gate', 'maxFreshWalletPct'], ['gate', 'maxCreatorCreatedCount'],
     ['ops', 'heartbeatSec'], ['ops', 'httpTimeoutMs'], ['ops', 'maxStoredAlerts'],
     ['ops', 'maxEvaluatedKeys'], ['ops', 'miniappPort'],
   ];

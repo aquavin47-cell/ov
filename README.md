@@ -1,8 +1,8 @@
 # Alert Narasi
 
 Bot alert narasi token Solana, menggantikan volmoderat atas perintah
-user 22 Des 2026 (state `narasi-alert-1`, sampel alert bersih dari nol,
-sampel volmoderat berhenti). **ALERT SAJA**: tanpa entry, posisi,
+user 22 Des 2026 (state `narasi-alert-2`, sampel alert bersih dari nol,
+sampel definisi alert-1 berhenti saat alert masih 0). **ALERT SAJA**: tanpa entry, posisi,
 live, wallet, signing, atau swap. Bukan rekomendasi beli.
 Semua angka di `config.json`.
 
@@ -32,8 +32,10 @@ Semua angka di `config.json`.
   `audit.isSus` tolak, mint/freeze authority aktif tolak,
   `topHoldersPercentage` >40% tolak, `devBalancePercentage` >5%
   tolak, likuiditas Jupiter <$3.000 tolak, tidak terindeks Jupiter
-  skip. `isVerified=false` bukan tolak (token baru normal belum
-  verified), hanya label. Field audit kondisional yang absen =
+  skip. Organic volume share + organic buyers 1h **[User
+  22 Des 2026]** hanya label di alert, tidak menolak;
+  organicScore tetap gerbang. `isVerified=false` bukan tolak
+  (token baru normal belum verified), hanya label. Field audit kondisional yang absen =
   tidak terukur, bukan bersih. Request Jupiter gagal/429 = siklus
   tanpa alert, filter tidak dibuka diam-diam. Rate resmi: keyless
   0,5 req/detik, free key 1 req/detik (`x-api-key`, per organisasi).
@@ -42,7 +44,8 @@ Semua angka di `config.json`.
 
 - Discovery tiap 5 menit: GMGN trenches (new/near/completed,
   limit 60/section) + rank 1h/6h volume (limit 100/query),
-  dedupe per mint, prefilter umur/MC kasar.
+  dedupe per mint, prefilter umur/MC kasar, prioritas shortlist
+  volume absolut **[User 22 Des 2026]**, bukan rasio volume/MC.
 - Info+security maks 12 kandidat/siklus, rotasi identitas supaya
   ekor shortlist tidak kelaparan; cache 30 menit/mint.
 - Denominator funnel lengkap di Mini App/keterangan: discovery
@@ -87,4 +90,5 @@ pm2 save
 
 `.env` lama berisi `GMGN_API_KEY`; `JUPITER_API_KEY` opsional
 (tanpa key jalan keyless, key lama di .env otomatis dipakai). Sampel alert mulai bersih dari nol (state baru
-`narasi-alert-1`); state volmoderat dibuang otomatis.
+`narasi-alert-2`); state definisi lama dibuang otomatis,
+hanya cooldown GMGN dipertahankan. Scorecard bacaan tetap.

@@ -2,7 +2,7 @@
   "_keterangan": "Alert Narasi saja, TANPA entry/posisi. Aturan narasi [User 22 Des 2026]: hanya berita, tweet viral, tech benar-benar berguna, hewan viral; di luar itu skip. Semua ambang angka [Kita] dibekukan sebelum build. Klasifikasi dari metadata GMGN/link sosial saja: viral/kegunaan TIDAK terverifikasi bot, labelnya tampil di alert. Bukan rekomendasi beli. Filter sampah Jupiter Tokens v2 resmi ditambah atas permintaan user 22 Des 2026.",
   "discovery": {
     "_budget": "[Kita] maks 3 discovery + 24 info/security = 27 request/siklus 5 menit, pacing 2,0 detik = 54 detik pacing, burst maks 30/menit, maks 324/jam rata-rata 5,4/menit. Selama cooldown 429 nol request.",
-    "_keterangan": "[Kita] tiap 5 menit: 1x trenches (new/near/completed) + rank 1h volume + rank 6h volume, dedupe per mint. Info+security maks 12 kandidat/siklus rotasi identitas, cache 30 menit/mint.",
+    "_keterangan": "[Kita] tiap 5 menit: 1x trenches (new/near/completed) + rank 1h volume + rank 6h volume, dedupe per mint, prioritas shortlist volume absolut [User 22 Des 2026] bukan rasio volume/MC. Info+security maks 12 kandidat/siklus rotasi identitas, cache 30 menit/mint.",
     "cycleSec": 300,
     "gmgnPacingMs": 2000,
     "infoCacheMin": 30,
@@ -47,15 +47,13 @@
     "maxJupiterTopHoldersPct": 40,
     "maxJupiterDevPct": 5,
     "minJupiterLiquidityUsd": 3000,
-    "_gmgn_cluster_wash_bot": "[Kita] GMGN: is_wash_trading=true tolak (field trenches; absen=unmeasured), bot_degen_rate/top_bot_degen>50% tolak, top_entrapment>40% tolak (proxy cluster), top_rat>10% tolak, fresh_wallet_rate>30% tolak, creator_created_count>100 tolak (dev serial/wash proxy). Cluster resmi tidak ada fieldnya: proxy jumlah bundler+rat+creator wallets ditampilkan, bukan gerbang. Jupiter organic volume share 1h<5% tolak bila terukur.",
+    "_gmgn_cluster_wash_bot": "[Kita] GMGN: is_wash_trading=true tolak (field trenches; absen=unmeasured), bot_degen_rate/top_bot_degen>50% tolak, top_entrapment>40% tolak (proxy cluster), top_rat>10% tolak, fresh_wallet_rate>30% tolak, creator_created_count>100 tolak (dev serial/wash proxy). Cluster resmi tidak ada fieldnya: proxy jumlah bundler+rat+creator wallets ditampilkan, bukan gerbang.",
     "maxBotDegenPct": 50,
     "maxEntrapmentPct": 40,
     "maxRatTraderPct": 10,
     "maxFreshWalletPct": 30,
     "maxCreatorCreatedCount": 100,
-    "minJupiterOrganicVolumeSharePct": 5,
-    "_organic": "[Kita] Organic trade dari Jupiter stats1h: organicScore>=25, organic volume share>=5%, numOrganicBuyers1h>=10 bila terukur. GMGN tidak punya field organic di respons info/stat tersimpan: dilabeli tidak terukur, tidak dikarang dari volume GMGN.",
-    "minJupiterOrganicBuyers1h": 10
+    "_organic": "[User 22 Des 2026] Organic trade dari Jupiter stats1h: organicScore>=25 tetap gerbang; organic volume share dan numOrganicBuyers1h hanya label di alert, tidak menolak. GMGN tidak punya field organic di respons info/stat tersimpan: dilabeli tidak terukur, tidak dikarang dari volume GMGN."
   },
   "ops": {
     "heartbeatSec": 60,

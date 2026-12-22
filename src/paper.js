@@ -1,7 +1,10 @@
 // State alert narasi. Alert saja: tidak ada posisi, saldo, entry.
-// State baru narasi-alert-1 menggantikan volmoderat atas perintah
-// user 22 Des 2026; state lama dibuang otomatis, sampel alert bersih.
-export const STATE_VERSION = 'narasi-alert-1';
+// State narasi-alert-2: definisi berubah 22 Des 2026 atas pilihan
+// user (organic share/buyers Jupiter jadi label, prioritas discovery
+// volume absolut) saat alert masih 0. Sampel lama dibuang otomatis
+// dan mulai bersih; hanya cooldown GMGN yang dipertahankan supaya
+// restart tidak request di tengah ban. Scorecard bacaan tetap.
+export const STATE_VERSION = 'narasi-alert-2';
 export function freshState(cfg) {
   return {
     version: STATE_VERSION,
@@ -26,7 +29,13 @@ export function freshState(cfg) {
   };
 }
 export function normalizeState(raw, cfg) {
-  if (!raw || raw.version !== STATE_VERSION) return freshState(cfg);
+  if (!raw || raw.version !== STATE_VERSION) {
+    const fresh = freshState(cfg);
+    fresh.gmgnCooldownUntil = Number(raw?.gmgnCooldownUntil) || 0;
+    fresh.gmgnCooldownReason = typeof raw?.gmgnCooldownReason === 'string'
+      ? raw.gmgnCooldownReason : null;
+    return fresh;
+  }
   const s = freshState(cfg);
   s.startedAt = Number(raw.startedAt) || s.startedAt;
   for (const k of Object.keys(s.counters)) {

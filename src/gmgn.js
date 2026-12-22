@@ -277,7 +277,9 @@ export async function fetchDiscovery(cfg, now = Date.now(), opts = {}) {
   meta.unique = byMint.size;
   // Prefilter kasar [Kita] sebelum bakar info/security: umur dan MC
   // discovery di dalam band gerbang (dilebarkan sedikit untuk gerak
-  // harga), sisanya diputuskan token info. Prioritas volume/MC.
+  // harga), sisanya diputuskan token info. Prioritas volume absolut
+  // [User 22 Des 2026], bukan rasio volume/MC yang mengantrekan token
+  // MC kecil bervolume wash di depan kandidat trending beneran.
   const g = cfg.gate;
   const candidates = [...byMint.values()].filter(c => {
     if (c.createdAt != null) {
@@ -287,8 +289,9 @@ export async function fetchDiscovery(cfg, now = Date.now(), opts = {}) {
     if (c.marketCapUsd != null
       && (c.marketCapUsd < g.minMarketCapUsd * 0.7 || c.marketCapUsd > g.maxMarketCapUsd * 1.3)) return false;
     return true;
-  }).sort((a, b) => ((b.intervalVolumeUsd || 0) / Math.max(1, b.marketCapUsd || 1))
-    - ((a.intervalVolumeUsd || 0) / Math.max(1, a.marketCapUsd || 1)));
+  }).sort((a, b) => (b.intervalVolumeUsd || 0) - (a.intervalVolumeUsd || 0)
+    || (b.liquidityUsd || 0) - (a.liquidityUsd || 0)
+    || a.mint.localeCompare(b.mint));
   return { candidates, meta };
 }
 // Info + security satu mint. Berhenti di 429: error sistemik tidak
