@@ -410,9 +410,23 @@ t('hasil alert: mint berjalan masuk batch, basi ditutup jujur', () => {
   updateOutcome(b, 70000, CONFIG, NOW + 300000);
   assert.deepEqual(openOutcomeMints([a, b], CONFIG, NOW + 600000), ['MintOpen']);
   assert.deepEqual(openOutcomeMints([a], CONFIG, NOW + 600000, new Set(['MintOpen'])), []);
+  // Belum pernah dicek (checks 0) lewat horizon = tidak terukur,
+  // bukan selesai 0% yang menggelembungkan expectancy.
   assert.equal(closeStaleOutcomes([a], CONFIG, NOW + 25 * 3600000), 1);
-  assert.equal(a.outcome.status, 'selesai_24h');
-  assert.equal(a.outcome.staleClose, true);
+  assert.equal(a.outcome.status, 'tidak_terukur');
+  const c = { mint: 'MintStale', at: NOW, outcome: newOutcome(50000, NOW) };
+  updateOutcome(c, 51000, CONFIG, NOW + 300000);
+  assert.equal(closeStaleOutcomes([c], CONFIG, NOW + 25 * 3600000), 1);
+  assert.equal(c.outcome.status, 'selesai_24h');
+  assert.equal(c.outcome.staleClose, true);
+  // Rotasi batch: yang paling lama tidak dicek duluan, supaya
+  // alert terbaru tidak kelaparan saat alert berjalan >96.
+  const many = Array.from({ length: 120 }, (_, i) => ({
+    mint: 'Mint' + i, at: NOW, outcome: newOutcome(50000, NOW) }));
+  for (let i = 0; i < 96; i++) updateOutcome(many[i], 50000, CONFIG, NOW + 120000);
+  const batch = openOutcomeMints(many, CONFIG, NOW + 240000).slice(0, 96);
+  assert.ok(batch.includes('Mint119')); // terbaru yang belum dicek masuk
+  assert.ok(!batch.includes('Mint95')); // baru dicek gantian ke belakang
   const old = normalizeState({ version: 'early-signal-paper-3', alerts: [{ mint: 'MintOld', at: NOW }], gmgnCooldownUntil: NOW + 600000 }, CONFIG);
   assert.equal(old.version, 'early-signal-paper-4');
   assert.equal(old.alerts.length, 0); // sampel lama dibuang total

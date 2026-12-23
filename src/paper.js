@@ -175,7 +175,8 @@ export function bandStats(state, cfg) {
     if (!b) continue;
     b.alerts += 1;
     const o = a.outcome;
-    if (!o || o.status === 'tidak_terukur') b.alertTidakTerukur += 1;
+    if (!o || o.status === 'tidak_terukur'
+      || (o.status === 'selesai_24h' && !o.checks)) b.alertTidakTerukur += 1;
     else if (o.status === 'berjalan') b.alertBerjalan += 1;
     else if (o.status === 'tp_dulu') { b.alertTp += 1; b._alertRets.push(cfg.ops.outcomeTpPct); }
     else if (o.status === 'sl_dulu') { b.alertSl += 1; b._alertRets.push(cfg.ops.outcomeSlPct); }

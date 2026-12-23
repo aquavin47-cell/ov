@@ -23,14 +23,22 @@ export function isOpenOutcome(alert, cfg, now) {
 
 // Mint alert yang hasil-nya masih berjalan, untuk dimasukkan ke
 // request batch Jupiter siklus ini (tanpa request tambahan).
+// Urut yang paling lama tidak dicek duluan (lastAt tertua; belum
+// pernah dicek = waktu alert), supaya cap batch 100 mint tidak
+// membuat alert terbaru kelaparan permanen saat alert berjalan
+// >96 — yang baru dicek lastAt-nya maju dan gantian ke belakang
+// siklus berikutnya.
 export function openOutcomeMints(alerts, cfg, now, exclude = new Set()) {
-  const mints = [];
+  const seen = new Set();
+  const open = [];
   for (const a of alerts) {
-    if (isOpenOutcome(a, cfg, now) && !exclude.has(a.mint) && !mints.includes(a.mint)) {
-      mints.push(a.mint);
+    if (isOpenOutcome(a, cfg, now) && !exclude.has(a.mint) && !seen.has(a.mint)) {
+      seen.add(a.mint);
+      open.push({ mint: a.mint, lastAt: a.outcome.lastAt ?? a.at ?? 0 });
     }
   }
-  return mints;
+  open.sort((x, y) => x.lastAt - y.lastAt);
+  return open.map(x => x.mint);
 }
 
 // Satu snapshot MC Jupiter. Mengembalikan status sesudah update.
@@ -62,6 +70,16 @@ export function closeStaleOutcomes(alerts, cfg, now) {
     const o = a?.outcome;
     if (o?.status === 'berjalan'
       && now - a.at >= cfg.ops.outcomeHorizonHours * 3_600_000) {
+      // Belum pernah dapat snapshot tindak lanjut (checks 0):
+      // finalPct 0% itu bukan hasil, itu tidak terukur. Jangan
+      // dihitung resolved 0% — menggelembungkan expectancy band.
+      if (!o.checks) {
+        o.status = 'tidak_terukur';
+        o.reason = 'tidak pernah dapat snapshot MC tindak lanjut dalam 24 jam';
+        o.resolvedAt = now;
+        closed += 1;
+        continue;
+      }
       o.status = 'selesai_24h';
       o.resolvedAt = now;
       o.staleClose = o.lastAt != null && now - o.lastAt > 30 * 60_000;
@@ -78,7 +96,10 @@ export function outcomeStats(alerts, cfg) {
   const resolvedPcts = [];
   for (const a of alerts) {
     const o = a?.outcome;
-    if (!o || o.status === 'tidak_terukur') { s.tidakTerukur += 1; continue; }
+    // Selesai basi tanpa satu pun snapshot (checks 0, termasuk
+    // yang tercatat sebelum patch ini) = tidak terukur, bukan 0%.
+    if (!o || o.status === 'tidak_terukur'
+      || (o.status === 'selesai_24h' && !o.checks)) { s.tidakTerukur += 1; continue; }
     if (o.status === 'berjalan') { s.berjalan += 1; continue; }
     if (o.staleClose) s.staleClose += 1;
     if (o.status === 'tp_dulu') { s.tp += 1; resolvedPcts.push(cfg.ops.outcomeTpPct); }
