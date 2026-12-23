@@ -3,7 +3,7 @@
 Bot early token Solana gaya format Degen Hunter dengan agent
 GMGN deterministik (aturan tetap, bukan LLM tiap siklus) dan
 paper entry, atas perintah user 22 Des 2026. State baru
-`early-signal-paper-4`, sampel bersih dari nol; sampel paper-3
+`early-signal-paper-5`, sampel bersih dari nol; sampel paper-4
 dibuang dan tidak dicampur, hanya cooldown GMGN dipertahankan. **PAPER dipaksa, BELUM SIAP LIVE**: tanpa live,
 wallet, signing, atau swap transaction. Bukan rekomendasi beli.
 Skor dan semua ambang **[Kita]**, bukan skor proprietary atau
@@ -61,14 +61,19 @@ label smart money Degen Hunter.
 - Entry hanya bila quote Jupiter SOL→token dan sell-probe
   token→SOL berhasil, dan hasil sell-probe kotor ≥70% size.
   Fill entry = `outAmount` quote; exit = quote token→SOL.
-- Posisi dimonitor tiap siklus 2 menit, termasuk saat GMGN
-  cooldown. **TP +30% / SL −20% / time-stop 24 jam** dari
-  return bersih quote exit. Harga gap dicatat apa adanya.
+- Posisi dimonitor **tiap 15 detik** lewat quote exit Jupiter
+  maks 3 posisi, terpisah dari discovery 2 menit dan tanpa GMGN
+  tambahan, termasuk saat GMGN cooldown dan saat siklus
+  discovery masih jalan. **TP +30% / SL −20% / time-stop 24 jam**
+  dari return bersih quote exit. Harga gap dicatat apa adanya;
+  cek 15 detik mengurangi gap antar-cek, bukan real-time detik.
 - Biaya model **1% per sisi** (2% round-trip) di luar fee
   pool/slippage yang sudah termasuk di quote.
 - Quote entry gagal = antre retry. Quote exit gagal = posisi
-  tetap terbuka pending retry, umur quote/staleness tampil di
-  Mini App. Harga/PnL tidak dikarang. Denominator discovery/
+  tetap terbuka pending retry dengan backoff per posisi
+  15/30/60/120/240 detik; 429 Jupiter = cooldown bersama, nol
+  request selama cooldown. Umur quote tampil di Mini App, basi
+  bila >45 detik (3 cek terlewat). Harga/PnL tidak dikarang. Denominator discovery/
   dievaluasi unik dihitung persisten sepanjang sampel, terpisah
   dari jumlah evaluasi berulang.
 - Hasil alert tetap diukur terpisah dari PnL paper: MC Jupiter
@@ -97,9 +102,16 @@ memilih teks, feedback sukses/gagal jelas. Read-only, tanpa
 tombol live.
 
 Kuota GMGN: maks 3 discovery + 8 info/security = **11 request/
-siklus 2 menit**, pacing 2,0 detik, maks 330/jam. Jupiter:
-1 request batch Tokens/siklus (30/jam) + quote paper berurutan
-maks 3 exit/siklus dan 2 percobaan entry/siklus (4 quote).
+siklus 2 menit**, pacing 2,0 detik, maks 330/jam, tidak berubah.
+Jupiter: monitor exit maks 3 quote/15 detik = **12/menit
+(720/jam)** bila 3 posisi terus; discovery 1 batch Tokens +
+maks 2 percobaan entry (4 quote) per 2 menit = **2,5/menit
+(150/jam)**. Total maks **14,5/menit (870/jam)** rata-rata,
+di bawah limit resmi keyless 30/menit dan free key 60/menit
+per organisasi (bot lain yang berbagi key/IP ikut menghitung).
+Semua quote satu antrean berurutan, pacing antar-start keyless
+2,05 detik / free key 1,05 detik, jadi monitor dan entry tidak
+burst bersamaan.
 `RATE_LIMIT_BANNED` GMGN tidak pernah di-retry: reset resmi
 dihormati, tanpa reset cooldown minimum 10 menit, cooldown
 persisten, nol request selama cooldown. Jupiter 429 juga
@@ -116,4 +128,4 @@ pm2 stop narasi && cd ~/obicle-paper && git pull && npm test && pm2 restart nara
 
 `.env` lama berisi `GMGN_API_KEY`; `JUPITER_API_KEY` untuk
 quote paper dan Tokens v2. Sampel mulai bersih dari nol
-(state `early-signal-paper-4`).
+(state `early-signal-paper-5`).

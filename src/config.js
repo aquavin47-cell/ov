@@ -35,6 +35,7 @@ export function validateConfig(cfg) {
     ['paper', 'feePctPerSide'], ['paper', 'slippageBps'], ['paper', 'minSellProbeReturnPct'],
     ['paper', 'maxQueue'], ['paper', 'queueExpiryMin'], ['paper', 'queueMaxAttempts'],
     ['paper', 'queueRetrySec'], ['paper', 'maxEntryAttemptsPerCycle'],
+    ['paper', 'monitorSec'], ['paper', 'quoteStaleSec'],
   ];
   for (const [sec, key] of need) {
     if (!cfg?.[sec] || !Number.isFinite(Number(cfg[sec][key]))) throw new Error(`config.json: ${sec}.${key} wajib angka`);
@@ -61,6 +62,10 @@ export function validateConfig(cfg) {
   if (pp.sizeSol * pp.maxPositions > pp.capitalSol) throw new Error('config.json: paper size x maks posisi melebihi modal');
   if (!(pp.tpPct > 0 && pp.slPct < 0 && pp.timeStopHours > 0)) throw new Error('config.json: paper TP/SL/time-stop tidak sah');
   if (!(pp.feePctPerSide >= 0 && pp.feePctPerSide < 10)) throw new Error('config.json: paper feePctPerSide wajib 0-<10');
+  if (!(pp.monitorSec >= 5 && pp.monitorSec <= 60
+    && pp.quoteStaleSec >= pp.monitorSec * 2)) {
+    throw new Error('config.json: paper monitorSec/quoteStaleSec tidak sah');
+  }
   if (!(pp.maxQueue >= 1 && pp.queueExpiryMin > 0 && pp.queueMaxAttempts >= 1
     && pp.queueRetrySec >= 0 && pp.maxEntryAttemptsPerCycle >= 1)) {
     throw new Error('config.json: paper antrean tidak sah');

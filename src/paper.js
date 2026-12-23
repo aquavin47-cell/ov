@@ -1,13 +1,15 @@
 // State Early Signal Alpha Feed + PAPER entry [User 22 Des 2026].
 // PAPER dipaksa: quote Jupiter saja, tanpa live/wallet/signing/
-// swap transaction. State early-signal-paper-4: agent GMGN
+// swap transaction. State early-signal-paper-5: agent GMGN
 // deterministik (bukan LLM) di atas gate sampah keras paper-3
 // bundler>20%/dev>5%/bot_degen>50% (absen=tolak). Discovery
 // volume naik/token muda, alert >=45, paper hanya >=60 plus
-// konfirmasi hidup dan sell-probe. Sampel paper-3 dibuang dan
+// konfirmasi hidup dan sell-probe. Monitor TP/SL quote exit
+// tiap 15 detik terpisah dari discovery 2 menit [User 23 Des
+// 2026]. Sampel paper-4 dibuang dan
 // tidak dicampur, hanya cooldown GMGN dipertahankan.
 import { scoreBand } from './agent.js';
-export const STATE_VERSION = 'early-signal-paper-4';
+export const STATE_VERSION = 'early-signal-paper-5';
 export function freshState(cfg) {
   return {
     version: STATE_VERSION,
@@ -20,7 +22,7 @@ export function freshState(cfg) {
       jupiterChecked: 0, jupiterFailed: 0, jupiterNotFound: 0,
       capSkipped: 0, rejects: {}, paperOpened: 0, paperClosed: 0,
       paperSkippedCap: 0, paperSkippedOpen: 0, paperEntryFailed: 0,
-      paperExitQuoteFailed: 0, paperQueued: 0, paperQueueExpired: 0,
+      paperExitQuoteFailed: 0, paperMonitorRuns: 0, paperQueued: 0, paperQueueExpired: 0,
       paperQueueDropped: 0, agentSkips: 0, agentAlerts: 0,
       agentPaperSignals: 0, paperSkippedScore: 0,
       paperSkippedConfirmation: 0,
@@ -38,7 +40,7 @@ export function freshState(cfg) {
       discoveryRequests: 0, infoRequests: 0, securityRequests: 0,
       jupiterRequests: 0, jupiterKeyPresent: false, jupiterCooldownSec: 0,
       rateLimited: 0, cooldownSec: 0, cooldownReason: null,
-      lastCycleAt: null, lastError: null, lastNotice: null,
+      lastCycleAt: null, lastMonitorAt: null, lastError: null, lastNotice: null,
     },
     gmgnCooldownUntil: 0, gmgnCooldownReason: null,
   };
@@ -312,6 +314,7 @@ export function openPaperPosition(state, alert, entryQuote, probeQuote, cfg, now
     lastProceedsSol: probeProceedsSol,
     lastNetProceedsSol: probeProceedsSol * (1 - cfg.paper.feePctPerSide / 100),
     lastReturnPct: null, lastQuoteAt: now, exitQuoteFailures: 0,
+    nextExitQuoteAt: null, lastQuoteErrorAt: null,
   };
   pos.lastReturnPct = (pos.lastNetProceedsSol / totalCostSol - 1) * 100;
   state.paper.cashSol -= totalCostSol;
@@ -331,6 +334,8 @@ export function markPaperPosition(state, pos, exitQuote, cfg, now) {
   pos.lastNetProceedsSol = netProceedsSol;
   pos.lastReturnPct = returnPct;
   pos.lastQuoteAt = now;
+  pos.exitQuoteFailures = 0;
+  pos.nextExitQuoteAt = null;
   let reason = null;
   if (returnPct >= cfg.paper.tpPct) reason = 'tp';
   else if (returnPct <= cfg.paper.slPct) reason = 'sl';
@@ -363,7 +368,7 @@ export function paperStats(state, cfg, now = Date.now()) {
       : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2) : null;
   const without3 = rets.length > 3
     ? [...rets].sort((a, b) => b - a).slice(3) : [];
-  const staleAfterSec = cfg.discovery.cycleSec * 2;
+  const staleAfterSec = cfg.paper.quoteStaleSec ?? cfg.paper.monitorSec * 3;
   const quoteAgesSec = positions.map(x => x.lastQuoteAt
     ? Math.max(0, Math.round((now - x.lastQuoteAt) / 1000)) : null);
   return {
@@ -372,6 +377,7 @@ export function paperStats(state, cfg, now = Date.now()) {
     oldestQuoteAgeSec: quoteAgesSec.length
       ? Math.max(...quoteAgesSec.map(a => a ?? Number.MAX_SAFE_INTEGER)) : null,
     queueCount: state.paper.queue.length,
+    monitorSec: cfg.paper.monitorSec, quoteStaleSec: staleAfterSec,
     equitySol, openValueSol, realizedPnlSol, unrealizedPnlSol,
     totalPnlSol: equitySol - cfg.paper.capitalSol,
     pnlTodaySol: closedToday.reduce((a, o) => a + (Number(o.pnlSol) || 0), 0),

@@ -6,7 +6,7 @@ import { parseDiscoveryRow, discoveryPriority, fetchDiscovery, fetchInfoSecurity
 import { agentDecision, liveConfirmation, scoreBand } from '../src/agent.js';
 import { freshState, normalizeState, resetState, openPaperPosition, markPaperPosition, paperStats, paperEntryCheck, rememberMint, enqueuePaper, prunePaperQueue, recordDecision, bandStats } from '../src/paper.js';
 import { summaryText, publicState, MINIAPP_PAGE, alertLine } from '../src/miniapp.js';
-import { rotate, isMainEntry, tryPaperEntry, monitorPaper, processPaperQueue, runCycle } from '../src/index.js';
+import { rotate, isMainEntry, tryPaperEntry, monitorPaper, runPositionMonitor, _resetMonitorForTest, processPaperQueue, runCycle } from '../src/index.js';
 import { parseJupiterToken, jupiterGateReasons, fetchJupiterTokens, fetchJupiterQuote, parseJupiterQuote, SOL_MINT, _resetJupiterForTest } from '../src/jupiter.js';
 import { newOutcome, openOutcomeMints, updateOutcome, closeStaleOutcomes, outcomeStats } from '../src/outcome.js';
 
@@ -110,10 +110,10 @@ t('parse baris discovery trenches/rank', () => {
   assert.equal(c.sources[0], 'trenches/new_creation');
   assert.equal(parseDiscoveryRow({}, 'x'), null);
 });
-t('state paper-3 dibuang ke early-signal-paper-4, reset pertahankan cooldown', () => {
-  const s = normalizeState({ version: 'early-signal-paper-3', counters: { cycles: 99, alerts: 0 },
+t('state paper-4 dibuang ke early-signal-paper-5, reset pertahankan cooldown', () => {
+  const s = normalizeState({ version: 'early-signal-paper-4', counters: { cycles: 99, alerts: 0 },
     alerts: [], gmgnCooldownUntil: NOW + 600_000, gmgnCooldownReason: 'RATE_LIMIT_BANNED' }, CONFIG);
-  assert.equal(s.version, 'early-signal-paper-4');
+  assert.equal(s.version, 'early-signal-paper-5');
   assert.equal(s.counters.cycles, 0);
   assert.deepEqual(s.decisions, []);
   assert.equal(s.paper.cashSol, CONFIG.paper.capitalSol);
@@ -167,6 +167,7 @@ t('miniapp PAPER sub menu Utama/Alert/Orders + fallback salin HTTP', () => {
   assert.match(sum, /PnL total:.*realisasi hari ini:/);
   assert.match(sum, /WR:.*expectancy:/);
   assert.match(sum, /Alert:.*dievaluasi unik:.*evaluasi.*siklus:/);
+  assert.match(sum, /monitor TP\/SL 15dtk/);
   assert.doesNotMatch(sum, /Definisi|Denominator|Tolak terbanyak|Bukan rekomendasi/);
   assert.ok(sum.split('\n').length <= 10);
   assert.match(sum, /Band: 45-59 alert 0 paperTertutup 0/);
@@ -427,8 +428,8 @@ t('hasil alert: mint berjalan masuk batch, basi ditutup jujur', () => {
   const batch = openOutcomeMints(many, CONFIG, NOW + 240000).slice(0, 96);
   assert.ok(batch.includes('Mint119')); // terbaru yang belum dicek masuk
   assert.ok(!batch.includes('Mint95')); // baru dicek gantian ke belakang
-  const old = normalizeState({ version: 'early-signal-paper-3', alerts: [{ mint: 'MintOld', at: NOW }], gmgnCooldownUntil: NOW + 600000 }, CONFIG);
-  assert.equal(old.version, 'early-signal-paper-4');
+  const old = normalizeState({ version: 'early-signal-paper-4', alerts: [{ mint: 'MintOld', at: NOW }], gmgnCooldownUntil: NOW + 600000 }, CONFIG);
+  assert.equal(old.version, 'early-signal-paper-5');
   assert.equal(old.alerts.length, 0); // sampel lama dibuang total
 });
 
@@ -495,8 +496,9 @@ await ta('jupiter quote format resmi + entry/monitor paper via quote', async () 
   assert.equal(s.paper.positions.length, 1);
   assert.match(urls[0], /swap\/v1\/quote/);
   assert.match(urls[0], /amount=50000000/);
-  const closed = await monitorPaper(s, CONFIG, { env: {}, fetchImpl }, NOW + 120000);
-  assert.equal(closed, 1);
+  _resetMonitorForTest();
+  const closed = await monitorPaper(s, CONFIG, { env: {}, fetchImpl }, NOW + 15000);
+  assert.equal(closed.closed, 1);
   assert.equal(s.paper.orders[0].closeReason, 'tp');
   // quote gagal: tidak entry, tidak dikarang
   const fail = await tryPaperEntry(s, { mint: 'MintFail', symbol: 'F', score: { total: 70 }, metrics: { buyVolume5mUsd: 1000, sellVolume5mUsd: 800, volume5mUsd: 1800, swaps5m: 20, liquidityUsd: 10000 } },
@@ -514,11 +516,73 @@ t('denominator unik persisten + staleness quote posisi', () => {
   const alert = { mint: 'MintStale', symbol: 'STALE', score: { total: 60 }, metrics: {} };
   const opened = openPaperPosition(s, alert, { outAmount: '1000' },
     { outAmount: '49000000' }, CONFIG, NOW);
-  const ps = paperStats(s, CONFIG, NOW + (CONFIG.discovery.cycleSec * 2 + 60) * 1000);
+  assert.equal(CONFIG.paper.monitorSec, 15);
+  assert.equal(paperStats(s, CONFIG, NOW + 44000).stalePositionCount, 0);
+  const ps = paperStats(s, CONFIG, NOW + (CONFIG.paper.quoteStaleSec + 1) * 1000);
   assert.equal(ps.stalePositionCount, 1);
-  assert.ok(ps.oldestQuoteAgeSec > CONFIG.discovery.cycleSec * 2);
-  const pub = publicState(s, CONFIG, NOW + (CONFIG.discovery.cycleSec * 2 + 60) * 1000);
+  assert.ok(ps.oldestQuoteAgeSec > CONFIG.paper.quoteStaleSec);
+  const pub = publicState(s, CONFIG, NOW + (CONFIG.paper.quoteStaleSec + 1) * 1000);
   assert.equal(pub.positions[0].quoteStale, true);
+});
+await ta('monitor TP/SL 15 detik: throttle, single-flight, backoff, 429 cooldown', async () => {
+  _resetJupiterForTest(); _resetMonitorForTest();
+  const s = freshState(CONFIG);
+  const mk = (mint) => ({ mint, symbol: mint, score: { total: 70 }, metrics: {} });
+  openPaperPosition(s, mk('MintMon1'), { outAmount: '1000' },
+    { outAmount: '49000000' }, CONFIG, NOW);
+  openPaperPosition(s, mk('MintMon2'), { outAmount: '1000' },
+    { outAmount: '49000000' }, CONFIG, NOW);
+  let calls = 0;
+  const failFetch = async () => { calls += 1; return jsonRes({ error: 'no route' }, 400); };
+  // Cek pertama: 2 posisi, quote gagal, posisi tetap terbuka,
+  // backoff retry 15 detik, PnL tidak dikarang.
+  const r1 = await runPositionMonitor(s, CONFIG,
+    { env: {}, fetchImpl: failFetch, now: NOW + 15000, noSave: true });
+  assert.equal(r1.closed, 0); assert.equal(calls, 2);
+  assert.equal(s.paper.positions.length, 2);
+  assert.equal(s.paper.orders.length, 0);
+  assert.equal(s.counters.paperMonitorRuns, 1);
+  assert.equal(s.paper.positions[0].nextExitQuoteAt, NOW + 30000);
+  // 5 detik kemudian: throttle, nol request tambahan.
+  const r2 = await runPositionMonitor(s, CONFIG,
+    { env: {}, fetchImpl: failFetch, now: NOW + 20000, noSave: true });
+  assert.equal(r2.skipped, 'throttle_monitor'); assert.equal(calls, 2);
+  // Single-flight: dua monitor bersamaan hanya satu yang quote.
+  _resetMonitorForTest();
+  let release;
+  const slowFetch = () => new Promise(res => {
+    release = () => res(jsonRes({ inputMint: 'x', outputMint: SOL_MINT,
+      inAmount: '1000', outAmount: '49000000' }));
+  });
+  for (const pos of s.paper.positions) pos.nextExitQuoteAt = null;
+  const p1 = monitorPaper(s, CONFIG, { env: {}, fetchImpl: slowFetch }, NOW + 60000);
+  const p2 = monitorPaper(s, CONFIG, { env: {}, fetchImpl: slowFetch }, NOW + 60000);
+  assert.equal((await p2).skipped, 'monitor_masih_jalan');
+  release();
+  // posisi kedua quote berikutnya memakai slowFetch lagi
+  await new Promise(r => setTimeout(r, 10));
+  release();
+  assert.equal((await p1).closed, 0);
+  assert.equal(s.paper.positions[0].exitQuoteFailures, 0); // sukses reset backoff
+  // 429: cooldown bersama, posisi berikutnya tidak dicoba,
+  // kegagalan tidak dihitung per posisi selama cooldown.
+  _resetJupiterForTest(); _resetMonitorForTest();
+  let calls429 = 0;
+  const fetch429 = async () => { calls429 += 1;
+    return { ok: false, status: 429, headers: { get: () => null },
+      json: async () => ({ error: 'rate limited' }) }; };
+  const r429 = await runPositionMonitor(s, CONFIG,
+    { env: {}, fetchImpl: fetch429, now: NOW + 120000, noSave: true });
+  assert.equal(calls429, 1); // berhenti di posisi pertama
+  assert.equal(s.paper.positions.length, 2);
+  const failedBefore = s.counters.paperExitQuoteFailed;
+  _resetMonitorForTest();
+  const rCool = await runPositionMonitor(s, CONFIG,
+    { env: {}, fetchImpl: fetch429, now: NOW + 135000, noSave: true });
+  assert.equal(calls429, 1); // nol request selama cooldown
+  assert.equal(s.counters.paperExitQuoteFailed, failedBefore);
+  assert.match(s.feed.lastNotice, /jeda/);
+  _resetJupiterForTest(); _resetMonitorForTest();
 });
 await ta('antrean paper prioritas skor + retry quote gagal + kedaluwarsa', async () => {
   _resetJupiterForTest();

@@ -1,5 +1,5 @@
 {
-  "_keterangan": "Early Signal Agent GMGN deterministik + PAPER definisi paper-4 [User 22 Des 2026]. Bukan LLM tiap siklus. PAPER dipaksa: tanpa live/wallet/signing/swap transaction. Skor/ambang [Kita], bukan skor proprietary Degen Hunter. Bukan rekomendasi beli.",
+  "_keterangan": "Early Signal Agent GMGN deterministik + PAPER definisi paper-5 [User 23 Des 2026: cek TP/SL tiap 15 detik, sampel baru]. Bukan LLM tiap siklus. PAPER dipaksa: tanpa live/wallet/signing/swap transaction. Skor/ambang [Kita], bukan skor proprietary Degen Hunter. Bukan rekomendasi beli.",
   "discovery": {
     "_budget": "[Kita] maks 3 discovery + 8 info/security = 11 request/siklus 2 menit, pacing 2,0 detik = 22 detik pacing, burst maks 30/menit, maks 330/jam rata-rata 5,5/menit. Selama cooldown 429 nol request.",
     "_keterangan": "[Kita] tiap 2 menit: 1x trenches (new/near/completed) + rank 5m volume + rank 1h volume, dedupe per mint. Prioritas shortlist agent: pace volume 5m terhadap 1h, umur muda, turnover volume/MC, likuiditas, overlap sumber; bukan volume absolut terbesar. Info+security maks 4 kandidat/siklus rotasi identitas, cache 5 menit/mint.",
@@ -69,7 +69,7 @@
     "maxStoredDecisions": 300
   },
   "paper": {
-    "_keterangan": "[Kita] Agent deterministik: alert skor>=45; paper hanya skor>=60 plus konfirmasi hidup (buy+sell 5m >0, vol5m>=500, swaps5m>=10, likuiditas>=5000) dan sell-probe Jupiter. Skor 45-59 alert saja. Modal 1 SOL, size 0,05 SOL, maks 3 posisi, satu posisi/mint. Entry quote+sell-probe >=70% size. TP +30% SL -20% time-stop 24 jam return bersih, biaya model 1%/sisi.",
+    "_keterangan": "[Kita] Agent deterministik: alert skor>=45; paper hanya skor>=60 plus konfirmasi hidup (buy+sell 5m >0, vol5m>=500, swaps5m>=10, likuiditas>=5000) dan sell-probe Jupiter. Skor 45-59 alert saja. Modal 1 SOL, size 0,05 SOL, maks 3 posisi, satu posisi/mint. Entry quote+sell-probe >=70% size. TP +30% SL -20% time-stop 24 jam return bersih dicek quote exit tiap 15 detik (monitor terpisah, discovery tetap 2 menit), biaya model 1%/sisi. Quote basi bila >45 detik.",
     "capitalSol": 1,
     "sizeSol": 0.05,
     "maxPositions": 3,
@@ -79,12 +79,14 @@
     "feePctPerSide": 1,
     "slippageBps": 300,
     "minSellProbeReturnPct": 70,
-    "_budget": "[Kita] Quote Jupiter: maks 3 exit/siklus + maks 2 percobaan entry/siklus (masing-masing entry+sell-probe=2 quote) berurutan; ditambah 1 batch Tokens/siklus. Total maks 8 request Jupiter/siklus 2 menit. 429=cooldown, nol request selama cooldown.",
+    "_budget": "[Kita] Monitor TP/SL terpisah dari discovery: quote exit maks 3 posisi tiap 15 detik = maks 12/menit (720/jam) bila 3 posisi terus, tanpa GMGN tambahan. Discovery 2 menit: 1 batch Tokens + maks 2 percobaan entry (4 quote) = maks 5/2 menit (2,5/menit, 150/jam). Total Jupiter maks 14,5/menit (870/jam) rata-rata; limit resmi keyless 30/menit, free key 60/menit per organisasi. Quote berurutan satu antrean pacing antar-start keyless 2,05dtk/key 1,05dtk. 429=cooldown bersama, nol request Jupiter selama cooldown, posisi pending tanpa PnL karangan. Quote exit gagal berulang backoff per posisi 15/30/60/120/240dtk.",
     "maxQueue": 20,
     "queueExpiryMin": 30,
     "queueMaxAttempts": 5,
     "queueRetrySec": 120,
     "maxEntryAttemptsPerCycle": 2,
+    "monitorSec": 15,
+    "quoteStaleSec": 45,
     "_antrean": "[Kita] Hanya sinyal paper skor>=60+konfirmasi hidup yang antre. Kena cap/cash/quote gagal tetap antre prioritas skor tertinggi lalu tertua, maks 20, kedaluwarsa 30 menit, maks 5 percobaan entry, retry tiap >=120 detik, maks 2 percobaan entry/siklus.",
     "minScore": 60,
     "confirmMinVolume5mUsd": 500,

@@ -62,7 +62,7 @@ export function summaryText(state, cfg, ts = Date.now()) {
     `Balance/equity: ${fmt(ps.equitySol, 4)} SOL (cash ${fmt(ps.cashSol, 4)} SOL)`,
     `PnL total: ${sol(ps.totalPnlSol)} · realisasi hari ini: ${sol(ps.pnlTodaySol)}`,
     `Trade hari ini: dibuka ${ps.openedToday} · tertutup ${ps.closedToday}`,
-    `Posisi terbuka: ${ps.openCount}/${cfg.paper.maxPositions} · tertutup: ${ps.closedCount} · antre: ${ps.queueCount} · quote basi: ${ps.stalePositionCount}`,
+    `Posisi terbuka: ${ps.openCount}/${cfg.paper.maxPositions} · tertutup: ${ps.closedCount} · antre: ${ps.queueCount} · quote basi: ${ps.stalePositionCount} · monitor TP/SL ${cfg.paper.monitorSec}dtk`,
     `WR: ${ps.winRatePct == null ? '–' : fmt(ps.winRatePct, 1) + '%'} · expectancy: ${pct(ps.expectancyPct)}/trade`,
     `Alert: ${c.alerts} · dievaluasi unik: ${c.evaluatedUnique} (evaluasi ${c.evaluated}) · siklus: ${c.cycles}`,
     (() => { const bs = bandStats(state, cfg);
@@ -94,7 +94,7 @@ export function publicState(state, cfg, ts = Date.now()) {
     paper: paperStats(state, cfg, ts),
     positions: [...state.paper.positions].reverse().map(x => ({ ...x,
       quoteAgeSec: x.lastQuoteAt ? Math.max(0, Math.round((ts - x.lastQuoteAt) / 1000)) : null,
-      quoteStale: !x.lastQuoteAt || ts - x.lastQuoteAt > cfg.discovery.cycleSec * 2 * 1000 })),
+      quoteStale: !x.lastQuoteAt || ts - x.lastQuoteAt > (cfg.paper.quoteStaleSec ?? cfg.paper.monitorSec * 3) * 1000 })),
     queue: [...state.paper.queue].map(x => ({ mint: x.alert.mint,
       symbol: x.alert.symbol, score: x.alert.score?.total ?? null,
       band: x.alert.agent?.band ?? null,

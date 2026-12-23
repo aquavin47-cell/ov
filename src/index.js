@@ -35,10 +35,13 @@ export function saveState(state, cfg = CONFIG) {
 }
 
 let cycleRunning = false;
+let monitorRunning = false;
+let lastMonitorRunAt = 0;
 let generation = 0;
 let rotationAfterMint = null;
 const infoCache = new Map(); // mint -> {at, info, sec}
-export function resetRuntime() { generation += 1; rotationAfterMint = null; infoCache.clear(); }
+export function resetRuntime() { generation += 1; rotationAfterMint = null; infoCache.clear(); lastMonitorRunAt = 0; }
+export function _resetMonitorForTest() { monitorRunning = false; lastMonitorRunAt = 0; }
 
 // Rotasi identitas: kandidat sesudah mint terakhir dicek duluan,
 // supaya cap info tidak membuat ekor shortlist kelaparan permanen.
@@ -49,30 +52,85 @@ export function rotate(candidates, afterMint) {
   return [...candidates.slice(i + 1), ...candidates.slice(0, i + 1)];
 }
 
-// Monitor posisi paper dulu tiap siklus, walau GMGN cooldown:
-// exit tidak boleh menunggu discovery. Quote gagal = posisi tetap
-// terbuka pending retry, PnL tidak dikarang.
+// Monitor TP/SL terpisah dari discovery [User 23 Des 2026]:
+// quote exit Jupiter maks maxPositions posisi tiap monitorSec
+// (15 detik), tanpa GMGN tambahan, termasuk saat GMGN cooldown
+// dan saat siklus discovery 2 menit masih jalan. Single-flight:
+// panggilan bersamaan (interval + awal siklus) tidak pernah quote
+// posisi yang sama dua kali. Throttle monitorSec mencegah cek
+// dobel berdekatan. Quote gagal/429 = posisi tetap terbuka pending
+// retry, PnL tidak dikarang; 429 masuk cooldown Jupiter bersama
+// dan nol request selama cooldown. Gagal berulang per posisi
+// backoff 15/30/60/120/240 detik supaya token mati tidak membakar
+// 4 request/menit selamanya.
 export async function monitorPaper(state, cfg, opts, now, isCurrent = () => true) {
+  if (monitorRunning) return { closed: 0, skipped: 'monitor_masih_jalan' };
+  if (!state.paper.positions.length) return { closed: 0, skipped: 'tanpa_posisi' };
+  if (!opts.forceMonitor && lastMonitorRunAt
+    && now - lastMonitorRunAt < cfg.paper.monitorSec * 1000) {
+    return { closed: 0, skipped: 'throttle_monitor' };
+  }
+  monitorRunning = true;
+  lastMonitorRunAt = now;
   let closed = 0;
-  for (const pos of [...state.paper.positions]) {
-    if (!isCurrent()) return closed;
-    const r = await fetchJupiterQuote({ inputMint: pos.mint, outputMint: SOL_MINT,
-      amountRaw: pos.tokenAmountRaw }, cfg, opts);
-    if (!isCurrent()) return closed; // reset saat quote jalan: jangan mutasi state baru
-    if (!r.quote) {
-      pos.exitQuoteFailures = (pos.exitQuoteFailures || 0) + 1;
-      pos.lastQuoteErrorAt = now;
-      state.counters.paperExitQuoteFailed += 1;
-      state.feed.lastNotice = `quote exit paper ${pos.symbol} gagal, posisi tetap terbuka: ${r.error}`;
-      continue;
+  try {
+    state.counters.paperMonitorRuns += 1;
+    state.feed.lastMonitorAt = now;
+    for (const pos of [...state.paper.positions].slice(0, cfg.paper.maxPositions)) {
+      if (!isCurrent()) break;
+      if (!state.paper.positions.some(x => x.id === pos.id)) continue;
+      if (pos.nextExitQuoteAt && now < pos.nextExitQuoteAt) continue;
+      const r = await fetchJupiterQuote({ inputMint: pos.mint, outputMint: SOL_MINT,
+        amountRaw: pos.tokenAmountRaw }, cfg, opts);
+      if (!isCurrent()) break; // reset saat quote jalan: jangan mutasi state baru
+      if (!r.quote) {
+        if (r.skipped === 'backoff') {
+          // Cooldown 429: nol request dibuat, jangan hitung gagal
+          // per posisi dan jangan coba posisi berikutnya.
+          state.feed.lastNotice = `monitor TP/SL jeda: ${r.error}, posisi tetap terbuka`;
+          break;
+        }
+        pos.exitQuoteFailures = (pos.exitQuoteFailures || 0) + 1;
+        pos.lastQuoteErrorAt = now;
+        const backoffSec = Math.min(
+          cfg.paper.monitorSec * 2 ** Math.min(pos.exitQuoteFailures - 1, 4), 240);
+        pos.nextExitQuoteAt = now + backoffSec * 1000;
+        state.counters.paperExitQuoteFailed += 1;
+        state.feed.lastNotice = `quote exit paper ${pos.symbol} gagal (${pos.exitQuoteFailures}x, retry ${backoffSec}dtk), posisi tetap terbuka: ${r.error}`;
+        if (r.status === 429) break; // berikutnya pasti cooldown
+        continue;
+      }
+      const m = markPaperPosition(state, pos, r.quote, cfg, now);
+      if (m.closed) {
+        closed += 1;
+        log(`PAPER CLOSE ${m.order.symbol} ${m.order.closeReason} return=${m.order.returnPct.toFixed(1)}% pnl=${m.order.pnlSol.toFixed(4)} SOL`);
+      }
     }
-    const m = markPaperPosition(state, pos, r.quote, cfg, now);
-    if (m.closed) {
-      closed += 1;
-      log(`PAPER CLOSE ${m.order.symbol} ${m.order.closeReason} return=${m.order.returnPct.toFixed(1)}% pnl=${m.order.pnlSol.toFixed(4)} SOL`);
+    return { closed, skipped: null };
+  } finally {
+    monitorRunning = false;
+  }
+}
+// Tick monitor interval: simpan state sesudah mark/close supaya
+// restart tidak menghidupkan posisi yang sudah tertutup, dan
+// perbarui statistik Jupiter di feed. Generation guard: reset
+// saat quote jalan tidak menulis state lama ke sampel baru.
+export async function runPositionMonitor(state, cfg = CONFIG, opts = {}) {
+  const gen = generation;
+  const isCurrent = () => gen === generation;
+  const now = opts.now ?? Date.now();
+  const r = await monitorPaper(state, cfg, opts, now, isCurrent);
+  if (!isCurrent()) return { ...r, skipped: 'reset' };
+  if (!r.skipped || r.skipped === 'throttle_monitor') {
+    const js = jupiterStats();
+    state.feed.jupiterRequests = js.requests;
+    state.feed.jupiterQuoteRequests = js.quoteRequests;
+    state.feed.jupiterCooldownSec = js.cooldownRemainingSec;
+    if (!opts.noSave) {
+      try { saveState(state, cfg); } catch (e) { logErr(`simpan state monitor gagal: ${e.message}`); }
     }
   }
-  return closed;
+  return r;
 }
 export async function tryPaperEntry(state, alert, cfg, opts, now, isCurrent = () => true) {
   // Guard agent deterministik: paper hanya skor>=60 plus
@@ -386,12 +444,12 @@ async function main() {
   const status = gmgnStatus();
   log(`startup pid=${process.pid} node=${process.version}`);
   log(`EARLY Signal Agent GMGN deterministik + PAPER dipaksa: bukan LLM tiap siklus; alert >=${cfg.gate.minScore}, paper hanya >=${cfg.paper.minScore} plus konfirmasi hidup dan sell-probe, tanpa live/wallet/signing/swap transaction. Skor [Kita], bukan skor proprietary pihak lain. BELUM SIAP LIVE.`);
-  log(`paper [Kita]: modal ${cfg.paper.capitalSol} SOL, size ${cfg.paper.sizeSol} SOL, maks ${cfg.paper.maxPositions} posisi, TP +${cfg.paper.tpPct}% SL ${cfg.paper.slPct}% time-stop ${cfg.paper.timeStopHours}jam, biaya model ${cfg.paper.feePctPerSide}%/sisi di luar quote, entry quote+sell-probe Jupiter`);
-  log(`discovery [Kita]: trenches limit ${cfg.discovery.trenchesLimit} + rank ${cfg.discovery.rankQueries.map(q => q.interval).join('/')} limit ${cfg.discovery.rankLimit}, prioritas volume naik/token muda bukan volume absolut, info maks ${cfg.discovery.infoChecksPerCycle}/siklus, pacing GMGN ${cfg.discovery.gmgnPacingMs}ms, siklus ${cfg.discovery.cycleSec}dtk; versi state ${STATE_VERSION} (agent deterministik 22 Des 2026 gate keras bundler>${cfg.gate.maxBundlerPct}%/dev>${cfg.gate.maxDevPct}%/bot>${cfg.gate.maxBotDegenPct}% absen=tolak, sampel paper-3 dibuang, bersih dari nol)`);
+  log(`paper [Kita]: modal ${cfg.paper.capitalSol} SOL, size ${cfg.paper.sizeSol} SOL, maks ${cfg.paper.maxPositions} posisi, TP +${cfg.paper.tpPct}% SL ${cfg.paper.slPct}% time-stop ${cfg.paper.timeStopHours}jam dicek quote exit tiap ${cfg.paper.monitorSec}dtk (monitor terpisah, discovery ${cfg.discovery.cycleSec}dtk, quote basi >${cfg.paper.quoteStaleSec}dtk), biaya model ${cfg.paper.feePctPerSide}%/sisi di luar quote, entry quote+sell-probe Jupiter`);
+  log(`discovery [Kita]: trenches limit ${cfg.discovery.trenchesLimit} + rank ${cfg.discovery.rankQueries.map(q => q.interval).join('/')} limit ${cfg.discovery.rankLimit}, prioritas volume naik/token muda bukan volume absolut, info maks ${cfg.discovery.infoChecksPerCycle}/siklus, pacing GMGN ${cfg.discovery.gmgnPacingMs}ms, siklus ${cfg.discovery.cycleSec}dtk; versi state ${STATE_VERSION} (agent deterministik 22 Des 2026 gate keras bundler>${cfg.gate.maxBundlerPct}%/dev>${cfg.gate.maxDevPct}%/bot>${cfg.gate.maxBotDegenPct}% absen=tolak, sampel paper-4 dibuang, bersih dari nol)`);
   { const ps = paperStats(state, cfg); log(`state ${statePath(cfg)}: siklus ${state.counters.cycles} · dievaluasi unik ${state.counters.evaluatedUnique} (evaluasi ${state.counters.evaluated}) · alert ${state.counters.alerts} · paper equity ${ps.equitySol.toFixed(4)} SOL · posisi ${ps.openCount} · tertutup ${ps.closedCount}`); }
   log(`GMGN ${status.enabled ? 'aktif (key ada, terbukti sesudah request pertama berhasil)' : 'mati (' + status.reason + ')'}`);
   const jupStatus = jupiterStatus();
-  log(`Jupiter Tokens v2: ${jupStatus.keyPresent ? 'key ada (terbukti sesudah request pertama berhasil), free 1 req/detik' : 'keyless 0,5 req/detik'}; bot 1 request batch Tokens/siklus + quote paper berurutan, gerbang isSus/authority aktif/dev balance>10%/top holders>60%/likuiditas Jupiter<$3K`);
+  log(`Jupiter Tokens v2: ${jupStatus.keyPresent ? 'key ada (terbukti sesudah request pertama berhasil), free 1 req/detik' : 'keyless 0,5 req/detik'}; bot 1 request batch Tokens/siklus discovery + quote paper satu antrean pacing (monitor exit maks ${cfg.paper.maxPositions}/${cfg.paper.monitorSec}dtk, entry maks 4/2menit), gerbang isSus/authority aktif/dev balance>10%/top holders>60%/likuiditas Jupiter<$3K`);
   if (demo) {
     // Demo offline: kandidat early low-cap volume hidup harus jadi
     // kartu skor>=45 + paper TP. Tanpa request GMGN/Jupiter.
@@ -456,11 +514,17 @@ async function main() {
     try { await runCycle(state, cfg); }
     catch (e) { logErr(`siklus gagal: ${e.message}`); }
   };
-  await tick();
+  const monitorTick = async () => {
+    try { await runPositionMonitor(state, cfg); }
+    catch (e) { logErr(`monitor TP/SL gagal: ${e.message}`); }
+  };
   setInterval(tick, cfg.discovery.cycleSec * 1000);
+  setInterval(monitorTick, cfg.paper.monitorSec * 1000);
+  void monitorTick();
+  void tick();
   setInterval(() => {
     const c = state.counters, f = state.feed;
-    { const ps = paperStats(state, cfg); log(`heartbeat: siklus ${c.cycles} · shortlist ${c.shortlisted} · dievaluasi unik ${c.evaluatedUnique} (evaluasi ${c.evaluated}) · alert ${c.alerts} · paper equity ${ps.equitySol.toFixed(4)} SOL pnlRealisasiHariIni ${ps.pnlTodaySol.toFixed(4)} posisi ${ps.openCount}/${cfg.paper.maxPositions} tertutup ${ps.closedCount} · status ${f.status}${f.cooldownSec ? ` · cooldown ${f.cooldownSec}dtk` : ''}`); }
+    { const ps = paperStats(state, cfg); log(`heartbeat: siklus ${c.cycles} · shortlist ${c.shortlisted} · dievaluasi unik ${c.evaluatedUnique} (evaluasi ${c.evaluated}) · alert ${c.alerts} · paper equity ${ps.equitySol.toFixed(4)} SOL pnlRealisasiHariIni ${ps.pnlTodaySol.toFixed(4)} posisi ${ps.openCount}/${cfg.paper.maxPositions} tertutup ${ps.closedCount} · monitorTP/SL ${cfg.paper.monitorSec}dtk runs ${c.paperMonitorRuns} · status ${f.status}${f.cooldownSec ? ` · cooldown ${f.cooldownSec}dtk` : ''}`); }
   }, cfg.ops.heartbeatSec * 1000);
 }
 

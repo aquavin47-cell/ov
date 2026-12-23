@@ -8,8 +8,12 @@
 // absen = tidak terukur, bukan bersih.
 // Rate limit resmi: keyless 0,5 req/detik (30/menit), free key
 // 1 req/detik (60/menit) via header x-api-key, per organisasi.
-// Bot ini 1 request batch Tokens per siklus 2 menit + quote paper
-// berurutan. Quote saja: tidak ada wallet/signing/swap transaction.
+// Bot ini 1 request batch Tokens per siklus discovery 2 menit +
+// quote paper: monitor exit maks 3 posisi/15 detik dan entry
+// maks 4 quote/2 menit, semua quote satu antrean berurutan dengan
+// pacing antar-start (keyless 2,05dtk, free key 1,05dtk) supaya
+// monitor dan entry yang bersamaan tidak burst melewati limit
+// per detik. Quote saja: tidak ada wallet/signing/swap transaction.
 const BASE = 'https://api.jup.ag';
 const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 
@@ -83,6 +87,8 @@ export function jupiterGateReasons(jup, cfg) {
 
 export const SOL_MINT = 'So11111111111111111111111111111111111111112';
 const state = { cooldownUntil: 0, requests: 0, quoteRequests: 0, rateLimited: 0, lastError: null };
+let quoteChain = Promise.resolve();
+let lastQuoteStartAt = 0;
 export function jupiterStats(now = Date.now()) {
   return { requests: state.requests, quoteRequests: state.quoteRequests, rateLimited: state.rateLimited,
     cooldownRemainingSec: Math.max(0, Math.ceil((state.cooldownUntil - now) / 1000)),
@@ -90,6 +96,7 @@ export function jupiterStats(now = Date.now()) {
 }
 export function _resetJupiterForTest() {
   state.cooldownUntil = 0; state.requests = 0; state.quoteRequests = 0; state.rateLimited = 0; state.lastError = null;
+  quoteChain = Promise.resolve(); lastQuoteStartAt = 0;
 }
 
 // Satu request batch untuk semua mint siklus ini (maks 100).
@@ -159,11 +166,25 @@ export function parseJupiterQuote(row) {
     inAmount: String(row.inAmount), outAmount: String(row.outAmount),
     priceImpactPct: num(row.priceImpactPct), contextSlot: num(row.contextSlot) };
 }
-export async function fetchJupiterQuote({ inputMint, outputMint, amountRaw }, cfg, opts = {}) {
+export function fetchJupiterQuote(args, cfg, opts = {}) {
+  // Satu antrean quote global: monitor 15 detik dan entry discovery
+  // tidak pernah request bersamaan. Pacing antar-start mengikuti
+  // limit resmi per detik; fetchImpl tes tanpa pacing eksplisit = 0.
+  const run = quoteChain.then(() => fetchJupiterQuoteOnce(args, cfg, opts));
+  quoteChain = run.then(() => {}, () => {});
+  return run;
+}
+async function fetchJupiterQuoteOnce({ inputMint, outputMint, amountRaw }, cfg, opts = {}) {
   const env = opts.env ?? process.env;
   if (Date.now() < state.cooldownUntil) {
     return { quote: null, requests: 0, skipped: 'backoff',
       error: `Jupiter cooldown ${Math.ceil((state.cooldownUntil - Date.now()) / 1000)}dtk` };
+  }
+  const pacingMs = opts.jupiterQuotePacingMs
+    ?? (opts.fetchImpl ? 0 : (jupiterStatus(env).keyPresent ? 1050 : 2050));
+  if (pacingMs > 0 && lastQuoteStartAt) {
+    const waitMs = pacingMs - (Date.now() - lastQuoteStartAt);
+    if (waitMs > 0) await new Promise(r => setTimeout(r, waitMs));
   }
   const qs = new URLSearchParams({ inputMint, outputMint,
     amount: String(amountRaw), slippageBps: String(cfg.paper.slippageBps),
@@ -173,6 +194,7 @@ export async function fetchJupiterQuote({ inputMint, outputMint, amountRaw }, cf
     headers['x-api-key'] = String(env.JUPITER_API_KEY).trim();
   }
   state.quoteRequests += 1;
+  lastQuoteStartAt = Date.now();
   let res;
   try {
     res = await (opts.fetchImpl || globalThis.fetch)(`${BASE}/swap/v1/quote?${qs}`, {
