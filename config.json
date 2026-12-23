@@ -1,12 +1,12 @@
 {
-  "_keterangan": "Early Signal Agent GMGN deterministik + PAPER definisi paper-5 [User 23 Des 2026: cek TP/SL tiap 15 detik, sampel baru]. Bukan LLM tiap siklus. PAPER dipaksa: tanpa live/wallet/signing/swap transaction. Skor/ambang [Kita], bukan skor proprietary Degen Hunter. Bukan rekomendasi beli.",
+  "_keterangan": "Early Signal Agent GMGN deterministik + PAPER definisi paper-6 [User 23 Des 2026: screening 6 token/siklus, maks 5 posisi paper, cek TP/SL tiap 15 detik, sampel baru]. Bukan LLM tiap siklus. PAPER dipaksa: tanpa live/wallet/signing/swap transaction. Skor/ambang [Kita], bukan skor proprietary Degen Hunter. Bukan rekomendasi beli.",
   "discovery": {
-    "_budget": "[Kita] maks 3 discovery + 8 info/security = 11 request/siklus 2 menit, pacing 2,0 detik = 22 detik pacing, burst maks 30/menit, maks 330/jam rata-rata 5,5/menit. Selama cooldown 429 nol request.",
-    "_keterangan": "[Kita] tiap 2 menit: 1x trenches (new/near/completed) + rank 5m volume + rank 1h volume, dedupe per mint. Prioritas shortlist agent: pace volume 5m terhadap 1h, umur muda, turnover volume/MC, likuiditas, overlap sumber; bukan volume absolut terbesar. Info+security maks 4 kandidat/siklus rotasi identitas, cache 5 menit/mint.",
+    "_budget": "[Kita] maks 3 discovery + 12 info/security = 15 request/siklus 2 menit, pacing 2,0 detik = 30 detik pacing, burst maks 30/menit, maks 450/jam rata-rata 7,5/menit. Selama cooldown 429 nol request.",
+    "_keterangan": "[Kita] tiap 2 menit: 1x trenches (new/near/completed) + rank 5m volume + rank 1h volume, dedupe per mint. Prioritas shortlist agent: pace volume 5m terhadap 1h, umur muda, turnover volume/MC, likuiditas, overlap sumber; bukan volume absolut terbesar. Info+security maks 6 kandidat/siklus rotasi identitas, cache 5 menit/mint.",
     "cycleSec": 120,
     "gmgnPacingMs": 2000,
     "infoCacheMin": 5,
-    "infoChecksPerCycle": 4,
+    "infoChecksPerCycle": 6,
     "rankLimit": 100,
     "rankQueries": [
       {
@@ -69,17 +69,17 @@
     "maxStoredDecisions": 300
   },
   "paper": {
-    "_keterangan": "[Kita] Agent deterministik: alert skor>=45; paper hanya skor>=60 plus konfirmasi hidup (buy+sell 5m >0, vol5m>=500, swaps5m>=10, likuiditas>=5000) dan sell-probe Jupiter. Skor 45-59 alert saja. Modal 1 SOL, size 0,05 SOL, maks 3 posisi, satu posisi/mint. Entry quote+sell-probe >=70% size. TP +30% SL -20% time-stop 24 jam return bersih dicek quote exit tiap 15 detik (monitor terpisah, discovery tetap 2 menit), biaya model 1%/sisi. Quote basi bila >45 detik.",
+    "_keterangan": "[Kita] Agent deterministik: alert skor>=45; paper hanya skor>=60 plus konfirmasi hidup (buy+sell 5m >0, vol5m>=500, swaps5m>=10, likuiditas>=5000) dan sell-probe Jupiter. Skor 45-59 alert saja. Modal 1 SOL, size 0,05 SOL, maks 5 posisi, satu posisi/mint. Entry quote+sell-probe >=70% size. TP +30% SL -20% time-stop 24 jam return bersih dicek quote exit tiap 15 detik (monitor terpisah, discovery tetap 2 menit), biaya model 1%/sisi. Quote basi bila >45 detik.",
     "capitalSol": 1,
     "sizeSol": 0.05,
-    "maxPositions": 3,
+    "maxPositions": 5,
     "tpPct": 30,
     "slPct": -20,
     "timeStopHours": 24,
     "feePctPerSide": 1,
     "slippageBps": 300,
     "minSellProbeReturnPct": 70,
-    "_budget": "[Kita] Monitor TP/SL terpisah dari discovery: quote exit maks 3 posisi tiap 15 detik = maks 12/menit (720/jam) bila 3 posisi terus, tanpa GMGN tambahan. Discovery 2 menit: 1 batch Tokens + maks 2 percobaan entry (4 quote) = maks 5/2 menit (2,5/menit, 150/jam). Total Jupiter maks 14,5/menit (870/jam) rata-rata; limit resmi keyless 30/menit, free key 60/menit per organisasi. Quote berurutan satu antrean pacing antar-start keyless 2,05dtk/key 1,05dtk. 429=cooldown bersama, nol request Jupiter selama cooldown, posisi pending tanpa PnL karangan. Quote exit gagal berulang backoff per posisi 15/30/60/120/240dtk.",
+    "_budget": "[Kita] Monitor TP/SL terpisah dari discovery: quote exit maks 5 posisi tiap 15 detik = maks 20/menit (1.200/jam) bila 5 posisi terus, tanpa GMGN tambahan. Discovery 2 menit: 1 batch Tokens + maks 2 percobaan entry (4 quote) = maks 5/2 menit (2,5/menit, 150/jam). Total Jupiter maks 22,5/menit (1.350/jam) rata-rata; limit resmi keyless 30/menit, free key 60/menit per organisasi. Quote berurutan satu antrean pacing antar-start keyless 2,05dtk/key 1,05dtk. 429=cooldown bersama, nol request Jupiter selama cooldown, posisi pending tanpa PnL karangan. Quote exit gagal berulang backoff per posisi 15/30/60/120/240dtk.",
     "maxQueue": 20,
     "queueExpiryMin": 30,
     "queueMaxAttempts": 5,

@@ -1,15 +1,16 @@
 // State Early Signal Alpha Feed + PAPER entry [User 22 Des 2026].
 // PAPER dipaksa: quote Jupiter saja, tanpa live/wallet/signing/
-// swap transaction. State early-signal-paper-5: agent GMGN
+// swap transaction. State early-signal-paper-6: agent GMGN
 // deterministik (bukan LLM) di atas gate sampah keras paper-3
 // bundler>20%/dev>5%/bot_degen>50% (absen=tolak). Discovery
 // volume naik/token muda, alert >=45, paper hanya >=60 plus
 // konfirmasi hidup dan sell-probe. Monitor TP/SL quote exit
 // tiap 15 detik terpisah dari discovery 2 menit [User 23 Des
-// 2026]. Sampel paper-4 dibuang dan
+// 2026; screening 6 token/siklus dan maks 5 posisi].
+// Sampel paper-5 dibuang dan
 // tidak dicampur, hanya cooldown GMGN dipertahankan.
 import { scoreBand } from './agent.js';
-export const STATE_VERSION = 'early-signal-paper-5';
+export const STATE_VERSION = 'early-signal-paper-6';
 export function freshState(cfg) {
   return {
     version: STATE_VERSION,
@@ -376,7 +377,7 @@ export function paperStats(state, cfg, now = Date.now()) {
     stalePositionCount: quoteAgesSec.filter(a => a == null || a > staleAfterSec).length,
     oldestQuoteAgeSec: quoteAgesSec.length
       ? Math.max(...quoteAgesSec.map(a => a ?? Number.MAX_SAFE_INTEGER)) : null,
-    queueCount: state.paper.queue.length,
+    queueCount: state.paper.queue.length, maxPositions: cfg.paper.maxPositions,
     monitorSec: cfg.paper.monitorSec, quoteStaleSec: staleAfterSec,
     equitySol, openValueSol, realizedPnlSol, unrealizedPnlSol,
     totalPnlSol: equitySol - cfg.paper.capitalSol,

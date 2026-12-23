@@ -168,7 +168,7 @@ function render(){if(!data)return;const c=data.counters,p=data.paper||{};
  +card('Balance paper',f(p.equitySol,4)+' SOL','cash '+f(p.cashSol,4)+' SOL · modal '+f(p.capitalSol,4)+' SOL','',true)
  +card('PnL total',sol(p.totalPnlSol),'realisasi '+sol(p.realizedPnlSol)+' · belum '+sol(p.unrealizedPnlSol),cls(p.totalPnlSol))
  +card('PnL realisasi hari ini',sol(p.pnlTodaySol),'trade dibuka '+(p.openedToday||0)+' · tertutup '+(p.closedToday||0),cls(p.pnlTodaySol))
- +card('Posisi terbuka',(p.openCount||0)+' / 3','tertutup '+(p.closedCount||0)+' · antre '+(p.queueCount||0)+' · quote basi '+(p.stalePositionCount||0)+' · WR '+(p.winRatePct==null?'–':f(p.winRatePct,1)+'%'))
+ +card('Posisi terbuka',(p.openCount||0)+' / '+(p.maxPositions||0),'tertutup '+(p.closedCount||0)+' · antre '+(p.queueCount||0)+' · quote basi '+(p.stalePositionCount||0)+' · WR '+(p.winRatePct==null?'–':f(p.winRatePct,1)+'%'))
  +card('Expectancy',pct(p.expectancyPct),'median '+pct(p.medianReturnPct)+' · tanpa 3 terbaik '+pct(p.expectancyWithout3BestPct),cls(p.expectancyPct))
  +'</div><h3>Posisi terbuka</h3>'
  +((data.positions||[]).map(x=>'<div class="line"><span><b>$'+esc(x.symbol)+'</b> · skor '+(x.score??'–')+' · size '+f(x.sizeSol,4)+' SOL'+(x.quoteStale?' · quote basi '+(x.quoteAgeSec==null?'tidak terukur':x.quoteAgeSec+'dtk'):'')+'</span><b class="'+cls(x.lastReturnPct)+'">'+pct(x.lastReturnPct)+'</b></div>').join('')||'<div class="row note">belum ada posisi paper</div>')

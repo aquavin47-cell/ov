@@ -110,10 +110,10 @@ t('parse baris discovery trenches/rank', () => {
   assert.equal(c.sources[0], 'trenches/new_creation');
   assert.equal(parseDiscoveryRow({}, 'x'), null);
 });
-t('state paper-4 dibuang ke early-signal-paper-5, reset pertahankan cooldown', () => {
-  const s = normalizeState({ version: 'early-signal-paper-4', counters: { cycles: 99, alerts: 0 },
+t('state paper-5 dibuang ke early-signal-paper-6, reset pertahankan cooldown', () => {
+  const s = normalizeState({ version: 'early-signal-paper-5', counters: { cycles: 99, alerts: 0 },
     alerts: [], gmgnCooldownUntil: NOW + 600_000, gmgnCooldownReason: 'RATE_LIMIT_BANNED' }, CONFIG);
-  assert.equal(s.version, 'early-signal-paper-5');
+  assert.equal(s.version, 'early-signal-paper-6');
   assert.equal(s.counters.cycles, 0);
   assert.deepEqual(s.decisions, []);
   assert.equal(s.paper.cashSol, CONFIG.paper.capitalSol);
@@ -205,7 +205,9 @@ t('tidak ada jalur live/wallet/signing/swap transaction di src aktif', () => {
 t('budget request config muat siklus', () => {
   const d = CONFIG.discovery;
   const req = 1 + d.rankQueries.length + d.infoChecksPerCycle * 2;
-  assert.equal(req, 11);
+  assert.equal(req, 15);
+  assert.equal(d.infoChecksPerCycle, 6);
+  assert.equal(CONFIG.paper.maxPositions, 5);
   assert.ok(req * d.gmgnPacingMs <= d.cycleSec * 1000);
   assert.equal(gmgnStatus({}).enabled, false);
 });
@@ -428,8 +430,8 @@ t('hasil alert: mint berjalan masuk batch, basi ditutup jujur', () => {
   const batch = openOutcomeMints(many, CONFIG, NOW + 240000).slice(0, 96);
   assert.ok(batch.includes('Mint119')); // terbaru yang belum dicek masuk
   assert.ok(!batch.includes('Mint95')); // baru dicek gantian ke belakang
-  const old = normalizeState({ version: 'early-signal-paper-4', alerts: [{ mint: 'MintOld', at: NOW }], gmgnCooldownUntil: NOW + 600000 }, CONFIG);
-  assert.equal(old.version, 'early-signal-paper-5');
+  const old = normalizeState({ version: 'early-signal-paper-5', alerts: [{ mint: 'MintOld', at: NOW }], gmgnCooldownUntil: NOW + 600000 }, CONFIG);
+  assert.equal(old.version, 'early-signal-paper-6');
   assert.equal(old.alerts.length, 0); // sampel lama dibuang total
 });
 
@@ -452,7 +454,7 @@ t('paper ledger: entry quote+sell-probe, TP bersih, cash/equity rekonsiliasi', (
   assert.ok(Math.abs(ps.equitySol - (1 + ps.realizedPnlSol)) < 1e-12);
   assert.ok(Math.abs(ps.totalPnlSol - ps.realizedPnlSol) < 1e-12);
 });
-t('paper ledger: SL gap apa adanya, time-stop, cap 3, probe jelek ditolak', () => {
+t('paper ledger: SL gap apa adanya, time-stop, cap 5, probe jelek ditolak', () => {
   const s = freshState(CONFIG);
   const mk = (mint) => ({ mint, symbol: mint, score: { total: 50 }, metrics: {} });
   const bad = openPaperPosition(s, mk('MintBad'), { outAmount: '1000' },
@@ -467,11 +469,12 @@ t('paper ledger: SL gap apa adanya, time-stop, cap 3, probe jelek ditolak', () =
     { outAmount: '49000000' }, CONFIG, NOW);
   const ts = markPaperPosition(s, b.position, { outAmount: '51000000' }, CONFIG, NOW + 24 * 3600000);
   assert.equal(ts.order.closeReason, 'time_stop');
-  for (const mint of ['Mint1', 'Mint2', 'Mint3']) {
+  for (const mint of ['Mint1', 'Mint2', 'Mint3', 'Mint4', 'Mint5']) {
     assert.equal(openPaperPosition(s, mk(mint), { outAmount: '1000' },
       { outAmount: '49000000' }, CONFIG, NOW).opened, true);
   }
-  assert.equal(paperEntryCheck(s, 'Mint4', CONFIG), 'cap_posisi');
+  assert.equal(s.paper.positions.length, 5);
+  assert.equal(paperEntryCheck(s, 'Mint6', CONFIG), 'cap_posisi');
 });
 await ta('jupiter quote format resmi + entry/monitor paper via quote', async () => {
   _resetJupiterForTest();
@@ -582,6 +585,27 @@ await ta('monitor TP/SL 15 detik: throttle, single-flight, backoff, 429 cooldown
   assert.equal(calls429, 1); // nol request selama cooldown
   assert.equal(s.counters.paperExitQuoteFailed, failedBefore);
   assert.match(s.feed.lastNotice, /jeda/);
+  _resetJupiterForTest(); _resetMonitorForTest();
+});
+await ta('monitor TP/SL 15 detik: 5 posisi = maks 5 quote exit', async () => {
+  _resetJupiterForTest(); _resetMonitorForTest();
+  const s = freshState(CONFIG);
+  for (let i = 1; i <= 5; i++) {
+    const r = openPaperPosition(s,
+      { mint: 'MintMon5_' + i, symbol: 'MON5_' + i, score: { total: 70 }, metrics: {} },
+      { outAmount: '1000' }, { outAmount: '49000000' }, CONFIG, NOW);
+    assert.equal(r.opened, true);
+  }
+  assert.equal(paperEntryCheck(s, 'MintMon5_6', CONFIG), 'cap_posisi');
+  let calls = 0;
+  const fetchImpl = async () => { calls += 1;
+    return jsonRes({ inputMint: 'x', outputMint: SOL_MINT,
+      inAmount: '1000', outAmount: '49000000' }); };
+  const r = await runPositionMonitor(s, CONFIG,
+    { env: {}, fetchImpl, now: NOW + 15000, noSave: true });
+  assert.equal(r.closed, 0);
+  assert.equal(calls, 5);
+  assert.equal(s.paper.positions.length, 5);
   _resetJupiterForTest(); _resetMonitorForTest();
 });
 await ta('antrean paper prioritas skor + retry quote gagal + kedaluwarsa', async () => {

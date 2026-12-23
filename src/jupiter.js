@@ -9,7 +9,7 @@
 // Rate limit resmi: keyless 0,5 req/detik (30/menit), free key
 // 1 req/detik (60/menit) via header x-api-key, per organisasi.
 // Bot ini 1 request batch Tokens per siklus discovery 2 menit +
-// quote paper: monitor exit maks 3 posisi/15 detik dan entry
+// quote paper: monitor exit maks 5 posisi/15 detik dan entry
 // maks 4 quote/2 menit, semua quote satu antrean berurutan dengan
 // pacing antar-start (keyless 2,05dtk, free key 1,05dtk) supaya
 // monitor dan entry yang bersamaan tidak burst melewati limit
