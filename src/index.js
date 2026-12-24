@@ -11,6 +11,7 @@ import { freshState, normalizeState, resetState, countReject, pruneAlerted, STAT
 import { agentDecision, liveConfirmation } from './agent.js';
 import { startMiniApp, alertLine } from './miniapp.js';
 import { newOutcome, openOutcomeMints, updateOutcome, closeStaleOutcomes } from './outcome.js';
+import { runPoolAlertCycle, _resetPoolAlertForTest } from './poolalert.js';
 
 const log = (...a) => console.log(`[early] ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', hour12: false })} WIB`, ...a);
 const logErr = (...a) => console.error(`[early] ERROR ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', hour12: false })} WIB`, ...a);
@@ -35,12 +36,13 @@ export function saveState(state, cfg = CONFIG) {
 }
 
 let cycleRunning = false;
+let poolCycleRunning = false;
 let monitorRunning = false;
 let lastMonitorRunAt = 0;
 let generation = 0;
 let rotationAfterMint = null;
 const infoCache = new Map(); // mint -> {at, info, sec}
-export function resetRuntime() { generation += 1; rotationAfterMint = null; infoCache.clear(); lastMonitorRunAt = 0; }
+export function resetRuntime() { generation += 1; rotationAfterMint = null; infoCache.clear(); lastMonitorRunAt = 0; _resetPoolAlertForTest(); }
 export function _resetMonitorForTest() { monitorRunning = false; lastMonitorRunAt = 0; }
 
 // Rotasi identitas: kandidat sesudah mint terakhir dicek duluan,
@@ -433,6 +435,24 @@ export async function runCycle(state, cfg = CONFIG, opts = {}) {
   }
 }
 
+// Siklus alert pool terpisah [User 24 Des 2026]: 15 menit, offset
+// dari startup, single-flight, tidak memblokir discovery/entry/
+// monitor paper-6. GMGN berbagi antrean+pacing yang sama; 429 =
+// cooldown bersama. State disimpan sesudah siklus pool.
+export async function runPoolTick(state, cfg = CONFIG, opts = {}) {
+  if (poolCycleRunning) return { skipped: 'siklus_pool_masih_jalan' };
+  poolCycleRunning = true;
+  const gen = generation;
+  try {
+    const r = await runPoolAlertCycle(state, cfg, opts, opts.now ?? Date.now(),
+      () => gen === generation, log);
+    if (gen === generation && !opts.noSave) {
+      try { saveState(state, cfg); } catch (e) { logErr(`simpan state pool gagal: ${e.message}`); }
+    }
+    return r;
+  } finally { poolCycleRunning = false; }
+}
+
 async function main() {
   const cfg = CONFIG;
   const demo = process.argv.includes('--demo');
@@ -447,6 +467,7 @@ async function main() {
   log(`paper [Kita]: modal ${cfg.paper.capitalSol} SOL, size ${cfg.paper.sizeSol} SOL, maks ${cfg.paper.maxPositions} posisi, TP +${cfg.paper.tpPct}% SL ${cfg.paper.slPct}% time-stop ${cfg.paper.timeStopHours}jam dicek quote exit tiap ${cfg.paper.monitorSec}dtk (monitor terpisah, discovery ${cfg.discovery.cycleSec}dtk, quote basi >${cfg.paper.quoteStaleSec}dtk), biaya model ${cfg.paper.feePctPerSide}%/sisi di luar quote, entry quote+sell-probe Jupiter`);
   log(`discovery [Kita]: trenches limit ${cfg.discovery.trenchesLimit} + rank ${cfg.discovery.rankQueries.map(q => q.interval).join('/')} limit ${cfg.discovery.rankLimit}, prioritas volume naik/token muda bukan volume absolut, info maks ${cfg.discovery.infoChecksPerCycle}/siklus, pacing GMGN ${cfg.discovery.gmgnPacingMs}ms, siklus ${cfg.discovery.cycleSec}dtk; versi state ${STATE_VERSION} (agent deterministik 22 Des 2026 gate keras bundler>${cfg.gate.maxBundlerPct}%/dev>${cfg.gate.maxDevPct}%/bot>${cfg.gate.maxBotDegenPct}% absen=tolak, sampel paper-5 dibuang, bersih dari nol)`);
   { const ps = paperStats(state, cfg); log(`state ${statePath(cfg)}: siklus ${state.counters.cycles} · dievaluasi unik ${state.counters.evaluatedUnique} (evaluasi ${state.counters.evaluated}) · alert ${state.counters.alerts} · paper equity ${ps.equitySol.toFixed(4)} SOL · posisi ${ps.openCount} · tertutup ${ps.closedCount}`); }
+  log(`alert pool memecoin DLMM [User 24 Des 2026]: submenu Alert, alert saja tanpa entry/deposit/LP, siklus ${cfg.poolAlert.cycleSec}dtk, Meteora 1+${cfg.poolAlert.maxGmgnChecksPerCycle} request/siklus, GMGN maks ${cfg.poolAlert.maxGmgnChecksPerCycle * 2} request/siklus pool hanya kandidat lolos gate pool, bin RPC maks ${cfg.poolAlert.maxGmgnChecksPerCycle} pool, statistik terpisah dari paper-6`);
   log(`GMGN ${status.enabled ? 'aktif (key ada, terbukti sesudah request pertama berhasil)' : 'mati (' + status.reason + ')'}`);
   const jupStatus = jupiterStatus();
   log(`Jupiter Tokens v2: ${jupStatus.keyPresent ? 'key ada (terbukti sesudah request pertama berhasil), free 1 req/detik' : 'keyless 0,5 req/detik'}; bot 1 request batch Tokens/siklus discovery + quote paper satu antrean pacing (monitor exit maks ${cfg.paper.maxPositions}/${cfg.paper.monitorSec}dtk, entry maks 4/2menit), gerbang isSus/authority aktif/dev balance>10%/top holders>60%/likuiditas Jupiter<$3K`);
@@ -518,13 +539,20 @@ async function main() {
     try { await runPositionMonitor(state, cfg); }
     catch (e) { logErr(`monitor TP/SL gagal: ${e.message}`); }
   };
+  const poolTick = async () => {
+    try { await runPoolTick(state, cfg); }
+    catch (e) { logErr(`siklus pool gagal: ${e.message}`); }
+  };
+  setTimeout(() => { void poolTick();
+    setInterval(poolTick, cfg.poolAlert.cycleSec * 1000);
+  }, (cfg.poolAlert.firstDelaySec || 75) * 1000);
   setInterval(tick, cfg.discovery.cycleSec * 1000);
   setInterval(monitorTick, cfg.paper.monitorSec * 1000);
   void monitorTick();
   void tick();
   setInterval(() => {
     const c = state.counters, f = state.feed;
-    { const ps = paperStats(state, cfg); log(`heartbeat: siklus ${c.cycles} · shortlist ${c.shortlisted} · dievaluasi unik ${c.evaluatedUnique} (evaluasi ${c.evaluated}) · alert ${c.alerts} · paper equity ${ps.equitySol.toFixed(4)} SOL pnlRealisasiHariIni ${ps.pnlTodaySol.toFixed(4)} posisi ${ps.openCount}/${cfg.paper.maxPositions} tertutup ${ps.closedCount} · monitorTP/SL ${cfg.paper.monitorSec}dtk runs ${c.paperMonitorRuns} · status ${f.status}${f.cooldownSec ? ` · cooldown ${f.cooldownSec}dtk` : ''}`); }
+    { const ps = paperStats(state, cfg); log(`heartbeat: siklus ${c.cycles} · shortlist ${c.shortlisted} · dievaluasi unik ${c.evaluatedUnique} (evaluasi ${c.evaluated}) · alert ${c.alerts} · paper equity ${ps.equitySol.toFixed(4)} SOL pnlRealisasiHariIni ${ps.pnlTodaySol.toFixed(4)} posisi ${ps.openCount}/${cfg.paper.maxPositions} tertutup ${ps.closedCount} · monitorTP/SL ${cfg.paper.monitorSec}dtk runs ${c.paperMonitorRuns} · alertPool ${state.poolAlert?.counters.alerts ?? 0} siklusPool ${state.poolAlert?.counters.cycles ?? 0} · status ${f.status}${f.cooldownSec ? ` · cooldown ${f.cooldownSec}dtk` : ''}`); }
   }, cfg.ops.heartbeatSec * 1000);
 }
 

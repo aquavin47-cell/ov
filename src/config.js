@@ -36,6 +36,19 @@ export function validateConfig(cfg) {
     ['paper', 'maxQueue'], ['paper', 'queueExpiryMin'], ['paper', 'queueMaxAttempts'],
     ['paper', 'queueRetrySec'], ['paper', 'maxEntryAttemptsPerCycle'],
     ['paper', 'monitorSec'], ['paper', 'quoteStaleSec'],
+    ['poolAlert', 'cycleSec'], ['poolAlert', 'pageSize'],
+    ['poolAlert', 'maxGmgnChecksPerCycle'], ['poolAlert', 'minMarketCapUsd'],
+    ['poolAlert', 'maxMarketCapUsd'], ['poolAlert', 'minPoolAgeHours'],
+    ['poolAlert', 'minHolders'], ['poolAlert', 'maxBundlerPct'],
+    ['poolAlert', 'maxDevPct'], ['poolAlert', 'maxBotDegenPct'],
+    ['poolAlert', 'minDominancePct'], ['poolAlert', 'maxActiveCompetitors'],
+    ['poolAlert', 'minTotalTvlMcPct'], ['poolAlert', 'maxTotalTvlMcPct'],
+    ['poolAlert', 'minPoolTvlUsd'], ['poolAlert', 'minBinStep'],
+    ['poolAlert', 'maxBinStep'], ['poolAlert', 'minBaseFeePct'],
+    ['poolAlert', 'minFeeVolumePct'], ['poolAlert', 'minVolume1hUsd'],
+    ['poolAlert', 'minFeePacePctPerDay'], ['poolAlert', 'minFeePaceRatio'],
+    ['poolAlert', 'binWindow'], ['poolAlert', 'maxSingleBinPct'],
+    ['poolAlert', 'maxNearBinPct'], ['poolAlert', 'nearBinRadius'],
   ];
   for (const [sec, key] of need) {
     if (!cfg?.[sec] || !Number.isFinite(Number(cfg[sec][key]))) throw new Error(`config.json: ${sec}.${key} wajib angka`);
@@ -79,6 +92,15 @@ export function validateConfig(cfg) {
   }
   if (!(cfg.ops.maxStoredDecisions >= 1)) {
     throw new Error('config.json: ops.maxStoredDecisions wajib >=1');
+  }
+  const pa = cfg.poolAlert;
+  if (!(pa.cycleSec >= 300 && pa.pageSize >= 100 && pa.pageSize <= 1000
+    && pa.maxGmgnChecksPerCycle >= 1 && pa.maxGmgnChecksPerCycle <= 3
+    && pa.minMarketCapUsd < pa.maxMarketCapUsd
+    && pa.minTotalTvlMcPct < pa.maxTotalTvlMcPct
+    && pa.minBinStep < pa.maxBinStep && pa.binWindow >= 10
+    && Array.isArray(pa.rpcUrls) && pa.rpcUrls.length)) {
+    throw new Error('config.json: poolAlert tidak sah (siklus>=300dtk, GMGN maks 3/siklus pool)');
   }
   if (cfg.ops.miniappPort > 65535) throw new Error('config.json: ops.miniappPort wajib <= 65535');
   return cfg;

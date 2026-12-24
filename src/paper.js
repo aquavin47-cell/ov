@@ -10,6 +10,7 @@
 // Sampel paper-5 dibuang dan
 // tidak dicampur, hanya cooldown GMGN dipertahankan.
 import { scoreBand } from './agent.js';
+import { freshPoolAlertState, normalizePoolAlertState } from './poolalert.js';
 export const STATE_VERSION = 'early-signal-paper-6';
 export function freshState(cfg) {
   return {
@@ -44,6 +45,8 @@ export function freshState(cfg) {
       lastCycleAt: null, lastMonitorAt: null, lastError: null, lastNotice: null,
     },
     gmgnCooldownUntil: 0, gmgnCooldownReason: null,
+    // Alert pool memecoin DLMM: populasi terpisah, bukan sampel paper.
+    poolAlert: freshPoolAlertState(),
   };
 }
 export function normalizeState(raw, cfg) {
@@ -107,6 +110,7 @@ export function normalizeState(raw, cfg) {
     }
   }
   if (raw.feed && typeof raw.feed === 'object') Object.assign(s.feed, raw.feed);
+  s.poolAlert = normalizePoolAlertState(raw.poolAlert, cfg);
   s.gmgnCooldownUntil = Number(raw.gmgnCooldownUntil) || 0;
   s.gmgnCooldownReason = typeof raw.gmgnCooldownReason === 'string' ? raw.gmgnCooldownReason : null;
   return s;

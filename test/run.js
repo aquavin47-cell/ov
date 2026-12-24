@@ -9,6 +9,7 @@ import { summaryText, publicState, MINIAPP_PAGE, alertLine } from '../src/miniap
 import { rotate, isMainEntry, tryPaperEntry, monitorPaper, runPositionMonitor, _resetMonitorForTest, processPaperQueue, runCycle } from '../src/index.js';
 import { parseJupiterToken, jupiterGateReasons, fetchJupiterTokens, fetchJupiterQuote, parseJupiterQuote, SOL_MINT, _resetJupiterForTest } from '../src/jupiter.js';
 import { newOutcome, openOutcomeMints, updateOutcome, closeStaleOutcomes, outcomeStats } from '../src/outcome.js';
+import { parseMeteoraPool, poolGate, sampahGate, binWallGate, runPoolAlertCycle, _resetPoolAlertForTest } from '../src/poolalert.js';
 
 let pass = 0;
 const t = (name, fn) => { fn(); pass += 1; console.log(`ok ${pass} - ${name}`); };
@@ -169,7 +170,7 @@ t('miniapp PAPER sub menu Utama/Alert/Orders + fallback salin HTTP', () => {
   assert.match(sum, /Alert:.*dievaluasi unik:.*evaluasi.*siklus:/);
   assert.match(sum, /monitor TP\/SL 15dtk/);
   assert.doesNotMatch(sum, /Definisi|Denominator|Tolak terbanyak|Bukan rekomendasi/);
-  assert.ok(sum.split('\n').length <= 10);
+  assert.ok(sum.split('\n').length <= 11);
   assert.match(sum, /Band: 45-59 alert 0 paperTertutup 0/);
   const m = parseInfoSecurity(info, sec);
   const score = scoreCandidate(cand, m, { organicScore: 62 });
@@ -190,7 +191,7 @@ t('miniapp PAPER sub menu Utama/Alert/Orders + fallback salin HTTP', () => {
   assert.equal(publicState(s, CONFIG).paper.equitySol, CONFIG.paper.capitalSol);
 });
 t('tidak ada jalur live/wallet/signing/swap transaction di src aktif', () => {
-  const active = ['index.js', 'gmgn.js', 'play.js', 'paper.js', 'miniapp.js', 'config.js', 'env.js', 'jupiter.js', 'outcome.js', 'agent.js'];
+  const active = ['index.js', 'gmgn.js', 'play.js', 'paper.js', 'miniapp.js', 'config.js', 'env.js', 'jupiter.js', 'outcome.js', 'agent.js', 'poolalert.js'];
   for (const f of active) {
     const src = readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8');
     assert.ok(!/swap\/v1\/swap|signTransaction|privateKey|Keypair|sendTransaction/i.test(src), f);
@@ -833,5 +834,88 @@ await ta('siklus agent penuh: kotor skip tanpa skor, bersih >=60 jadi paper', as
   assert.equal(s.alerts[0].agent.action, 'paper');
   _resetGmgnForTest(); _resetJupiterForTest();
 });
+
+// ---- Alert pool memecoin DLMM (terpisah dari paper-6) ----
+const poolRow = (over = {}) => ({
+  address: 'PoolCheese', name: 'CHEESE-SOL', created_at: NOW - 30 * 3_600_000,
+  tvl: 32_000, volume: { '1h': 20_000, '24h': 130_000 },
+  fees: { '1h': 110, '24h': 3_000 }, protocol_fees: { '24h': 300 },
+  pool_config: { bin_step: 100, base_fee_pct: 2 }, is_blacklisted: false,
+  token_x: { address: 'MintCheese', symbol: 'CHEESE', decimals: 6, price: 0.0005,
+    holders: 3_000, market_cap: 510_000 },
+  token_y: { address: 'So11111111111111111111111111111111111111112', symbol: 'SOL',
+    decimals: 9, price: 60, holders: 1, market_cap: 1 },
+  ...over,
+});
+t('pool gate Adrian lolos + tiap gate menolak', () => {
+  const c = parseMeteoraPool(poolRow());
+  assert.equal(poolGate(c, [c], CONFIG, NOW).reasons.length, 0);
+  const wall = parseMeteoraPool(poolRow({ tvl: 120_000 }));
+  assert.ok(poolGate(wall, [wall], CONFIG, NOW).reasons.includes('tvl_mc_di_luar'));
+  const dead = parseMeteoraPool(poolRow({ fees: { '1h': 5, '24h': 3_000 } }));
+  const dr = poolGate(dead, [dead], CONFIG, NOW).reasons;
+  assert.ok(dr.includes('fee_pace_kecil') && dr.includes('fee_pace_mati'));
+  const comp = { ...c, pool: 'PoolLain', volume24hUsd: 50_000, tvlUsd: 5_000 };
+  assert.ok(poolGate(c, [c, comp], CONFIG, NOW).reasons.includes('pool_tidak_dominan'));
+});
+t('sampah pool: absen menolak, renounced wajib', () => {
+  const clean = { bundlerPct: 17, devPct: 0, botDegenPct: 20,
+    renouncedMint: 1, renouncedFreeze: true, honeypot: 0, canNotSell: 0, blacklist: 0 };
+  assert.equal(sampahGate(clean, CONFIG).length, 0);
+  assert.ok(sampahGate({ ...clean, bundlerPct: null }, CONFIG).includes('bundler_tidak_terukur'));
+  assert.ok(sampahGate({ ...clean, renouncedFreeze: 0 }, CONFIG).includes('freeze_belum_renounced'));
+  assert.ok(sampahGate({ ...clean, botDegenPct: 51 }, CONFIG).includes('bot_besar'));
+});
+t('tembok bin: tunggal dan ±2 bin menolak, jendela kosong menolak', () => {
+  const bins = Array.from({ length: 141 }, (_, i) => ({ binId: i - 70, valueUsd: 100 }));
+  assert.equal(binWallGate(bins, 0, CONFIG).reasons.length, 0);
+  const walled = bins.map(b => Math.abs(b.binId) <= 2 ? { ...b, valueUsd: 2_000 } : b);
+  const r = binWallGate(walled, 0, CONFIG).reasons;
+  assert.ok(r.includes('bin_tunggal_tembok') && r.includes('bin_aktif_tembok'));
+  assert.ok(binWallGate([], 0, CONFIG).reasons.includes('bin_tidak_terukur'));
+});
+await ta('siklus pool: alert terpisah, paper-6 tidak tersentuh', async () => {
+  _resetPoolAlertForTest(); _resetGmgnForTest();
+  const s = freshState(CONFIG);
+  s.counters.alerts = 108; s.counters.cycles = 695;
+  const jsonRes = (body) => ({ ok: true, status: 200,
+    headers: { get: () => null }, json: async () => body });
+  let gmgnCalls = 0;
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u.includes('dlmm.datapi.meteora.ag')) return jsonRes({ data: [poolRow()] });
+    if (u.includes('/v1/token/info')) { gmgnCalls += 1; return jsonRes({ code: 0, data: {
+      holder_count: 3_000, price: {}, stat: { dev_team_hold_rate: 0,
+        top_bundler_trader_percentage: 0.17, bot_degen_rate: 0.2 },
+      wallet_tags_stat: {} } }); }
+    if (u.includes('/v1/token/security')) { gmgnCalls += 1; return jsonRes({ code: 0, data: {
+      honeypot: 0, can_not_sell: 0, blacklist: 0, renounced_mint: 1,
+      renounced_freeze_account: 1 } }); }
+    throw new Error(`URL mock pool tidak dikenal ${u}`);
+  };
+  const binChecker = async () => binWallGate(
+    Array.from({ length: 141 }, (_, i) => ({ binId: i - 70, valueUsd: 100 })), 0, CONFIG);
+  const r = await runPoolAlertCycle(s, CONFIG,
+    { env: { GMGN_API_KEY: 'test' }, fetchImpl, noPacing: true, binChecker }, NOW);
+  assert.equal(r.alertsNow, 1);
+  assert.equal(gmgnCalls, 2);
+  assert.equal(s.poolAlert.alerts.length, 1);
+  assert.equal(s.poolAlert.counters.alerts, 1);
+  assert.equal(s.counters.alerts, 108); // Early Signal tidak berubah
+  assert.equal(s.counters.cycles, 695);
+  assert.equal(s.paper.positions.length, 0);
+  assert.ok(summaryText(s, CONFIG, NOW).includes('Pool DLMM (terpisah): alert 1'));
+  const pub = publicState(s, CONFIG, NOW);
+  assert.equal(pub.poolAlert.alerts.length, 1);
+  assert.ok(MINIAPP_PAGE.includes('Pool Memecoin') && MINIAPP_PAGE.includes('showAlertSub'));
+  // Normalize state paper-6 lama tanpa poolAlert: sampel utuh, pool kosong.
+  const old = normalizeState({ version: 'early-signal-paper-6',
+    counters: { alerts: 108, cycles: 695 }, paper: { cashSol: 0.9463 } }, CONFIG);
+  assert.equal(old.counters.alerts, 108);
+  assert.equal(old.paper.cashSol, 0.9463);
+  assert.equal(old.poolAlert.counters.alerts, 0);
+  _resetGmgnForTest();
+});
+
 
 console.log(`\n${pass} tes lolos`);

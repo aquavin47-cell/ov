@@ -1,5 +1,5 @@
 {
-  "description": "Early Signal Alpha Feed + paper entry token Solana — PAPER dipaksa, tanpa live/wallet/signing/swap. Skor [Kita].",
+  "description": "Early Signal Alpha Feed + paper entry token Solana \u2014 PAPER dipaksa, tanpa live/wallet/signing/swap. Skor [Kita].",
   "engines": {
     "node": ">=22"
   },
@@ -12,5 +12,9 @@
     "test": "node test/run.js && node src/index.js --demo"
   },
   "type": "module",
-  "version": "0.1.0"
+  "version": "0.1.0",
+  "dependencies": {
+    "@meteora-ag/dlmm": "1.9.17",
+    "@solana/web3.js": "1.98.4"
+  }
 }

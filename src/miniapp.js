@@ -68,7 +68,8 @@ export function summaryText(state, cfg, ts = Date.now()) {
     (() => { const bs = bandStats(state, cfg);
       const one = (b) => `${b} alert ${bs[b].alerts} paperTertutup ${bs[b].paperClosed} exp ${pct(bs[b].paperExpectancyPct)}`;
       return `Band: ${one('45-59')} · ${one('60-74')} · ${one('>=75')}`; })(),
-    `Status: ${f.status || '-'}`,
+    `Pool DLMM (terpisah): alert ${state.poolAlert?.counters.alerts ?? 0} · siklus ${state.poolAlert?.counters.cycles ?? 0} · lolos gate pool ${state.poolAlert?.counters.poolPassed ?? 0} · GMGN dicek ${state.poolAlert?.counters.gmgnChecked ?? 0} · bin dicek ${state.poolAlert?.counters.binChecked ?? 0}`,
+    `Status: ${f.status || '-'} · pool: ${state.poolAlert?.feed.status || '-'}`, 
   ].join('\n');
 }
 // Tampilan saja: keputusan identik (mint+aksi+alasan) yang berulang
@@ -103,13 +104,16 @@ export function publicState(state, cfg, ts = Date.now()) {
     bandStats: bandStats(state, cfg),
     orders: [...state.paper.orders].slice(-100).reverse(),
     alerts: [...state.alerts].slice(-100).reverse(),
+    poolAlert: state.poolAlert ? { counters: state.poolAlert.counters,
+      feed: state.poolAlert.feed,
+      alerts: [...state.poolAlert.alerts].slice(-50).reverse() } : null,
     summary: summaryText(state, cfg, ts),
   };
 }
 export const MINIAPP_PAGE = `<!doctype html><html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Early Signal Paper</title>
 <style>
-*{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;background:radial-gradient(1200px 500px at 50% -10%,#1e293b,#0b0f17 60%);color:#e8edf5;margin:0;padding:16px 16px 40px;max-width:760px;margin-inline:auto}
+*{box-sizing:border-box}body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:radial-gradient(900px 420px at 50% -8%,#243349,#0b0f17 62%);color:#e8edf5;margin:0;padding:18px 14px 44px;max-width:720px;margin-inline:auto;-webkit-font-smoothing:antialiased}
 h2{margin:0;font-size:24px;letter-spacing:-.02em}h3{margin:22px 0 10px;font-size:16px;color:#cbd5e1}
 .badge{background:#14532d;color:#bbf7d0;padding:3px 11px;border-radius:99px;font-size:12px;font-weight:700}
 .warn{background:#713f12;color:#fde68a;padding:3px 11px;border-radius:99px;font-size:12px;font-weight:700}
@@ -118,20 +122,26 @@ h2{margin:0;font-size:24px;letter-spacing:-.02em}h3{margin:22px 0 10px;font-size
 .tabs button{flex:1;background:#141b29;color:#93a4bd;border:1px solid #263248;border-radius:12px;padding:11px 6px;font-size:15px;font-weight:600;min-height:46px}
 .tabs button.on{background:#e8edf5;color:#0b0f17;border-color:#e8edf5}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
-.card{background:linear-gradient(160deg,#182233,#121a29);border:1px solid #263248;border-radius:16px;padding:14px}
+.card{background:linear-gradient(160deg,rgba(30,41,59,.92),rgba(18,26,41,.92));border:1px solid #2b3a52;border-radius:18px;padding:15px;box-shadow:0 8px 24px rgba(0,0,0,.28)}
 .card small{color:#93a4bd;font-size:12px;text-transform:uppercase;letter-spacing:.06em}
 .card b{font-size:21px;display:block;margin-top:5px;letter-spacing:-.01em}
 .card .sub{color:#93a4bd;font-size:13px;margin-top:3px}
-.hero{grid-column:1/-1;text-align:center;padding:20px 14px}.hero b{font-size:34px}
+.hero{grid-column:1/-1;text-align:center;padding:22px 14px}.hero b{font-size:38px;letter-spacing:-.03em}
 .pos{color:#4ade80}.neg{color:#f87171}.note{color:#93a4bd}
 button{background:#1d2739;color:#e8edf5;border:1px solid #334155;border-radius:99px;padding:9px 18px;min-height:44px;font-size:15px}
 pre{white-space:pre-wrap;background:#121a29;border:1px solid #263248;padding:14px;border-radius:16px;font-size:13px;line-height:1.5}
-.row{background:#121a29;border:1px solid #263248;border-radius:16px;padding:14px;margin:10px 0;font-size:14px;line-height:1.55;word-break:break-word}
+.row{background:linear-gradient(160deg,rgba(24,34,51,.9),rgba(18,26,41,.9));border:1px solid #2b3a52;border-radius:18px;padding:15px;margin:10px 0;font-size:14px;line-height:1.6;word-break:break-word;box-shadow:0 6px 18px rgba(0,0,0,.22)}
 .line{display:flex;justify-content:space-between;gap:10px;padding:11px 14px;background:#121a29;border:1px solid #263248;border-radius:14px;margin:8px 0;font-size:14px}
 .line b{white-space:nowrap}input{background:#121a29;color:#fff;border:1px solid #334155;border-radius:10px;padding:10px;font-size:16px}
 .caWrap{margin-top:6px}.caText{width:100%;background:#0b0f17;color:#e8edf5;border:1px solid #334155;border-radius:10px;padding:10px;font-size:16px;line-height:1.4;word-break:break-all;user-select:text;-webkit-user-select:text;resize:none}
 .copyCaBtn{margin-top:8px}.caMsg{margin-left:8px;font-size:14px}
 section{display:none}section.on{display:block}
+.subtabs{display:flex;gap:6px;margin:4px 0 6px}
+.subtabs button{flex:1;background:#141b29;color:#93a4bd;border:1px solid #263248;border-radius:12px;padding:10px 6px;font-size:14px;font-weight:600;min-height:44px}
+.subtabs button.on{background:#334155;color:#fff;border-color:#475569}
+.poolTag{background:#164e63;color:#a5f3fc;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:700}
+.metricGrid{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;margin:8px 0}
+.metricGrid span{color:#93a4bd}.metricGrid b{color:#e8edf5}
 </style></head><body>
 <div class="head"><h2>Early Signal</h2><span class="badge">PAPER</span><span class="warn">BELUM SIAP LIVE</span><span class="clock" id="clock"></span></div>
 <nav class="tabs">
@@ -149,10 +159,14 @@ section{display:none}section.on{display:block}
 <button onclick="closeManual()" style="margin-top:8px">Tutup kotak salin manual</button></div>
 <h3>Reset data</h3><input id="rst" placeholder="ketik RESET"> <button onclick="resetData()">Reset data</button>
 <p class="note" style="font-size:13px">update terakhir <span id="upd"></span> · reset hanya menghapus data paper+alert</p></section>
-<section id="tab-alert"><div id="alerts"></div></section>
+<section id="tab-alert"><div class="subtabs">
+<button id="subBtn-early" class="on" onclick="showAlertSub('early')">Early Signal</button>
+<button id="subBtn-pool" onclick="showAlertSub('pool')">Pool Memecoin</button>
+</div><div id="alerts"></div><div id="poolAlerts" style="display:none"></div></section>
 <section id="tab-orders"><div id="orders"></div></section>
 <script>
-let data=null,activeTab='main';
+let data=null,activeTab='main',alertSub='early';
+function showAlertSub(t){alertSub=t;document.getElementById('alerts').style.display=t==='early'?'':'none';document.getElementById('poolAlerts').style.display=t==='pool'?'':'none';document.getElementById('subBtn-early').className=t==='early'?'on':'';document.getElementById('subBtn-pool').className=t==='pool'?'on':''}
 const f=(n,d=0)=>n==null?'–':Number(n).toLocaleString('id-ID',{maximumFractionDigits:d,minimumFractionDigits:d});
 const sol=(n,d=4)=>n==null?'–':(n>=0?'+':'')+f(n,d)+' SOL';
 const pct=n=>n==null?'–':(n>=0?'+':'')+f(n,1)+'%';
@@ -187,6 +201,17 @@ function render(){if(!data)return;const c=data.counters,p=data.paper||{};
  +((data.alerts||[]).map(a=>{const m=a.metrics;const age=m.ageMin==null?'tidak terukur':m.ageMin<60?m.ageMin+'m':Math.floor(m.ageMin/60)+'j '+(m.ageMin%60)+'m';const yn=v=>v==null?'tidak terukur':v?'Yes':'No';
   return '<div class="row">🟣 <b>EARLY Signal · SOL</b><br><b>$'+esc(a.symbol)+'&nbsp; '+a.score.total+'/100</b> [Kita]<br>👀 Alpha Feed · '+esc(a.conviction||'')+' · paper '+esc(a.paper&&a.paper.status||'belum dicoba')+(a.paper&&a.paper.reason?' ('+esc(a.paper.reason)+')':'')+'<br>🤖 Agent: '+esc(a.agent&&a.agent.action||'tidak terukur')+' · band '+esc(a.agent&&a.agent.band||'tidak terukur')+' · alasan '+esc(a.agent&&a.agent.reasons?a.agent.reasons.join(', '):'tidak terukur')+' · prioritas discovery '+(m.discoveryPriority==null?'tidak terukur':f(m.discoveryPriority,1))+'<br><br>🎯 First Early Catch<br>💰 MCap $'+f(m.marketCapUsd)+'<br>💵 Price '+(m.priceUsd==null?'tidak terukur':'$'+Number(m.priceUsd).toLocaleString('en-US',{maximumSignificantDigits:6}))+'<br>💧 Liquidity $'+f(m.liquidityUsd)+'<br>🕐 Detected '+new Date(a.at).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB<br>⏳ Token age '+age+'<br><br>🧠 Smart Money <span class="note">(GMGN wallet tags)</span><br>Smart wallets '+(m.smartWallets==null&&m.renownedWallets==null?'tidak terukur':f((m.smartWallets||0)+(m.renownedWallets||0)))+'<br>Buy pressure '+(m.buyPressurePct==null?'tidak terukur':f(m.buyPressurePct)+'%')+'<br>Scan volume $'+f(m.scanVolumeUsd)+' (1h)<br><br>🛡️ Risk Analysis<br>Risk '+esc(a.risk&&a.risk.level||'tidak terukur')+' · Snipers '+(a.risk&&a.risk.snipers!=null?f(a.risk.snipers):'tidak terukur')+'<br>Insider '+yn(a.risk&&a.risk.insider)+' · Bundled '+yn(a.risk&&a.risk.bundled)+'<br><span class="note">skor momentum '+a.score.parts.momentum+'/30 · likuiditas '+a.score.parts.likuiditas+'/20 · holder/smart '+a.score.parts.holderSmart+'/20 · safety '+a.score.parts.safety+'/30</span><br>holder '+f(m.holders)+' · bundler '+f(m.bundlerPct,1)+'% · top10 '+f(m.top10Pct,1)+'% · dev '+f(m.devPct,1)+'% · bot '+f(m.botDegenCount)+' ('+f(m.botDegenPct,1)+'%) · wash '+(m.isWashTrading==null?'tidak terukur':m.isWashTrading?'YA':'tidak')+'<br>Jupiter organic '+(a.jupiter?f(a.jupiter.organicScore,1):'tidak terindeks/tidak terukur')+' · devBalance '+(a.jupiter&&a.jupiter.devBalancePct!=null?f(a.jupiter.devBalancePct,1)+'%':'tidak terukur')+' · topHolders '+(a.jupiter&&a.jupiter.topHoldersPct!=null?f(a.jupiter.topHoldersPct,1)+'%':'tidak terukur')+' · organicBuyers1h '+(a.jupiter&&a.jupiter.numOrganicBuyers1h!=null?f(a.jupiter.numOrganicBuyers1h):'tidak terukur')+' · traders1h '+(a.jupiter&&a.jupiter.numTraders1h!=null?f(a.jupiter.numTraders1h):'tidak terukur')+'<br><br>📜 Thesis<br>🟣 '+esc(a.thesis||'Momentum belum terkonfirmasi.')+'<br>hasil alert: '+esc(!a.outcome||a.outcome.status==='tidak_terukur'?'tidak terukur':a.outcome.status+' '+(a.outcome.finalPct==null?'':pct(a.outcome.finalPct)))+'<br><br>CA'+caBox(a.mint)+'</div>'}).join('')
   ||'<div class="row">belum ada alert</div>');
+ const pa=data.poolAlert||{counters:{},feed:{},alerts:[]};const pc=pa.counters||{};
+ document.getElementById('poolAlerts').innerHTML='<h3>Pool Memecoin DLMM <span class="poolTag">ALERT SAJA</span></h3>'
+ +'<div class="row">alert pool '+(pc.alerts||0)+' · siklus '+(pc.cycles||0)+' · lolos gate pool '+(pc.poolPassed||0)+' · GMGN dicek '+(pc.gmgnChecked||0)+' · bin dicek '+(pc.binChecked||0)
+ +'<br><span class="note">'+esc(pa.feed&&pa.feed.status||'menunggu siklus pool pertama')+'</span>'
+ +'<br><span class="note">tolak: '+esc(Object.entries(pc.rejects||{}).sort((a,b)=>b[1]-a[1]).slice(0,6).map(([k,v])=>k+'='+v).join(', ')||'-')+'</span>'
+ +(pa.feed&&pa.feed.lastError?'<br><span class="neg">error pool: '+esc(pa.feed.lastError)+'</span>':'')
+ +'<br><span class="note">statistik terpisah dari Early Signal/paper; bukan entry/deposit/LP</span></div>'
+ +((pa.alerts||[]).map(a=>{const m=a.metrics||{};return '<div class="row">🌊 <b>POOL DLMM</b> <span class="poolTag">ALERT SAJA</span><br><b>$'+esc(a.symbol)+'</b> · '+esc(a.poolName||'')+'<br><span class="note">'+new Date(a.at).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB · umur pool '+f(m.poolAgeHours,1)+' jam</span>'
+ +'<div class="metricGrid"><span>MC</span><b>$'+f(m.marketCapUsd)+'</b><span>Holder</span><b>'+f(m.holders)+'</b><span>TVL pool</span><b>$'+f(m.tvlUsd)+'</b><span>TVL total/MC</span><b>'+f(m.totalTvlMcPct,1)+'%</b><span>Dominansi</span><b>'+f(m.dominancePct,1)+'%</b><span>Kompetitor aktif</span><b>'+(m.competitors??'–')+'</b><span>Vol 1 jam</span><b>$'+f(m.volume1hUsd)+'</b><span>Fee pace</span><b>'+f(m.feePacePctPerDay,1)+'%/hari</b><span>Bin step / base fee</span><b>'+(m.binStep??'–')+' / '+f(m.baseFeePct,2)+'%</b><span>Bin ±2 / tunggal</span><b>'+f(m.nearBinPct,1)+'% / '+f(m.maxSingleBinPct,1)+'%</b><span>Bundler/dev/bot</span><b>'+f(m.bundlerPct,1)+'% / '+f(m.devPct,1)+'% / '+f(m.botDegenPct,1)+'%</b></div>'
+ +esc((a.reasons||[]).join(' · '))+'<br><br>CA'+caBox(a.mint)+'<br>Pool'+caBox(a.pool)+'</div>'}).join('')
+  ||'<div class="row note">belum ada alert pool yang lolos semua gate</div>');
  document.getElementById('orders').innerHTML='<h3>Posisi terbuka</h3>'
  +((data.positions||[]).map(x=> '<div class="row"><b>$'+esc(x.symbol)+'</b> · skor '+(x.score??'–')+' · band '+esc(x.band||'–')+' · '+esc(x.conviction||'')+'<br>alasan agent: '+esc((x.agentReasons||[]).join(', ')||'–')+'<br>size '+f(x.sizeSol,4)+' SOL · biaya entry '+f(x.entryFeeSol,4)+' SOL · sell-probe '+f(x.sellProbeProceedsSol,4)+' SOL<br>return sekarang <b class="'+cls(x.lastReturnPct)+'">'+pct(x.lastReturnPct)+'</b> · nilai keluar bersih '+f(x.lastNetProceedsSol,4)+' SOL<br>dibuka '+new Date(x.openedAt).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB · TP +30% · SL -20% · time-stop 24jam<br>CA'+caBox(x.mint)+'</div>').join('')||'<div class="row note">tidak ada posisi terbuka</div>')
  +'<h3>Antrean paper (prioritas skor)</h3>'

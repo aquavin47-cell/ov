@@ -41,7 +41,7 @@ export function restoreGmgnCooldown(until, reason = null, now = Date.now()) {
   }
   return state.cooldownUntil;
 }
-export function _resetGmgnForTest() {
+export function _resetGmgnForTest() { gmgnQueue = Promise.resolve();
   state.cooldownUntil = 0; state.authBackoffMs = 2 * 60_000; state.rateBackoffMs = 5_000; state.lastRequestAt = 0; state.cooldownReason = null;
   for (const k of Object.keys(stats)) stats[k] = k === 'lastError' ? null : 0;
 }
@@ -150,7 +150,16 @@ async function pace(cfg, opts) {
 // sekali lagi. Banned dan 429 tanpa reset resmi tidak pernah
 // di-retry; cooldown dicatat pemanggil. Mengembalikan jumlah
 // request yang benar-benar dibuat.
-async function gmgnRequestRetry(path, params, cfg, opts, kind, body = null) {
+// Antrean serial bersama: discovery paper-6 dan alert pool tidak
+// pernah burst bersamaan; pacing 2 detik berlaku global.
+let gmgnQueue = Promise.resolve();
+function gmgnRequestRetry(path, params, cfg, opts, kind, body = null) {
+  const run = () => gmgnRequestRetryNow(path, params, cfg, opts, kind, body);
+  const p = gmgnQueue.then(run, run);
+  gmgnQueue = p.catch(() => {});
+  return p;
+}
+async function gmgnRequestRetryNow(path, params, cfg, opts, kind, body = null) {
   let requests = 0;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (Date.now() < state.cooldownUntil) {

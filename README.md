@@ -129,3 +129,28 @@ pm2 stop narasi && cd ~/obicle-paper && git pull && npm test && pm2 restart nara
 `.env` lama berisi `GMGN_API_KEY`; `JUPITER_API_KEY` untuk
 quote paper dan Tokens v2. Sampel mulai bersih dari nol
 (state `early-signal-paper-6`).
+
+## Alert pool memecoin DLMM (submenu Alert, terpisah)
+
+Atas perintah user 24 Des 2026: alert pool memecoin Meteora DLMM
+gate Adrian di submenu Alert > Pool Memecoin. **Alert saja**:
+tanpa entry, deposit, LP, live, wallet, signing, atau swap.
+Statistik, alert, dan cooldown terpisah total dari Early
+Signal/paper-6; definisi dan sampel paper-6 tidak berubah dan
+tidak di-reset oleh patch ini. Ambang **[Kita]**: MC $150K–$2M,
+umur pool ≥6 jam, holder ≥1.000, sampah GMGN bundler ≤20% /
+dev ≤5% / bot ≤50% + mint/freeze renounced (absen = tolak),
+pool dominan ≥80% volume24 Meteora token itu, kompetitor aktif
+≤2, total TVL/MC 2–10%, TVL pool ≥$10K, bin step 80–125,
+base fee ≥1%, fee/volume ≥1,5%, vol1h ≥$3K, fee pace 1 jam
+≥3%/hari dan ≥0,3× rata-rata 24 jam, tembok bin jendela ±70:
+bin tunggal ≤3% dan ±2 bin aktif ≤8%.
+
+Budget **[Kita]**: siklus pool 15 menit, Meteora 1 request
+1.000 pool + maks 3 query kompetitor; GMGN hanya kandidat
+lolos gate pool, maks 3 mint × info+security = 6 request/
+15 menit (0,4/menit) lewat antrean+pacing 2 detik yang sama
+dengan paper-6 (7,5/menit), total rata-rata maks 7,9/menit.
+Cache sampah 60 menit, cooldown alert 6 jam/mint+pool, bin RPC
+maks 3 pool/siklus sesudah GMGN lolos. 429 GMGN = cooldown
+bersama, nol request selama cooldown.
