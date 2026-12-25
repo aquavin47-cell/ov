@@ -9,6 +9,20 @@ wallet, signing, atau swap transaction. Bukan rekomendasi beli.
 Skor dan semua ambang **[Kita]**, bukan skor proprietary atau
 label smart money Degen Hunter.
 
+## Analisis menang vs kalah (shadow saja)
+
+Tab Orders Mini App menampilkan analisis order tertutup menang
+vs kalah per fitur entry (skor/band, MC, likuiditas, holder,
+bundler/dev/bot/top10, vol/swaps, umur, organic, smart wallet,
+jam WIB): median menang vs kalah, AUC pemisahan, dan bucket
+tetap **[Kita]**. Fitur order lama diambil dari alert tersimpan
+yang membuka posisi itu; yang tidak ketemu dilabeli tidak
+terukur. Posisi baru menyimpan snapshot fitur entry. Teks
+lengkap bisa disalin dari Mini App atau `GET /api/analysis`.
+Usulan filter hanya label **shadow** untuk trade baru — sampel
+kecil dan banyak fitur rawan overfit, bukan gate, dan analisis
+ini tidak mengubah definisi/sampel paper-6.
+
 ## Definisi alert
 
 - Discovery tiap 2 menit: GMGN trenches (new/near/completed,

@@ -10,6 +10,7 @@ import { rotate, isMainEntry, tryPaperEntry, monitorPaper, runPositionMonitor, _
 import { parseJupiterToken, jupiterGateReasons, fetchJupiterTokens, fetchJupiterQuote, parseJupiterQuote, SOL_MINT, _resetJupiterForTest } from '../src/jupiter.js';
 import { newOutcome, openOutcomeMints, updateOutcome, closeStaleOutcomes, outcomeStats } from '../src/outcome.js';
 import { parseMeteoraPool, poolGate, sampahGate, binWallGate, runPoolAlertCycle, _resetPoolAlertForTest } from '../src/poolalert.js';
+import { winLossAnalysis, analysisText, auc, entryFeatures } from '../src/analysis.js';
 
 let pass = 0;
 const t = (name, fn) => { fn(); pass += 1; console.log(`ok ${pass} - ${name}`); };
@@ -191,7 +192,7 @@ t('miniapp PAPER sub menu Utama/Alert/Orders + fallback salin HTTP', () => {
   assert.equal(publicState(s, CONFIG).paper.equitySol, CONFIG.paper.capitalSol);
 });
 t('tidak ada jalur live/wallet/signing/swap transaction di src aktif', () => {
-  const active = ['index.js', 'gmgn.js', 'play.js', 'paper.js', 'miniapp.js', 'config.js', 'env.js', 'jupiter.js', 'outcome.js', 'agent.js', 'poolalert.js'];
+  const active = ['index.js', 'gmgn.js', 'play.js', 'paper.js', 'miniapp.js', 'config.js', 'env.js', 'jupiter.js', 'outcome.js', 'agent.js', 'poolalert.js', 'analysis.js'];
   for (const f of active) {
     const src = readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8');
     assert.ok(!/swap\/v1\/swap|signTransaction|privateKey|Keypair|sendTransaction/i.test(src), f);
@@ -917,5 +918,68 @@ await ta('siklus pool: alert terpisah, paper-6 tidak tersentuh', async () => {
   _resetGmgnForTest();
 });
 
+
+t('analisis menang/kalah: gabung alert, AUC, bucket, shadow saja', () => {
+  assert.equal(auc([2, 3], [1, 1]), 1);
+  assert.equal(auc([1], [1]), 0.5);
+  const s = freshState(CONFIG);
+  // 40 order: likuiditas tinggi menang, rendah kalah; fitur dari
+  // alert tersimpan via positionId seperti state VPS lama.
+  for (let i = 0; i < 80; i++) {
+    const win = i % 2 === 0;
+    const openedAt = NOW - (80 - i) * 3_600_000;
+    s.alerts.push({ at: openedAt - 60_000, mint: `MintA${i}`, symbol: `A${i}`,
+      score: { total: 65, parts: {} }, agent: { band: '60-74' },
+      paper: { status: 'dibuka', positionId: `pos-${i}` },
+      jupiter: { organicScore: win ? 80 : 40 },
+      metrics: { marketCapUsd: 60_000, liquidityUsd: win ? 60_000 : 8_000,
+        holders: win ? 900 : 120, ageMin: 30, bundlerPct: 8, devPct: 0,
+        botDegenPct: 25, top10Pct: 20, volume5mUsd: 2_000, volume1hUsd: 20_000,
+        swaps5m: 30, buyPressurePct: 55, smartWallets: win ? 4 : 0,
+        renownedWallets: 0, discoveryPriority: 55 } });
+    s.paper.orders.push({ id: `pos-${i}`, mint: `MintA${i}`, symbol: `A${i}`,
+      score: 65, band: '60-74', openedAt, closedAt: openedAt + 600_000,
+      closeReason: win ? 'tp' : 'sl', pnlSol: win ? 0.015 : -0.011,
+      returnPct: win ? 30 : -22, sizeSol: 0.05, entryMcapUsd: 60_000 });
+  }
+  // 1 order tanpa alert: tidak terukur, bukan nol.
+  s.paper.orders.push({ id: 'pos-x', mint: 'MintX', symbol: 'X', score: 62,
+    band: '60-74', openedAt: NOW, closedAt: NOW + 60_000, closeReason: 'sl',
+    pnlSol: -0.01, returnPct: -20, sizeSol: 0.05, entryMcapUsd: 30_000 });
+  const a = winLossAnalysis(s);
+  assert.equal(a.closed, 81); assert.equal(a.wins, 40); assert.equal(a.losses, 41);
+  assert.equal(a.matched, 80); assert.equal(a.unmatched, 1);
+  const liq = a.features.find((f) => f.key === 'liquidityUsd');
+  assert.equal(liq.auc, 1);
+  assert.equal(liq.medianWin, 60_000); assert.equal(liq.medianLoss, 8_000);
+  assert.equal(liq.measured, 80); assert.equal(liq.unmeasured, 1);
+  assert.ok(a.proposals.some((p) => p.key === 'liquidityUsd' && p.stable));
+  const txt = analysisText(s, NOW);
+  assert.ok(txt.includes('SHADOW saja') && txt.includes('bukan gate'));
+  assert.ok(txt.includes('overfit'));
+  const pub = publicState(s, CONFIG, NOW);
+  assert.equal(pub.analysis.closed, 81);
+  assert.ok(pub.analysisText.includes('Analisis menang vs kalah'));
+  assert.ok(MINIAPP_PAGE.includes('Analisis menang vs kalah')
+    && MINIAPP_PAGE.includes('Salin analisis'));
+  // Definisi/sampel tidak berubah: state version tetap paper-6.
+  assert.equal(s.version, 'early-signal-paper-6');
+});
+t('snapshot fitur entry tersimpan di posisi baru', () => {
+  const s = freshState(CONFIG);
+  const alert = { mint: 'MintSnap', symbol: 'SNAP', score: { total: 66 },
+    agent: { band: '60-74', reasons: [] },
+    jupiter: { organicScore: 70 },
+    metrics: { marketCapUsd: 50_000, liquidityUsd: 20_000, holders: 400,
+      bundlerPct: 5, devPct: 0, botDegenPct: 20, top10Pct: 18,
+      volume5mUsd: 1_500, swaps5m: 25, ageMin: 20, smartWallets: 2,
+      renownedWallets: 1, discoveryPriority: 50 } };
+  assert.equal(entryFeatures(alert).liquidityUsd, 20_000);
+  const r = openPaperPosition(s, alert, { outAmount: '1000' },
+    { outAmount: '49000000' }, CONFIG, NOW);
+  assert.equal(r.opened, true);
+  assert.equal(r.position.entryFeatures.organicScore, 70);
+  assert.equal(r.position.entryFeatures.smartWallets, 2);
+});
 
 console.log(`\n${pass} tes lolos`);

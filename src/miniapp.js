@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 // Keterangan/CA siap salin fallback HTTP (textarea + execCommand,
 // refresh dijeda saat salin manual).
 import { paperStats, bandStats } from './paper.js';
+import { winLossAnalysis, analysisText } from './analysis.js';
 const fmt = (n, d = 0) => n == null || !Number.isFinite(Number(n)) ? '–'
   : Number(n).toLocaleString('id-ID', { maximumFractionDigits: d, minimumFractionDigits: d });
 const priceFmt = (n) => n == null || !Number.isFinite(Number(n)) ? 'tidak terukur'
@@ -108,6 +109,10 @@ export function publicState(state, cfg, ts = Date.now()) {
       feed: state.poolAlert.feed,
       alerts: [...state.poolAlert.alerts].slice(-50).reverse() } : null,
     summary: summaryText(state, cfg, ts),
+    // Analisis menang vs kalah: baca saja, hipotesis shadow,
+    // tidak mengubah definisi/sampel paper-6.
+    analysis: winLossAnalysis(state),
+    analysisText: analysisText(state, ts),
   };
 }
 export const MINIAPP_PAGE = `<!doctype html><html lang="id"><head><meta charset="utf-8">
@@ -212,7 +217,18 @@ function render(){if(!data)return;const c=data.counters,p=data.paper||{};
  +'<div class="metricGrid"><span>MC</span><b>$'+f(m.marketCapUsd)+'</b><span>Holder</span><b>'+f(m.holders)+'</b><span>TVL pool</span><b>$'+f(m.tvlUsd)+'</b><span>TVL total/MC</span><b>'+f(m.totalTvlMcPct,1)+'%</b><span>Dominansi</span><b>'+f(m.dominancePct,1)+'%</b><span>Kompetitor aktif</span><b>'+(m.competitors??'–')+'</b><span>Vol 1 jam</span><b>$'+f(m.volume1hUsd)+'</b><span>Fee pace</span><b>'+f(m.feePacePctPerDay,1)+'%/hari</b><span>Bin step / base fee</span><b>'+(m.binStep??'–')+' / '+f(m.baseFeePct,2)+'%</b><span>Bin ±2 / tunggal</span><b>'+f(m.nearBinPct,1)+'% / '+f(m.maxSingleBinPct,1)+'%</b><span>Bundler/dev/bot</span><b>'+f(m.bundlerPct,1)+'% / '+f(m.devPct,1)+'% / '+f(m.botDegenPct,1)+'%</b></div>'
  +esc((a.reasons||[]).join(' · '))+'<br><br>CA'+caBox(a.mint)+'<br>Pool'+caBox(a.pool)+'</div>'}).join('')
   ||'<div class="row note">belum ada alert pool yang lolos semua gate</div>');
- document.getElementById('orders').innerHTML='<h3>Posisi terbuka</h3>'
+ const an=data.analysis||{features:[],proposals:[]};
+ document.getElementById('orders').innerHTML='<h3>Analisis menang vs kalah <span class="poolTag">SHADOW SAJA</span></h3>'
+ +'<div class="row">tertutup '+(an.closed||0)+' · menang '+(an.wins||0)+' · kalah '+(an.losses||0)+' · WR '+(an.winRatePct==null?'–':f(an.winRatePct,1)+'%')+' · expectancy '+pct(an.expectancyPct)
+ +'<br>fitur entry ketemu '+(an.matched||0)+'/'+(an.closed||0)+' order; sisanya tidak terukur, bukan nol.'
+ +'<br><span class="note">hipotesis filter dari sampel yang sama, bukan gate; definisi/sampel paper-6 tidak berubah. Sampel kecil + banyak fitur = rawan overfit.</span></div>'
+ +((an.features||[]).slice(0,8).map(x=>'<div class="line"><span><b>'+esc(x.label)+'</b> · median menang '+(x.medianWin==null?'tidak terukur':f(x.medianWin,1))+esc(x.unit)+' vs kalah '+(x.medianLoss==null?'tidak terukur':f(x.medianLoss,1))+esc(x.unit)+'</span><b>AUC '+(x.auc==null?'–':f(x.auc,2))+'</b></div>').join('')||'<div class="row note">belum ada order tertutup untuk dianalisis</div>')
+ +'<div class="row"><b>Usulan filter shadow</b><br>'
+ +((an.proposals||[]).map(p=>esc(p.feature)+' '+esc(p.bucket)+': n='+p.n+' WR '+f(p.winRatePct,0)+'% exp '+pct(p.expectancyPct)+' · '+(p.stable?'stabil dua paruh':'tidak stabil dua paruh')).join('<br>')
+  ||'tidak ada bucket tetap n>=20 yang layak diusulkan dari sampel ini; jangan paksa filter.')
+ +'</div><pre>'+esc(data.analysisText||'')+'</pre>'
+ +'<button type="button" onclick="copyAnalysis(this)">Salin analisis</button> <span id="analysisMsg" role="status" aria-live="polite" style="margin-left:8px;font-size:14px"></span>'
+ +'<h3>Posisi terbuka</h3>'
  +((data.positions||[]).map(x=> '<div class="row"><b>$'+esc(x.symbol)+'</b> · skor '+(x.score??'–')+' · band '+esc(x.band||'–')+' · '+esc(x.conviction||'')+'<br>alasan agent: '+esc((x.agentReasons||[]).join(', ')||'–')+'<br>size '+f(x.sizeSol,4)+' SOL · biaya entry '+f(x.entryFeeSol,4)+' SOL · sell-probe '+f(x.sellProbeProceedsSol,4)+' SOL<br>return sekarang <b class="'+cls(x.lastReturnPct)+'">'+pct(x.lastReturnPct)+'</b> · nilai keluar bersih '+f(x.lastNetProceedsSol,4)+' SOL<br>dibuka '+new Date(x.openedAt).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB · TP +30% · SL -20% · time-stop 24jam<br>CA'+caBox(x.mint)+'</div>').join('')||'<div class="row note">tidak ada posisi terbuka</div>')
  +'<h3>Antrean paper (prioritas skor)</h3>'
  +((data.queue||[]).map(q=>'<div class="line"><span><b>$'+esc(q.symbol)+'</b> · skor '+(q.score??'–')+' · band '+esc(q.band||'–')+' · percobaan '+q.attempts+'</span><span class="note">'+esc(q.reason||'')+'</span></div>').join('')||'<div class="row note">antrean kosong</div>')
@@ -249,6 +265,15 @@ async function copySummary(btn){if(!data||!data.summary){setCopyMsg('Data belum 
  copyManual=true;document.getElementById('sumManual').style.display='';
  const ta=document.getElementById('sumText');ta.value=text;ta.focus();ta.select();ta.setSelectionRange(0,text.length);
  setCopyMsg('Salin otomatis ditolak browser (HTTP). Teks terpilih: tekan lama lalu Salin. Refresh dijeda.',false)}
+async function copyAnalysis(btn){pauseRefresh();const text=data&&data.analysisText||'';
+ const msg=document.getElementById('analysisMsg');
+ const done=()=>{btn.textContent='Analisis tersalin ✓';if(msg){msg.textContent='Analisis tersalin, siap ditempel.';msg.style.color='#4ade80'}
+  setTimeout(()=>{btn.textContent='Salin analisis'},2500);resumeRefreshSoon(3000)};
+ if(!text){if(msg)msg.textContent='Data belum termuat.';return}
+ if(window.isSecureContext&&navigator.clipboard&&navigator.clipboard.writeText){
+  try{await navigator.clipboard.writeText(text);done();return}catch(e){}}
+ if(fallbackCopy(text)){done();return}
+ if(msg){msg.textContent='Salin otomatis ditolak browser (HTTP). Tekan lama teks analisis di atas lalu Salin. Refresh dijeda.';msg.style.color='#fbbf24'}}
 function selectManual(){const ta=document.getElementById('sumText');ta.focus();ta.select();ta.setSelectionRange(0,ta.value.length)}
 function closeManual(){copyManual=false;document.getElementById('sumManual').style.display='none';
  setCopyMsg('',true);if(data)document.getElementById('sum').textContent=data.summary;load()}
@@ -271,6 +296,10 @@ export function startMiniApp(getState, onReset, cfg, log = console.log) {
     if (req.method === 'GET' && pathname === '/api/state') {
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       return res.end(JSON.stringify(publicState(getState(), cfg)));
+    }
+    if (req.method === 'GET' && pathname === '/api/analysis') {
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      return res.end(analysisText(getState()));
     }
     if (req.method === 'POST' && pathname === '/api/reset') {
       let body = '';

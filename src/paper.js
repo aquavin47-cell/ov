@@ -10,6 +10,7 @@
 // Sampel paper-5 dibuang dan
 // tidak dicampur, hanya cooldown GMGN dipertahankan.
 import { scoreBand } from './agent.js';
+import { entryFeatures } from './analysis.js';
 import { freshPoolAlertState, normalizePoolAlertState } from './poolalert.js';
 export const STATE_VERSION = 'early-signal-paper-6';
 export function freshState(cfg) {
@@ -310,6 +311,9 @@ export function openPaperPosition(state, alert, entryQuote, probeQuote, cfg, now
     band: alert.agent?.band || scoreBand(alert.score?.total),
     agentReasons: alert.agent?.reasons || null,
     discoveryPriority: alert.metrics?.discoveryPriority ?? null,
+    // Snapshot fitur entry untuk analisis menang/kalah; pencatatan
+    // saja, tidak mengubah definisi/entry/sampel paper-6.
+    entryFeatures: entryFeatures(alert),
     conviction: alert.conviction || null, openedAt: now,
     sizeSol, entryFeeSol, totalCostSol,
     tokenAmountRaw: String(entryQuote.outAmount),
