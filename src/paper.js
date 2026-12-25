@@ -1,18 +1,19 @@
 // State Early Signal Alpha Feed + PAPER entry [User 22 Des 2026].
 // PAPER dipaksa: quote Jupiter saja, tanpa live/wallet/signing/
-// swap transaction. State early-signal-paper-6: agent GMGN
+// swap transaction. State early-signal-paper-7: agent GMGN
 // deterministik (bukan LLM) di atas gate sampah keras paper-3
-// bundler>20%/dev>5%/bot_degen>50% (absen=tolak). Discovery
-// volume naik/token muda, alert >=45, paper hanya >=60 plus
-// konfirmasi hidup dan sell-probe. Monitor TP/SL quote exit
-// tiap 15 detik terpisah dari discovery 2 menit [User 23 Des
-// 2026; screening 6 token/siklus dan maks 5 posisi].
-// Sampel paper-5 dibuang dan
-// tidak dicampur, hanya cooldown GMGN dipertahankan.
-import { scoreBand } from './agent.js';
+// bundler>20%/dev>5%/bot_degen>50% (absen=tolak). Alert >=45;
+// paper hanya skor 60-64, bot_degen 20-<35%, vol1h <$100K,
+// prioritas discovery <40 [User 25 Des 2026; hipotesis dari
+// 105 trade paper-6, belum edge], plus konfirmasi hidup dan
+// sell-probe. Monitor TP/SL tiap 15 detik, screening 6
+// token/siklus, maks 5 posisi. Sampel paper-6 dibuang dan
+// tidak dicampur; cooldown GMGN + alert pool terpisah
+// dipertahankan.
+import { scoreBand, agentDecision } from './agent.js';
 import { entryFeatures } from './analysis.js';
 import { freshPoolAlertState, normalizePoolAlertState } from './poolalert.js';
-export const STATE_VERSION = 'early-signal-paper-6';
+export const STATE_VERSION = 'early-signal-paper-7';
 export function freshState(cfg) {
   return {
     version: STATE_VERSION,
@@ -27,7 +28,7 @@ export function freshState(cfg) {
       paperSkippedCap: 0, paperSkippedOpen: 0, paperEntryFailed: 0,
       paperExitQuoteFailed: 0, paperMonitorRuns: 0, paperQueued: 0, paperQueueExpired: 0,
       paperQueueDropped: 0, agentSkips: 0, agentAlerts: 0,
-      agentPaperSignals: 0, paperSkippedScore: 0,
+      agentPaperSignals: 0, paperSkippedScore: 0, paperSkippedFilter: 0,
       paperSkippedConfirmation: 0,
     },
     alerts: [],
@@ -56,6 +57,9 @@ export function normalizeState(raw, cfg) {
     fresh.gmgnCooldownUntil = Number(raw?.gmgnCooldownUntil) || 0;
     fresh.gmgnCooldownReason = typeof raw?.gmgnCooldownReason === 'string'
       ? raw.gmgnCooldownReason : null;
+    // Alert pool populasi terpisah: sampel paper baru tidak
+    // menghapus statistik/alert/cooldown pool yang sudah jalan.
+    fresh.poolAlert = normalizePoolAlertState(raw?.poolAlert, cfg);
     return fresh;
   }
   const s = freshState(cfg);
@@ -122,6 +126,7 @@ export function resetState(state, cfg) {
   // request di tengah ban.
   fresh.gmgnCooldownUntil = state.gmgnCooldownUntil || 0;
   fresh.gmgnCooldownReason = state.gmgnCooldownReason || null;
+  fresh.poolAlert = normalizePoolAlertState(state.poolAlert, cfg);
   Object.assign(state, fresh);
   return state;
 }
@@ -170,7 +175,7 @@ export function recordDecision(state, decision, cfg) {
 // evaluasi; band 45-59 tidak pernah jadi paper definisi ini.
 export function bandStats(state, cfg) {
   const bands = {};
-  for (const band of ['45-59', '60-74', '>=75']) {
+  for (const band of ['45-59', '60-64', '65-74', '>=75']) {
     bands[band] = { band, alerts: 0, alertBerjalan: 0, alertTp: 0,
       alertSl: 0, alertSelesai: 0, alertTidakTerukur: 0,
       alertResolved: 0, alertExpectancyGrossPct: null,
@@ -231,10 +236,11 @@ export function enqueuePaper(state, alert, cfg, now, reason) {
   // Agent deterministik: hanya sinyal paperEligible yang antre.
   // Alert 45-59 / tanpa konfirmasi hidup tidak masuk antrean.
   const eligible = alert.agent ? alert.agent.paperEligible
-    : (alert.score?.total ?? 0) >= cfg.paper.minScore;
+    : agentDecision({ score: alert.score, metrics: alert.metrics, cfg })
+      .paperEligible;
   if (!eligible) {
     alert.paper = { status: 'alert_saja',
-      reason: (alert.agent?.reasons || ['skor_paper_di_bawah_60']).join(',') };
+      reason: (alert.agent?.reasons || ['filter_paper7_tidak_lolos']).join(',') };
     return null;
   }
   if (state.paper.positions.some(x => x.mint === alert.mint)) return null;
@@ -312,7 +318,7 @@ export function openPaperPosition(state, alert, entryQuote, probeQuote, cfg, now
     agentReasons: alert.agent?.reasons || null,
     discoveryPriority: alert.metrics?.discoveryPriority ?? null,
     // Snapshot fitur entry untuk analisis menang/kalah; pencatatan
-    // saja, tidak mengubah definisi/entry/sampel paper-6.
+    // saja, tidak mengubah definisi/entry/sampel paper-7.
     entryFeatures: entryFeatures(alert),
     conviction: alert.conviction || null, openedAt: now,
     sizeSol, entryFeeSol, totalCostSol,

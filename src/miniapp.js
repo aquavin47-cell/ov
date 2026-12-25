@@ -58,8 +58,9 @@ export function summaryText(state, cfg, ts = Date.now()) {
   const sol = (v) => (v == null ? '–' : (v >= 0 ? '+' : '') + fmt(v, 4) + ' SOL');
   const pct = (v) => v == null ? '–' : (v >= 0 ? '+' : '') + fmt(v, 1) + '%';
   return [
-    `Early Signal Paper · ${when} WIB`,
+    `Early Signal Paper-7 · ${when} WIB`,
     `Mode: PAPER · BELUM SIAP LIVE`,
+    `Filter paper-7: skor ${cfg.paper.minScore}-${cfg.paper.maxScore} · bot ${cfg.paper.minBotDegenPct}-<${cfg.paper.maxBotDegenPctExclusive}% · vol1h <$${cfg.paper.maxVolume1hUsdExclusive / 1000}K · prioritas <${cfg.paper.maxDiscoveryPriorityExclusive} (hipotesis 105 trade paper-6, belum edge) · alert >=${cfg.gate.minScore}`,
     `Balance/equity: ${fmt(ps.equitySol, 4)} SOL (cash ${fmt(ps.cashSol, 4)} SOL)`,
     `PnL total: ${sol(ps.totalPnlSol)} · realisasi hari ini: ${sol(ps.pnlTodaySol)}`,
     `Trade hari ini: dibuka ${ps.openedToday} · tertutup ${ps.closedToday}`,
@@ -68,7 +69,7 @@ export function summaryText(state, cfg, ts = Date.now()) {
     `Alert: ${c.alerts} · dievaluasi unik: ${c.evaluatedUnique} (evaluasi ${c.evaluated}) · siklus: ${c.cycles}`,
     (() => { const bs = bandStats(state, cfg);
       const one = (b) => `${b} alert ${bs[b].alerts} paperTertutup ${bs[b].paperClosed} exp ${pct(bs[b].paperExpectancyPct)}`;
-      return `Band: ${one('45-59')} · ${one('60-74')} · ${one('>=75')}`; })(),
+      return `Band: ${one('45-59')} · ${one('60-64')} · ${one('65-74')} · ${one('>=75')}`; })(),
     `Pool DLMM (terpisah): alert ${state.poolAlert?.counters.alerts ?? 0} · siklus ${state.poolAlert?.counters.cycles ?? 0} · lolos gate pool ${state.poolAlert?.counters.poolPassed ?? 0} · GMGN dicek ${state.poolAlert?.counters.gmgnChecked ?? 0} · bin dicek ${state.poolAlert?.counters.binChecked ?? 0}`,
     `Status: ${f.status || '-'} · pool: ${state.poolAlert?.feed.status || '-'}`, 
   ].join('\n');
@@ -110,13 +111,13 @@ export function publicState(state, cfg, ts = Date.now()) {
       alerts: [...state.poolAlert.alerts].slice(-50).reverse() } : null,
     summary: summaryText(state, cfg, ts),
     // Analisis menang vs kalah: baca saja, hipotesis shadow,
-    // tidak mengubah definisi/sampel paper-6.
+    // tidak mengubah definisi/sampel paper-7.
     analysis: winLossAnalysis(state),
     analysisText: analysisText(state, ts),
   };
 }
 export const MINIAPP_PAGE = `<!doctype html><html lang="id"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Early Signal Paper</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Early Signal Paper-7</title>
 <style>
 *{box-sizing:border-box}body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:radial-gradient(900px 420px at 50% -8%,#243349,#0b0f17 62%);color:#e8edf5;margin:0;padding:18px 14px 44px;max-width:720px;margin-inline:auto;-webkit-font-smoothing:antialiased}
 h2{margin:0;font-size:24px;letter-spacing:-.02em}h3{margin:22px 0 10px;font-size:16px;color:#cbd5e1}
@@ -148,7 +149,7 @@ section{display:none}section.on{display:block}
 .metricGrid{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;margin:8px 0}
 .metricGrid span{color:#93a4bd}.metricGrid b{color:#e8edf5}
 </style></head><body>
-<div class="head"><h2>Early Signal</h2><span class="badge">PAPER</span><span class="warn">BELUM SIAP LIVE</span><span class="clock" id="clock"></span></div>
+<div class="head"><h2>Early Signal Paper-7</h2><span class="badge">PAPER</span><span class="warn">BELUM SIAP LIVE</span><span class="clock" id="clock"></span></div>
 <nav class="tabs">
 <button id="tabBtn-main" class="on" onclick="showTab('main')">Utama</button>
 <button id="tabBtn-alert" onclick="showTab('alert')">Alert</button>
@@ -163,7 +164,7 @@ section{display:none}section.on{display:block}
 <button onclick="selectManual()" style="margin-top:8px">Pilih semua teks</button>
 <button onclick="closeManual()" style="margin-top:8px">Tutup kotak salin manual</button></div>
 <h3>Reset data</h3><input id="rst" placeholder="ketik RESET"> <button onclick="resetData()">Reset data</button>
-<p class="note" style="font-size:13px">update terakhir <span id="upd"></span> · reset hanya menghapus data paper+alert</p></section>
+<p class="note" style="font-size:13px">update terakhir <span id="upd"></span> · reset hanya menghapus data paper+alert Early Signal; alert pool terpisah dipertahankan</p></section>
 <section id="tab-alert"><div class="subtabs">
 <button id="subBtn-early" class="on" onclick="showAlertSub('early')">Early Signal</button>
 <button id="subBtn-pool" onclick="showAlertSub('pool')">Pool Memecoin</button>
@@ -192,8 +193,8 @@ function render(){if(!data)return;const c=data.counters,p=data.paper||{};
  +'</div><h3>Posisi terbuka</h3>'
  +((data.positions||[]).map(x=>'<div class="line"><span><b>$'+esc(x.symbol)+'</b> · skor '+(x.score??'–')+' · size '+f(x.sizeSol,4)+' SOL'+(x.quoteStale?' · quote basi '+(x.quoteAgeSec==null?'tidak terukur':x.quoteAgeSec+'dtk'):'')+'</span><b class="'+cls(x.lastReturnPct)+'">'+pct(x.lastReturnPct)+'</b></div>').join('')||'<div class="row note">belum ada posisi paper</div>')
  +'<h3>Hasil per band skor</h3><div class="row">'
- +['45-59','60-74','>=75'].map(b=>{const x=(data.bandStats||{})[b]||{};return 'band '+b+': alert '+(x.alerts||0)+' (TP '+(x.alertTp||0)+' SL '+(x.alertSl||0)+' selesai '+(x.alertSelesai||0)+' berjalan '+(x.alertBerjalan||0)+' expGross '+pct(x.alertExpectancyGrossPct)+') · paper terbuka '+(x.paperOpen||0)+' antre '+(x.paperQueued||0)+' tertutup '+(x.paperClosed||0)+' WR '+(x.paperWinRatePct==null?'–':f(x.paperWinRatePct,1)+'%')+' exp '+pct(x.paperExpectancyPct)+' PnL '+sol(x.paperPnlSol)}).join('<br>')
- +'<br><span class="note">band 45-59 alert saja, tidak pernah paper; denominator alert/order tersimpan</span></div>'
+ +['45-59','60-64','65-74','>=75'].map(b=>{const x=(data.bandStats||{})[b]||{};return 'band '+b+': alert '+(x.alerts||0)+' (TP '+(x.alertTp||0)+' SL '+(x.alertSl||0)+' selesai '+(x.alertSelesai||0)+' berjalan '+(x.alertBerjalan||0)+' expGross '+pct(x.alertExpectancyGrossPct)+') · paper terbuka '+(x.paperOpen||0)+' antre '+(x.paperQueued||0)+' tertutup '+(x.paperClosed||0)+' WR '+(x.paperWinRatePct==null?'–':f(x.paperWinRatePct,1)+'%')+' exp '+pct(x.paperExpectancyPct)+' PnL '+sol(x.paperPnlSol)}).join('<br>')
+ +'<br><span class="note">paper hanya band 60-64 yang lolos bot 20-<35% + vol1h <$100K + prioritas <40 + konfirmasi hidup; band lain alert saja; filter hipotesis 105 trade paper-6, belum edge; denominator alert/order tersimpan</span></div>'
  +'<h3>Status bot</h3><div class="row">siklus '+c.cycles+' · dievaluasi unik '+(c.evaluatedUnique||0)+' (evaluasi '+c.evaluated+') · alert '+c.alerts+' · paper dibuka '+c.paperOpened+' · tertutup '+c.paperClosed
  +'<br>status: '+esc(data.feed.status||'-')
  +'<br><span class="note">tolak: '+esc(Object.entries(c.rejects||{}).sort((a,b)=>b[1]-a[1]).slice(0,6).map(([k,v])=>k+'='+v).join(', ')||'-')+'</span>'
@@ -221,7 +222,7 @@ function render(){if(!data)return;const c=data.counters,p=data.paper||{};
  document.getElementById('orders').innerHTML='<h3>Analisis menang vs kalah <span class="poolTag">SHADOW SAJA</span></h3>'
  +'<div class="row">tertutup '+(an.closed||0)+' · menang '+(an.wins||0)+' · kalah '+(an.losses||0)+' · WR '+(an.winRatePct==null?'–':f(an.winRatePct,1)+'%')+' · expectancy '+pct(an.expectancyPct)
  +'<br>fitur entry ketemu '+(an.matched||0)+'/'+(an.closed||0)+' order; sisanya tidak terukur, bukan nol.'
- +'<br><span class="note">hipotesis filter dari sampel yang sama, bukan gate; definisi/sampel paper-6 tidak berubah. Sampel kecil + banyak fitur = rawan overfit.</span></div>'
+ +'<br><span class="note">filter paper-7 adalah hipotesis dari 105 trade paper-6, belum edge; usulan analisis baru tetap shadow. Sampel kecil + banyak fitur = rawan overfit.</span></div>'
  +((an.features||[]).slice(0,8).map(x=>'<div class="line"><span><b>'+esc(x.label)+'</b> · median menang '+(x.medianWin==null?'tidak terukur':f(x.medianWin,1))+esc(x.unit)+' vs kalah '+(x.medianLoss==null?'tidak terukur':f(x.medianLoss,1))+esc(x.unit)+'</span><b>AUC '+(x.auc==null?'–':f(x.auc,2))+'</b></div>').join('')||'<div class="row note">belum ada order tertutup untuk dianalisis</div>')
  +'<div class="row"><b>Usulan filter shadow</b><br>'
  +((an.proposals||[]).map(p=>esc(p.feature)+' '+esc(p.bucket)+': n='+p.n+' WR '+f(p.winRatePct,0)+'% exp '+pct(p.expectancyPct)+' · '+(p.stable?'stabil dua paruh':'tidak stabil dua paruh')).join('<br>')

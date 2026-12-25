@@ -1,7 +1,7 @@
 // Alert pool memecoin Meteora DLMM gate Adrian [User 24 Des 2026].
-// Submenu Alert di bot Early Signal paper-6, ALERT SAJA: tanpa
+// Submenu Alert di bot Early Signal paper-7, ALERT SAJA: tanpa
 // entry/deposit/LP/live/wallet/signing/swap. Statistik, alert, dan
-// cooldown terpisah total dari Early Signal/paper-6; modul ini tidak
+// cooldown terpisah total dari Early Signal/paper-7; modul ini tidak
 // menyentuh definisi, sampel, posisi, atau antrean paper.
 // Ambang [Kita] dari analisis pool 24 Des 2026 (config.poolAlert).
 import { createRequire } from 'node:module';

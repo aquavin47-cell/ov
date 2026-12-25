@@ -3,8 +3,9 @@
 Bot early token Solana gaya format Degen Hunter dengan agent
 GMGN deterministik (aturan tetap, bukan LLM tiap siklus) dan
 paper entry, atas perintah user 22 Des 2026. State baru
-`early-signal-paper-6`, sampel bersih dari nol; sampel paper-5
-dibuang dan tidak dicampur, hanya cooldown GMGN dipertahankan. **PAPER dipaksa, BELUM SIAP LIVE**: tanpa live,
+`early-signal-paper-7`, sampel bersih dari nol; sampel paper-6
+dibuang dan tidak dicampur. Cooldown GMGN dan alert pool
+terpisah dipertahankan. **PAPER dipaksa, BELUM SIAP LIVE**: tanpa live,
 wallet, signing, atau swap transaction. Bukan rekomendasi beli.
 Skor dan semua ambang **[Kita]**, bukan skor proprietary atau
 label smart money Degen Hunter.
@@ -19,9 +20,9 @@ tetap **[Kita]**. Fitur order lama diambil dari alert tersimpan
 yang membuka posisi itu; yang tidak ketemu dilabeli tidak
 terukur. Posisi baru menyimpan snapshot fitur entry. Teks
 lengkap bisa disalin dari Mini App atau `GET /api/analysis`.
-Usulan filter hanya label **shadow** untuk trade baru — sampel
-kecil dan banyak fitur rawan overfit, bukan gate, dan analisis
-ini tidak mengubah definisi/sampel paper-6.
+Usulan filter baru hanya label **shadow** — sampel kecil dan
+banyak fitur rawan overfit. Filter paper-7 yang sekarang jalan
+sendiri adalah hipotesis dari 105 trade paper-6, belum edge.
 
 ## Definisi alert
 
@@ -57,16 +58,22 @@ ini tidak mengubah definisi/sampel paper-6.
   45–59, Moderate 60–74, High Conviction ≥75.
 - Keputusan agent deterministik tercatat per kandidat yang
   dievaluasi: `skip` (gate/skor rendah/cooldown, tanpa skor
-  untuk gate), `alert` (45–59 atau ≥60 tanpa konfirmasi
-  hidup), `paper` (≥60 plus konfirmasi hidup), selalu dengan
-  alasan dan band skor.
+  untuk gate), `alert` (≥45 yang tidak lolos filter paper-7
+  atau konfirmasi hidup), `paper` (filter paper-7 plus
+  konfirmasi hidup), selalu dengan alasan dan band skor
+  45–59 / 60–64 / 65–74 / ≥75.
 
 ## Definisi paper [Kita]
 
-- Paper hanya skor **≥60** plus konfirmasi hidup **[Kita]**
-  (buy+sell volume 5m >0, vol5m ≥$500, swaps5m ≥10,
-  likuiditas ≥$5K) dan sell-probe Jupiter. Skor 45–59 alert
-  saja, tidak antre. Sinyal paper antre prioritas skor
+- Paper-7 **[User 25 Des 2026]** hanya skor **60–64**,
+  bot_degen **20–<35%** (bucket analisis [20,35)), vol1h
+  **<$100K**, dan prioritas discovery **<40**, plus
+  konfirmasi hidup **[Kita]** (buy+sell volume 5m >0,
+  vol5m ≥$500, swaps5m ≥10, likuiditas ≥$5K) dan sell-probe
+  Jupiter. Ini hipotesis dari 105 trade paper-6, **belum
+  edge**. Alert tetap ≥45; skor/fitur di luar filter alert
+  saja, tidak antre. Field filter tidak terukur menolak
+  paper, bukan dianggap lolos. Sinyal paper antre prioritas skor
   tertinggi lalu tertua. Kena cap/cash/quote gagal tetap antre
   maks 20, kedaluwarsa 30 menit, maks 5 percobaan entry,
   retry ≥120 detik, maks 2 percobaan entry/siklus. Modal
@@ -92,7 +99,7 @@ ini tidak mengubah definisi/sampel paper-6.
   dari jumlah evaluasi berulang.
 - Hasil alert tetap diukur terpisah dari PnL paper: MC Jupiter
   saat alert, TP +30% / SL −20% dalam 24 jam, kotor.
-- Hasil dipisah per band skor 45–59 / 60–74 / ≥75: alert
+- Hasil dipisah per band skor 45–59 / 60–64 / 65–74 / ≥75: alert
   TP/SL/selesai/berjalan + expectancy kotor, dan paper
   terbuka/antre/tertutup + WR/expectancy/PnL. Denominator
   alert/order tersimpan (maks 300).
@@ -142,7 +149,7 @@ pm2 stop narasi && cd ~/obicle-paper && git pull && npm test && pm2 restart nara
 
 `.env` lama berisi `GMGN_API_KEY`; `JUPITER_API_KEY` untuk
 quote paper dan Tokens v2. Sampel mulai bersih dari nol
-(state `early-signal-paper-6`).
+(state `early-signal-paper-7`).
 
 ## Alert pool memecoin DLMM (submenu Alert, terpisah)
 
@@ -150,8 +157,8 @@ Atas perintah user 24 Des 2026: alert pool memecoin Meteora DLMM
 gate Adrian di submenu Alert > Pool Memecoin. **Alert saja**:
 tanpa entry, deposit, LP, live, wallet, signing, atau swap.
 Statistik, alert, dan cooldown terpisah total dari Early
-Signal/paper-6; definisi dan sampel paper-6 tidak berubah dan
-tidak di-reset oleh patch ini. Ambang **[Kita]**: MC $150K–$2M,
+Signal/paper-7 dan dipertahankan saat sampel paper-7 mulai
+bersih. Ambang **[Kita]**: MC $150K–$2M,
 umur pool ≥6 jam, holder ≥1.000, sampah GMGN bundler ≤20% /
 dev ≤5% / bot ≤50% + mint/freeze renounced (absen = tolak),
 pool dominan ≥80% volume24 Meteora token itu, kompetitor aktif
@@ -164,7 +171,7 @@ Budget **[Kita]**: siklus pool 15 menit, Meteora 1 request
 1.000 pool + maks 3 query kompetitor; GMGN hanya kandidat
 lolos gate pool, maks 3 mint × info+security = 6 request/
 15 menit (0,4/menit) lewat antrean+pacing 2 detik yang sama
-dengan paper-6 (7,5/menit), total rata-rata maks 7,9/menit.
+dengan paper-7 (7,5/menit), total rata-rata maks 7,9/menit.
 Cache sampah 60 menit, cooldown alert 6 jam/mint+pool, bin RPC
 maks 3 pool/siklus sesudah GMGN lolos. 429 GMGN = cooldown
 bersama, nol request selama cooldown.

@@ -1,8 +1,8 @@
-// Analisis menang vs kalah paper-6 [User 25 Des 2026].
+// Analisis menang vs kalah paper-7 [User 25 Des 2026].
 // Murni membaca state: TIDAK mengubah definisi, gate, skor,
-// entry, exit, atau sampel. Hasilnya hipotesis filter SHADOW
-// saja — subgroup menang di dalam sampel yang sama bukan gate;
-// wajib diuji forward pada trade baru sebelum jadi aturan.
+// entry, exit, atau sampel. Filter paper-7 sendiri hipotesis
+// dari 105 trade paper-6 dan belum edge; usulan analisis baru
+// tetap SHADOW saja sampai diuji forward pada trade baru.
 // Order lama tidak menyimpan snapshot fitur entry, jadi fitur
 // diambil dari alert tersimpan yang membuka posisi itu
 // (alert.paper.positionId), fallback alert mint sama terdekat
@@ -207,7 +207,8 @@ export function winLossAnalysis(state) {
     caveat: 'Sampel kecil dan banyak fitur dibandingkan sekaligus: '
       + 'pemisahan terkuat bisa muncul karena kebetulan (overfit). '
       + 'Usulan di bawah hanya label shadow untuk trade baru, '
-      + 'bukan gate, dan tidak mengubah definisi/sampel paper-6.',
+      + 'bukan gate baru. Filter paper-7 yang sedang jalan pun '
+      + 'hipotesis dari 105 trade paper-6, belum edge.',
   };
 }
 const fmt = (n, d = 1) => (n == null || !Number.isFinite(Number(n)) ? 'tidak terukur'
@@ -218,7 +219,7 @@ export function analysisText(state, ts = Date.now()) {
   const when = new Date(ts).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta',
     day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
   const lines = [
-    `Analisis menang vs kalah paper-6 · ${when} WIB`,
+    `Analisis menang vs kalah paper-7 · ${when} WIB`,
     `Tertutup ${a.closed} · menang ${a.wins} · kalah ${a.losses} · WR ${a.winRatePct == null ? '–' : fmt(a.winRatePct) + '%'} · expectancy ${pct(a.expectancyPct)}/trade · median ${pct(a.medianReturnPct)} · PnL ${a.pnlSol >= 0 ? '+' : ''}${fmt(a.pnlSol, 4)} SOL`,
     `Fitur entry ketemu ${a.matched}/${a.closed} order (${Object.entries(a.matchKinds).map(([k, v]) => `${k} ${v}`).join(', ')}); sisanya tidak terukur, bukan nol.`,
     `Exit: ${Object.entries(a.byReason).map(([k, v]) => `${k} n=${v.n} exp ${pct(v.expectancyPct)}`).join(' · ') || '-'}`,
@@ -237,6 +238,6 @@ export function analysisText(state, ts = Date.now()) {
     lines.push(`- ${p.feature} ${p.bucket}: n=${p.n} WR ${fmt(p.winRatePct, 0)}% exp ${pct(p.expectancyPct)} · paruh1 n=${p.halfN[0]} exp ${pct(p.halfExpectancyPct[0])} · paruh2 n=${p.halfN[1]} exp ${pct(p.halfExpectancyPct[1])} · ${p.stable ? 'stabil dua paruh' : 'TIDAK stabil dua paruh'}`);
   }
   lines.push('', a.caveat,
-    'Cara uji: catat label shadow ini pada trade paper baru tanpa mengubah entry; nilai lagi sesudah 100 tertutup baru. Sampai itu, definisi paper-6 tetap dan BELUM SIAP LIVE.');
+    'Cara uji: nilai filter paper-7 pada sampel bersih ini dan label shadow baru tanpa mengubah entry; baca lagi sesudah 100 tertutup baru. Sampai itu BELUM SIAP LIVE.');
   return lines.join('\n');
 }

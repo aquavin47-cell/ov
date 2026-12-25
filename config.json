@@ -1,5 +1,5 @@
 {
-  "_keterangan": "Early Signal Agent GMGN deterministik + PAPER definisi paper-6 [User 23 Des 2026: screening 6 token/siklus, maks 5 posisi paper, cek TP/SL tiap 15 detik, sampel baru]. Bukan LLM tiap siklus. PAPER dipaksa: tanpa live/wallet/signing/swap transaction. Skor/ambang [Kita], bukan skor proprietary Degen Hunter. Bukan rekomendasi beli.",
+  "_keterangan": "Early Signal Agent GMGN deterministik + PAPER definisi paper-7 [User 25 Des 2026: paper hanya skor 60-64, bot_degen 20-<35%, vol1h <$100K, prioritas discovery <40; hipotesis dari 105 trade paper-6, belum edge; sampel baru]. Alert tetap >=45. Bukan LLM tiap siklus. PAPER dipaksa: tanpa live/wallet/signing/swap transaction. Skor/ambang [Kita], bukan skor proprietary Degen Hunter. Bukan rekomendasi beli.",
   "discovery": {
     "_budget": "[Kita] maks 3 discovery + 12 info/security = 15 request/siklus 2 menit, pacing 2,0 detik = 30 detik pacing, burst maks 30/menit, maks 450/jam rata-rata 7,5/menit. Selama cooldown 429 nol request.",
     "_keterangan": "[Kita] tiap 2 menit: 1x trenches (new/near/completed) + rank 5m volume + rank 1h volume, dedupe per mint. Prioritas shortlist agent: pace volume 5m terhadap 1h, umur muda, turnover volume/MC, likuiditas, overlap sumber; bukan volume absolut terbesar. Info+security maks 6 kandidat/siklus rotasi identitas, cache 5 menit/mint.",
@@ -69,7 +69,7 @@
     "maxStoredDecisions": 300
   },
   "paper": {
-    "_keterangan": "[Kita] Agent deterministik: alert skor>=45; paper hanya skor>=60 plus konfirmasi hidup (buy+sell 5m >0, vol5m>=500, swaps5m>=10, likuiditas>=5000) dan sell-probe Jupiter. Skor 45-59 alert saja. Modal 1 SOL, size 0,05 SOL, maks 5 posisi, satu posisi/mint. Entry quote+sell-probe >=70% size. TP +30% SL -20% time-stop 24 jam return bersih dicek quote exit tiap 15 detik (monitor terpisah, discovery tetap 2 menit), biaya model 1%/sisi. Quote basi bila >45 detik.",
+    "_keterangan": "[User 25 Des 2026] Agent deterministik: alert skor>=45; paper-7 hanya skor 60-64 + bot_degen 20-<35% + vol1h <$100K + prioritas discovery <40, plus konfirmasi hidup (buy+sell 5m >0, vol5m>=500, swaps5m>=10, likuiditas>=5000) dan sell-probe Jupiter. Filter hipotesis dari 105 trade paper-6, belum edge. Skor lain alert saja. Modal 1 SOL, size 0,05 SOL, maks 5 posisi, satu posisi/mint. Entry quote+sell-probe >=70% size. TP +30% SL -20% time-stop 24 jam return bersih dicek quote exit tiap 15 detik (monitor terpisah, discovery tetap 2 menit), biaya model 1%/sisi. Quote basi bila >45 detik.",
     "capitalSol": 1,
     "sizeSol": 0.05,
     "maxPositions": 5,
@@ -87,15 +87,20 @@
     "maxEntryAttemptsPerCycle": 2,
     "monitorSec": 15,
     "quoteStaleSec": 45,
-    "_antrean": "[Kita] Hanya sinyal paper skor>=60+konfirmasi hidup yang antre. Kena cap/cash/quote gagal tetap antre prioritas skor tertinggi lalu tertua, maks 20, kedaluwarsa 30 menit, maks 5 percobaan entry, retry tiap >=120 detik, maks 2 percobaan entry/siklus.",
+    "_antrean": "[Kita] Hanya sinyal paper-7 lolos filter+konfirmasi hidup yang antre. Kena cap/cash/quote gagal tetap antre prioritas skor tertinggi lalu tertua, maks 20, kedaluwarsa 30 menit, maks 5 percobaan entry, retry tiap >=120 detik, maks 2 percobaan entry/siklus.",
     "minScore": 60,
     "confirmMinVolume5mUsd": 500,
     "confirmMinSwaps5m": 10,
-    "confirmMinLiquidityUsd": 5000
+    "confirmMinLiquidityUsd": 5000,
+    "maxScore": 64,
+    "minBotDegenPct": 20,
+    "maxBotDegenPctExclusive": 35,
+    "maxVolume1hUsdExclusive": 100000,
+    "maxDiscoveryPriorityExclusive": 40
   },
   "poolAlert": {
-    "_keterangan": "[User 24 Des 2026] Alert pool memecoin Meteora DLMM gate Adrian, submenu Alert, alert saja tanpa entry/deposit/LP/live. Statistik terpisah dari Early Signal/paper-6; definisi dan sampel paper-6 tidak berubah. Ambang [Kita] dari analisis pool 24 Des 2026.",
-    "_budget": "[Kita] Siklus pool 15 menit: Meteora 1 request 1000 pool volume1h + maks 3 query kompetitor. GMGN hanya kandidat lolos gate pool, maks 3 mint x info+security = 6 request/15 menit (0,4/menit rata-rata), antrean+pacing 2 detik yang sama dengan paper-6 (15/2menit=7,5/menit) sehingga total rata-rata maks 7,9/menit dan burst tetap pacing 2 detik. Cache sampah 60 menit, cooldown alert 6 jam. Bin RPC hanya sesudah GMGN lolos, maks 3 pool/15 menit. 429 GMGN = cooldown bersama, nol request selama cooldown.",
+    "_keterangan": "[User 24 Des 2026] Alert pool memecoin Meteora DLMM gate Adrian, submenu Alert, alert saja tanpa entry/deposit/LP/live. Statistik terpisah dari Early Signal/paper-7 dan dipertahankan saat sampel paper-7 mulai bersih. Ambang [Kita] dari analisis pool 24 Des 2026.",
+    "_budget": "[Kita] Siklus pool 15 menit: Meteora 1 request 1000 pool volume1h + maks 3 query kompetitor. GMGN hanya kandidat lolos gate pool, maks 3 mint x info+security = 6 request/15 menit (0,4/menit rata-rata), antrean+pacing 2 detik yang sama dengan paper-7 (15/2menit=7,5/menit) sehingga total rata-rata maks 7,9/menit dan burst tetap pacing 2 detik. Cache sampah 60 menit, cooldown alert 6 jam. Bin RPC hanya sesudah GMGN lolos, maks 3 pool/15 menit. 429 GMGN = cooldown bersama, nol request selama cooldown.",
     "cycleSec": 900,
     "firstDelaySec": 75,
     "pageSize": 1000,

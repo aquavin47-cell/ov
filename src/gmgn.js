@@ -150,7 +150,7 @@ async function pace(cfg, opts) {
 // sekali lagi. Banned dan 429 tanpa reset resmi tidak pernah
 // di-retry; cooldown dicatat pemanggil. Mengembalikan jumlah
 // request yang benar-benar dibuat.
-// Antrean serial bersama: discovery paper-6 dan alert pool tidak
+// Antrean serial bersama: discovery paper-7 dan alert pool tidak
 // pernah burst bersamaan; pacing 2 detik berlaku global.
 let gmgnQueue = Promise.resolve();
 function gmgnRequestRetry(path, params, cfg, opts, kind, body = null) {

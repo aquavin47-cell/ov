@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { CONFIG } from '../src/config.js';
 import { parseInfoSecurity, gateReasons, scoreCandidate, buyPressurePct, riskAnalysis, thesisText, convictionLabel } from '../src/play.js';
 import { parseDiscoveryRow, discoveryPriority, fetchDiscovery, fetchInfoSecurity, gmgnStatus, _resetGmgnForTest, cooldownMsFor, isRateBanned } from '../src/gmgn.js';
-import { agentDecision, liveConfirmation, scoreBand } from '../src/agent.js';
+import { agentDecision, liveConfirmation, scoreBand, paperFilter } from '../src/agent.js';
 import { freshState, normalizeState, resetState, openPaperPosition, markPaperPosition, paperStats, paperEntryCheck, rememberMint, enqueuePaper, prunePaperQueue, recordDecision, bandStats } from '../src/paper.js';
 import { summaryText, publicState, MINIAPP_PAGE, alertLine } from '../src/miniapp.js';
 import { rotate, isMainEntry, tryPaperEntry, monitorPaper, runPositionMonitor, _resetMonitorForTest, processPaperQueue, runCycle } from '../src/index.js';
@@ -112,10 +112,18 @@ t('parse baris discovery trenches/rank', () => {
   assert.equal(c.sources[0], 'trenches/new_creation');
   assert.equal(parseDiscoveryRow({}, 'x'), null);
 });
-t('state paper-5 dibuang ke early-signal-paper-6, reset pertahankan cooldown', () => {
-  const s = normalizeState({ version: 'early-signal-paper-5', counters: { cycles: 99, alerts: 0 },
-    alerts: [], gmgnCooldownUntil: NOW + 600_000, gmgnCooldownReason: 'RATE_LIMIT_BANNED' }, CONFIG);
-  assert.equal(s.version, 'early-signal-paper-6');
+t('state paper-6 dibuang ke paper-7, pool+cooldown dipertahankan', () => {
+  const s = normalizeState({ version: 'early-signal-paper-6', counters: { cycles: 99, alerts: 238 },
+    alerts: [{ mint: 'MintOld' }], paper: { cashSol: 0.62, orders: [{ mint: 'MintOld' }] },
+    poolAlert: { counters: { alerts: 12, cycles: 92 },
+      alerts: [{ mint: 'MintPool', pool: 'Pool1', at: NOW }] },
+    gmgnCooldownUntil: NOW + 600_000, gmgnCooldownReason: 'RATE_LIMIT_BANNED' }, CONFIG);
+  assert.equal(s.version, 'early-signal-paper-7');
+  assert.equal(s.counters.alerts, 0);
+  assert.equal(s.paper.orders.length, 0);
+  assert.equal(s.poolAlert.counters.alerts, 12); // pool terpisah utuh
+  assert.equal(s.poolAlert.counters.cycles, 92);
+  assert.equal(s.poolAlert.alerts.length, 1);
   assert.equal(s.counters.cycles, 0);
   assert.deepEqual(s.decisions, []);
   assert.equal(s.paper.cashSol, CONFIG.paper.capitalSol);
@@ -126,6 +134,7 @@ t('state paper-5 dibuang ke early-signal-paper-6, reset pertahankan cooldown', (
   s.counters.alerts = 5;
   resetState(s, CONFIG);
   assert.equal(s.counters.alerts, 0);
+  assert.equal(s.poolAlert.counters.alerts, 12);
   assert.ok(s.gmgnCooldownUntil > NOW);
 });
 t('rotasi identitas tidak menghilangkan kandidat', () => {
@@ -151,7 +160,7 @@ t('miniapp PAPER sub menu Utama/Alert/Orders + fallback salin HTTP', () => {
   assert.match(MINIAPP_PAGE, /Antrean paper/);
   assert.match(MINIAPP_PAGE, /Keputusan agent terakhir/);
   assert.match(MINIAPP_PAGE, /Hasil per band skor/);
-  assert.match(MINIAPP_PAGE, /band 45-59 alert saja/);
+  assert.match(MINIAPP_PAGE, /paper hanya band 60-64/);
   assert.match(MINIAPP_PAGE, /quote basi/);
   assert.match(MINIAPP_PAGE, /Alpha Feed/);
   assert.match(MINIAPP_PAGE, /execCommand\('copy'\)/);
@@ -171,8 +180,11 @@ t('miniapp PAPER sub menu Utama/Alert/Orders + fallback salin HTTP', () => {
   assert.match(sum, /Alert:.*dievaluasi unik:.*evaluasi.*siklus:/);
   assert.match(sum, /monitor TP\/SL 15dtk/);
   assert.doesNotMatch(sum, /Definisi|Denominator|Tolak terbanyak|Bukan rekomendasi/);
-  assert.ok(sum.split('\n').length <= 11);
+  assert.ok(sum.split('\n').length <= 12);
+  assert.match(sum, /Early Signal Paper-7/);
+  assert.match(sum, /Filter paper-7: skor 60-64 · bot 20-<35% · vol1h <\$100K · prioritas <40 \(hipotesis 105 trade paper-6, belum edge\) · alert >=45/);
   assert.match(sum, /Band: 45-59 alert 0 paperTertutup 0/);
+  assert.match(sum, /60-64 alert 0 paperTertutup 0/);
   const m = parseInfoSecurity(info, sec);
   const score = scoreCandidate(cand, m, { organicScore: 62 });
   const risk = riskAnalysis(cand, m, score, CONFIG);
@@ -433,7 +445,7 @@ t('hasil alert: mint berjalan masuk batch, basi ditutup jujur', () => {
   assert.ok(batch.includes('Mint119')); // terbaru yang belum dicek masuk
   assert.ok(!batch.includes('Mint95')); // baru dicek gantian ke belakang
   const old = normalizeState({ version: 'early-signal-paper-5', alerts: [{ mint: 'MintOld', at: NOW }], gmgnCooldownUntil: NOW + 600000 }, CONFIG);
-  assert.equal(old.version, 'early-signal-paper-6');
+  assert.equal(old.version, 'early-signal-paper-7');
   assert.equal(old.alerts.length, 0); // sampel lama dibuang total
 });
 
@@ -495,7 +507,7 @@ await ta('jupiter quote format resmi + entry/monitor paper via quote', async () 
       inAmount: '1000000000', outAmount: n === 1 ? '49000000' : '68000000', priceImpactPct: '0.2' });
   };
   const s = freshState(CONFIG);
-  const alert = { mint: 'MintQ', symbol: 'Q', score: { total: 70 }, metrics: { buyVolume5mUsd: 1000, sellVolume5mUsd: 800, volume5mUsd: 1800, swaps5m: 20, liquidityUsd: 10000 } };
+  const alert = { mint: 'MintQ', symbol: 'Q', score: { total: 62 }, metrics: { buyVolume5mUsd: 1000, sellVolume5mUsd: 800, volume5mUsd: 1800, swaps5m: 20, liquidityUsd: 10000, botDegenPct: 25, volume1hUsd: 20000, discoveryPriority: 30 } };
   const opened = await tryPaperEntry(s, alert, CONFIG, { env: {}, fetchImpl }, NOW);
   assert.equal(opened.status, 'dibuka');
   assert.equal(s.paper.positions.length, 1);
@@ -506,7 +518,7 @@ await ta('jupiter quote format resmi + entry/monitor paper via quote', async () 
   assert.equal(closed.closed, 1);
   assert.equal(s.paper.orders[0].closeReason, 'tp');
   // quote gagal: tidak entry, tidak dikarang
-  const fail = await tryPaperEntry(s, { mint: 'MintFail', symbol: 'F', score: { total: 70 }, metrics: { buyVolume5mUsd: 1000, sellVolume5mUsd: 800, volume5mUsd: 1800, swaps5m: 20, liquidityUsd: 10000 } },
+  const fail = await tryPaperEntry(s, { mint: 'MintFail', symbol: 'F', score: { total: 62 }, metrics: { buyVolume5mUsd: 1000, sellVolume5mUsd: 800, volume5mUsd: 1800, swaps5m: 20, liquidityUsd: 10000, botDegenPct: 25, volume1hUsd: 20000, discoveryPriority: 30 } },
     CONFIG, { env: {}, fetchImpl: async () => jsonRes({ error: 'no route' }, 400) }, NOW);
   assert.equal(fail.status, 'antre_retry');
   assert.equal(s.paper.positions.length, 0);
@@ -614,17 +626,18 @@ await ta('antrean paper prioritas skor + retry quote gagal + kedaluwarsa', async
   _resetJupiterForTest();
   const s = freshState(CONFIG);
   const confirmMetrics = { buyVolume5mUsd: 1000, sellVolume5mUsd: 800,
-    volume5mUsd: 1800, swaps5m: 20, liquidityUsd: 10000 };
+    volume5mUsd: 1800, swaps5m: 20, liquidityUsd: 10000,
+    botDegenPct: 25, volume1hUsd: 20000, discoveryPriority: 30 };
   const watchOnly = { mint: 'MintWatchQ', symbol: 'WATCH', score: { total: 50 },
     agent: agentDecision({ score: { total: 50 }, metrics: confirmMetrics, cfg: CONFIG }),
     metrics: confirmMetrics };
   assert.equal(enqueuePaper(s, watchOnly, CONFIG, NOW, 'alert_baru'), null);
   assert.equal(watchOnly.paper.status, 'alert_saja'); // 45-59 tidak antre
-  const low = { mint: 'MintLowQ', symbol: 'LOW', score: { total: 65 },
-    agent: agentDecision({ score: { total: 65 }, metrics: confirmMetrics, cfg: CONFIG }),
+  const low = { mint: 'MintLowQ', symbol: 'LOW', score: { total: 62 },
+    agent: agentDecision({ score: { total: 62 }, metrics: confirmMetrics, cfg: CONFIG }),
     metrics: confirmMetrics };
-  const high = { mint: 'MintHighQ', symbol: 'HIGH', score: { total: 80 },
-    agent: agentDecision({ score: { total: 80 }, metrics: confirmMetrics, cfg: CONFIG }),
+  const high = { mint: 'MintHighQ', symbol: 'HIGH', score: { total: 64 },
+    agent: agentDecision({ score: { total: 64 }, metrics: confirmMetrics, cfg: CONFIG }),
     metrics: confirmMetrics };
   enqueuePaper(s, low, CONFIG, NOW, 'cap_posisi');
   enqueuePaper(s, high, CONFIG, NOW + 1000, 'cap_posisi');
@@ -644,8 +657,8 @@ await ta('antrean paper prioritas skor + retry quote gagal + kedaluwarsa', async
   assert.equal(opened, 2); // maks 2 percobaan entry/siklus, urut skor
   assert.deepEqual(s.paper.positions.map(x => x.mint), ['MintHighQ', 'MintLowQ']);
   // Quote gagal: tetap antre retry, bukan hilang/cooldown alert.
-  const failAlert = { mint: 'MintRetry', symbol: 'RETRY', score: { total: 70 },
-    agent: agentDecision({ score: { total: 70 }, metrics: confirmMetrics, cfg: CONFIG }),
+  const failAlert = { mint: 'MintRetry', symbol: 'RETRY', score: { total: 62 },
+    agent: agentDecision({ score: { total: 62 }, metrics: confirmMetrics, cfg: CONFIG }),
     metrics: confirmMetrics };
   enqueuePaper(s, failAlert, CONFIG, NOW + 3000, 'alert_baru');
   await processPaperQueue(s, CONFIG,
@@ -662,7 +675,7 @@ await ta('antrean paper prioritas skor + retry quote gagal + kedaluwarsa', async
 await ta('race reset: quote selesai sesudah reset tidak mutasi', async () => {
   _resetJupiterForTest();
   const s = freshState(CONFIG);
-  const alert = { mint: 'MintRace', symbol: 'RACE', score: { total: 70 }, metrics: { buyVolume5mUsd: 1000, sellVolume5mUsd: 800, volume5mUsd: 1800, swaps5m: 20, liquidityUsd: 10000 } };
+  const alert = { mint: 'MintRace', symbol: 'RACE', score: { total: 62 }, metrics: { buyVolume5mUsd: 1000, sellVolume5mUsd: 800, volume5mUsd: 1800, swaps5m: 20, liquidityUsd: 10000, botDegenPct: 25, volume1hUsd: 20000, discoveryPriority: 30 } };
   const r = await tryPaperEntry(s, alert, CONFIG, { env: {},
     fetchImpl: async () => jsonRes({ inputMint: SOL_MINT, outputMint: 'MintRace',
       inAmount: '50000000', outAmount: '1000000000' }) }, NOW, () => false);
@@ -673,32 +686,58 @@ await ta('race reset: quote selesai sesudah reset tidak mutasi', async () => {
 });
 
 
-t('agent deterministik: skip gate tanpa skor, 45-59 alert saja, >=60+konfirmasi paper', () => {
+t('agent paper-7: alert >=45, paper hanya filter+konfirmasi', () => {
   const m = parseInfoSecurity(info, sec);
-  const gateSkip = agentDecision({ metrics: m, cfg: CONFIG,
+  const paperMetrics = { ...m, botDegenPct: 25, discoveryPriority: 30 };
+  const gateSkip = agentDecision({ metrics: paperMetrics, cfg: CONFIG,
     gateReasons: ['bundler_besar'] });
   assert.equal(gateSkip.action, 'skip');
   assert.equal(gateSkip.score, null); // sampah tidak diselamatkan skor
   assert.deepEqual(gateSkip.reasons, ['bundler_besar']);
-  const watch = agentDecision({ score: { total: 50 }, metrics: m, cfg: CONFIG });
+  const watch = agentDecision({ score: { total: 50 }, metrics: paperMetrics, cfg: CONFIG });
   assert.equal(watch.action, 'alert');
   assert.equal(watch.band, '45-59');
   assert.equal(watch.paperEligible, false);
-  const noConfirm = agentDecision({ score: { total: 65 },
-    metrics: { ...m, swaps5m: 3, sellVolume5mUsd: 0 }, cfg: CONFIG });
+  const noConfirm = agentDecision({ score: { total: 62 },
+    metrics: { ...paperMetrics, swaps5m: 3, sellVolume5mUsd: 0 }, cfg: CONFIG });
   assert.equal(noConfirm.action, 'alert');
   assert.equal(noConfirm.paperEligible, false);
   assert.ok(noConfirm.reasons.includes('konfirmasi_swaps5m_kurang'));
   assert.ok(noConfirm.reasons.includes('konfirmasi_sell5m_kosong'));
-  const paper = agentDecision({ score: { total: 65 }, metrics: m, cfg: CONFIG });
-  assert.equal(paper.action, 'paper');
-  assert.equal(paper.band, '60-74');
-  assert.equal(paper.paperEligible, true);
-  assert.equal(liveConfirmation(m, CONFIG).ok, true);
+  for (const score of [60, 64]) {
+    const paper = agentDecision({ score: { total: score }, metrics: paperMetrics, cfg: CONFIG });
+    assert.equal(paper.action, 'paper');
+    assert.equal(paper.band, '60-64');
+    assert.equal(paper.paperEligible, true);
+  }
+  // Tiap batas filter menolak paper tapi alert tetap jalan.
+  const cases = [
+    [{ total: 59 }, paperMetrics, 'skor_di_bawah_60_alert_saja'],
+    [{ total: 65 }, paperMetrics, 'skor_di_atas_64_alert_saja'],
+    [{ total: 80 }, paperMetrics, 'skor_di_atas_64_alert_saja'],
+    [{ total: 62 }, { ...paperMetrics, botDegenPct: 19.9 }, 'bot_degen_di_luar_20_35'],
+    [{ total: 62 }, { ...paperMetrics, botDegenPct: 35 }, 'bot_degen_di_luar_20_35'],
+    [{ total: 62 }, { ...paperMetrics, botDegenPct: null }, 'bot_degen_tidak_terukur'],
+    [{ total: 62 }, { ...paperMetrics, volume1hUsd: 100000 }, 'vol1h_100k_atau_lebih'],
+    [{ total: 62 }, { ...paperMetrics, volume1hUsd: null }, 'vol1h_tidak_terukur'],
+    [{ total: 62 }, { ...paperMetrics, discoveryPriority: 40 }, 'prioritas_discovery_40_atau_lebih'],
+    [{ total: 62 }, { ...paperMetrics, discoveryPriority: null }, 'prioritas_discovery_tidak_terukur'],
+  ];
+  for (const [score, metrics, reason] of cases) {
+    const d = agentDecision({ score, metrics, cfg: CONFIG });
+    assert.equal(d.action, 'alert', reason);
+    assert.equal(d.paperEligible, false, reason);
+    assert.ok(d.reasons.includes(reason), reason);
+  }
+  assert.equal(paperFilter({ total: 62 },
+    { ...paperMetrics, botDegenPct: 20, volume1hUsd: 99999,
+      discoveryPriority: 39.9 }, CONFIG).ok, true);
+  assert.equal(liveConfirmation(paperMetrics, CONFIG).ok, true);
   assert.equal(scoreBand(45), '45-59');
-  assert.equal(scoreBand(60), '60-74');
+  assert.equal(scoreBand(60), '60-64');
+  assert.equal(scoreBand(65), '65-74');
   assert.equal(scoreBand(75), '>=75');
-  assert.equal(agentDecision({ score: { total: 80 }, metrics: m,
+  assert.equal(agentDecision({ score: { total: 62 }, metrics: paperMetrics,
     cfg: CONFIG, cooldown: true }).action, 'skip');
 });
 t('discovery prioritas: token muda volume naik mengalahkan volume absolut tua', () => {
@@ -744,23 +783,26 @@ t('keputusan agent tercatat + hasil dipisah per band skor', () => {
   s.alerts.push(
     { mint: 'MintWatch', at: NOW, score: { total: 50 },
       agent: { band: '45-59' }, outcome: { status: 'tp_dulu', finalPct: 31 } },
-    { mint: 'MintMid', at: NOW, score: { total: 65 },
-      agent: { band: '60-74' }, outcome: { status: 'sl_dulu', finalPct: -21 } },
+    { mint: 'MintMid', at: NOW, score: { total: 62 },
+      agent: { band: '60-64' }, outcome: { status: 'sl_dulu', finalPct: -21 } },
+    { mint: 'Mint65', at: NOW, score: { total: 70 },
+      agent: { band: '65-74' }, outcome: { status: 'berjalan', finalPct: 5 } },
     { mint: 'MintHigh', at: NOW, score: { total: 80 },
       agent: { band: '>=75' }, outcome: { status: 'berjalan', finalPct: 5 } });
   s.paper.orders.push(
-    { mint: 'MintMid', score: 65, band: '60-74', pnlSol: -0.01, returnPct: -20, openedAt: NOW, closedAt: NOW },
+    { mint: 'MintMid', score: 62, band: '60-64', pnlSol: -0.01, returnPct: -20, openedAt: NOW, closedAt: NOW },
     { mint: 'MintHigh', score: 80, band: '>=75', pnlSol: 0.015, returnPct: 30, openedAt: NOW, closedAt: NOW });
   const bs = bandStats(s, CONFIG);
   assert.equal(bs['45-59'].alerts, 1);
   assert.equal(bs['45-59'].paperClosed, 0);
   assert.equal(bs['45-59'].alertExpectancyGrossPct, 30);
-  assert.equal(bs['60-74'].paperClosed, 1);
-  assert.equal(bs['60-74'].paperExpectancyPct, -20);
+  assert.equal(bs['60-64'].paperClosed, 1);
+  assert.equal(bs['60-64'].paperExpectancyPct, -20);
   assert.equal(bs['>=75'].paperWinRatePct, 100);
-  assert.equal(publicState(s, CONFIG).bandStats['60-74'].alertSl, 1);
+  assert.equal(publicState(s, CONFIG).bandStats['60-64'].alertSl, 1);
+  assert.equal(bs['65-74'].alerts, 1);
 });
-await ta('entry guard agent: skor 50 dan tanpa konfirmasi tidak quote', async () => {
+await ta('entry guard agent: skor 50, filter gagal, tanpa konfirmasi tidak quote', async () => {
   _resetJupiterForTest();
   const s = freshState(CONFIG);
   let calls = 0;
@@ -768,31 +810,42 @@ await ta('entry guard agent: skor 50 dan tanpa konfirmasi tidak quote', async ()
     return jsonRes({ error: 'tidak boleh dipanggil' }, 400); };
   const watch = { mint: 'MintWatchE', symbol: 'W', score: { total: 50 },
     metrics: { buyVolume5mUsd: 1000, sellVolume5mUsd: 800,
-      volume5mUsd: 1800, swaps5m: 20, liquidityUsd: 10000 } };
+      volume5mUsd: 1800, swaps5m: 20, liquidityUsd: 10000,
+      botDegenPct: 25, volume1hUsd: 20000, discoveryPriority: 30 } };
   watch.agent = agentDecision({ score: watch.score,
     metrics: watch.metrics, cfg: CONFIG });
   const r1 = await tryPaperEntry(s, watch, CONFIG, { env: {}, fetchImpl }, NOW);
   assert.equal(r1.status, 'alert_saja');
-  const noConfirm = { mint: 'MintNoConf', symbol: 'N', score: { total: 70 },
+  const noConfirm = { mint: 'MintNoConf', symbol: 'N', score: { total: 62 },
     metrics: { buyVolume5mUsd: 1000, sellVolume5mUsd: 0,
-      volume5mUsd: 1000, swaps5m: 20, liquidityUsd: 10000 } };
+      volume5mUsd: 1000, swaps5m: 20, liquidityUsd: 10000,
+      botDegenPct: 25, volume1hUsd: 20000, discoveryPriority: 30 } };
   noConfirm.agent = agentDecision({ score: noConfirm.score,
     metrics: noConfirm.metrics, cfg: CONFIG });
   const r2 = await tryPaperEntry(s, noConfirm, CONFIG, { env: {}, fetchImpl }, NOW);
   assert.equal(r2.status, 'alert_saja');
+  const high = { mint: 'MintHighE', symbol: 'H', score: { total: 80 },
+    metrics: { ...watch.metrics } };
+  const r3 = await tryPaperEntry(s, high, CONFIG, { env: {}, fetchImpl }, NOW);
+  assert.equal(r3.status, 'alert_saja');
+  assert.match(r3.reason, /skor_di_atas_64/);
   assert.equal(calls, 0); // nol quote untuk yang tidak eligible
   assert.equal(s.paper.positions.length, 0);
   _resetJupiterForTest();
 });
 
 
-await ta('siklus agent penuh: kotor skip tanpa skor, bersih >=60 jadi paper', async () => {
+await ta('siklus agent penuh: kotor skip tanpa skor, bersih lolos filter paper-7 jadi paper', async () => {
   _resetGmgnForTest(); _resetJupiterForTest();
   const dirtyInfo = structuredClone(info);
   dirtyInfo.stat.top_bundler_trader_percentage = 0.392;
+  const paperInfo = structuredClone(info);
+  paperInfo.stat.bot_degen_rate = 0.25;
+  paperInfo.creation_timestamp = Math.floor(NOW / 1000) - 12 * 3600;
   const row = (mint, symbol) => ({ address: mint, symbol, name: symbol,
     market_cap: 7575, liquidity: 7545, holder_count: 120, volume: 4000,
-    volume_24h: 22422, creation_timestamp: Math.floor(NOW / 1000) - 720 });
+    volume_5m: 4000, volume_1h: 22422,
+    volume_24h: 22422, creation_timestamp: Math.floor(NOW / 1000) - 12 * 3600 });
   const fetchImpl = async (url) => {
     const u = String(url);
     if (u.includes('/v1/trenches')) return jsonRes({ code: 0, data: {
@@ -800,10 +853,10 @@ await ta('siklus agent penuh: kotor skip tanpa skor, bersih >=60 jadi paper', as
     if (u.includes('/v1/market/rank')) return jsonRes({ code: 0, data: {
       rank: [row('MintAgentPaper', 'PAPER'), row('MintAgentDirty', 'DIRTY')] } });
     if (u.includes('/v1/token/info')) return jsonRes({ code: 0,
-      data: u.includes('MintAgentDirty') ? dirtyInfo : info });
+      data: u.includes('MintAgentDirty') ? dirtyInfo : paperInfo });
     if (u.includes('/v1/token/security')) return jsonRes({ code: 0, data: sec });
     if (u.includes('/tokens/v2/search')) return jsonRes([
-      'MintAgentPaper', 'MintAgentDirty'].map(id => ({ id, organicScore: 62,
+      'MintAgentPaper', 'MintAgentDirty'].map(id => ({ id, organicScore: 40,
         liquidity: 7545, mcap: 7575, usdPrice: 0.0000075753,
         audit: { mintAuthorityDisabled: true, freezeAuthorityDisabled: true,
           topHoldersPercentage: 18, devBalancePercentage: 0 } })));
@@ -824,7 +877,9 @@ await ta('siklus agent penuh: kotor skip tanpa skor, bersih >=60 jadi paper', as
   assert.equal(s.counters.agentSkips, 1);
   assert.equal(s.counters.agentPaperSignals, 1);
   assert.equal(s.paper.positions.length, 1);
-  assert.equal(s.paper.positions[0].band, '60-74');
+  assert.equal(s.paper.positions[0].band, '60-64');
+  assert.ok(s.paper.positions[0].score >= 60 && s.paper.positions[0].score <= 64);
+  assert.ok(s.paper.positions[0].discoveryPriority < 40);
   const skip = s.decisions.find(d => d.action === 'skip');
   assert.equal(skip.symbol, 'DIRTY');
   assert.equal(skip.score, null);
@@ -836,7 +891,7 @@ await ta('siklus agent penuh: kotor skip tanpa skor, bersih >=60 jadi paper', as
   _resetGmgnForTest(); _resetJupiterForTest();
 });
 
-// ---- Alert pool memecoin DLMM (terpisah dari paper-6) ----
+// ---- Alert pool memecoin DLMM (terpisah dari paper-7) ----
 const poolRow = (over = {}) => ({
   address: 'PoolCheese', name: 'CHEESE-SOL', created_at: NOW - 30 * 3_600_000,
   tvl: 32_000, volume: { '1h': 20_000, '24h': 130_000 },
@@ -875,7 +930,7 @@ t('tembok bin: tunggal dan ±2 bin menolak, jendela kosong menolak', () => {
   assert.ok(r.includes('bin_tunggal_tembok') && r.includes('bin_aktif_tembok'));
   assert.ok(binWallGate([], 0, CONFIG).reasons.includes('bin_tidak_terukur'));
 });
-await ta('siklus pool: alert terpisah, paper-6 tidak tersentuh', async () => {
+await ta('siklus pool: alert terpisah, paper-7 tidak tersentuh', async () => {
   _resetPoolAlertForTest(); _resetGmgnForTest();
   const s = freshState(CONFIG);
   s.counters.alerts = 108; s.counters.cycles = 695;
@@ -909,12 +964,15 @@ await ta('siklus pool: alert terpisah, paper-6 tidak tersentuh', async () => {
   const pub = publicState(s, CONFIG, NOW);
   assert.equal(pub.poolAlert.alerts.length, 1);
   assert.ok(MINIAPP_PAGE.includes('Pool Memecoin') && MINIAPP_PAGE.includes('showAlertSub'));
-  // Normalize state paper-6 lama tanpa poolAlert: sampel utuh, pool kosong.
+  // Migrasi paper-6: sampel paper bersih, pool terpisah dipertahankan.
   const old = normalizeState({ version: 'early-signal-paper-6',
-    counters: { alerts: 108, cycles: 695 }, paper: { cashSol: 0.9463 } }, CONFIG);
-  assert.equal(old.counters.alerts, 108);
-  assert.equal(old.paper.cashSol, 0.9463);
-  assert.equal(old.poolAlert.counters.alerts, 0);
+    counters: { alerts: 238, cycles: 1466 }, paper: { cashSol: 0.62 },
+    poolAlert: { counters: { alerts: 12, cycles: 92 } } }, CONFIG);
+  assert.equal(old.version, 'early-signal-paper-7');
+  assert.equal(old.counters.alerts, 0);
+  assert.equal(old.paper.cashSol, CONFIG.paper.capitalSol);
+  assert.equal(old.poolAlert.counters.alerts, 12);
+  assert.equal(old.poolAlert.counters.cycles, 92);
   _resetGmgnForTest();
 });
 
@@ -929,7 +987,7 @@ t('analisis menang/kalah: gabung alert, AUC, bucket, shadow saja', () => {
     const win = i % 2 === 0;
     const openedAt = NOW - (80 - i) * 3_600_000;
     s.alerts.push({ at: openedAt - 60_000, mint: `MintA${i}`, symbol: `A${i}`,
-      score: { total: 65, parts: {} }, agent: { band: '60-74' },
+      score: { total: 65, parts: {} }, agent: { band: '65-74' },
       paper: { status: 'dibuka', positionId: `pos-${i}` },
       jupiter: { organicScore: win ? 80 : 40 },
       metrics: { marketCapUsd: 60_000, liquidityUsd: win ? 60_000 : 8_000,
@@ -938,13 +996,13 @@ t('analisis menang/kalah: gabung alert, AUC, bucket, shadow saja', () => {
         swaps5m: 30, buyPressurePct: 55, smartWallets: win ? 4 : 0,
         renownedWallets: 0, discoveryPriority: 55 } });
     s.paper.orders.push({ id: `pos-${i}`, mint: `MintA${i}`, symbol: `A${i}`,
-      score: 65, band: '60-74', openedAt, closedAt: openedAt + 600_000,
+      score: 65, band: '65-74', openedAt, closedAt: openedAt + 600_000,
       closeReason: win ? 'tp' : 'sl', pnlSol: win ? 0.015 : -0.011,
       returnPct: win ? 30 : -22, sizeSol: 0.05, entryMcapUsd: 60_000 });
   }
   // 1 order tanpa alert: tidak terukur, bukan nol.
   s.paper.orders.push({ id: 'pos-x', mint: 'MintX', symbol: 'X', score: 62,
-    band: '60-74', openedAt: NOW, closedAt: NOW + 60_000, closeReason: 'sl',
+    band: '60-64', openedAt: NOW, closedAt: NOW + 60_000, closeReason: 'sl',
     pnlSol: -0.01, returnPct: -20, sizeSol: 0.05, entryMcapUsd: 30_000 });
   const a = winLossAnalysis(s);
   assert.equal(a.closed, 81); assert.equal(a.wins, 40); assert.equal(a.losses, 41);
@@ -962,13 +1020,14 @@ t('analisis menang/kalah: gabung alert, AUC, bucket, shadow saja', () => {
   assert.ok(pub.analysisText.includes('Analisis menang vs kalah'));
   assert.ok(MINIAPP_PAGE.includes('Analisis menang vs kalah')
     && MINIAPP_PAGE.includes('Salin analisis'));
-  // Definisi/sampel tidak berubah: state version tetap paper-6.
-  assert.equal(s.version, 'early-signal-paper-6');
+  assert.equal(s.version, 'early-signal-paper-7');
+  assert.match(txt, /paper-7/);
+  assert.match(txt, /hipotesis dari 105 trade paper-6, belum edge/);
 });
 t('snapshot fitur entry tersimpan di posisi baru', () => {
   const s = freshState(CONFIG);
-  const alert = { mint: 'MintSnap', symbol: 'SNAP', score: { total: 66 },
-    agent: { band: '60-74', reasons: [] },
+  const alert = { mint: 'MintSnap', symbol: 'SNAP', score: { total: 62 },
+    agent: { band: '60-64', reasons: [] },
     jupiter: { organicScore: 70 },
     metrics: { marketCapUsd: 50_000, liquidityUsd: 20_000, holders: 400,
       bundlerPct: 5, devPct: 0, botDegenPct: 20, top10Pct: 18,
